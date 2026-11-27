@@ -1,0 +1,41 @@
+# Matrix multiplication flip graphs
+
+Exact bilinear (tensor) rank of small matrix multiplication formats `<m,n,p>`, and of related
+structured bilinear maps, searched with flip graphs over F2, F3 or `{-1,0,1}`, followed by lifting to Z or Q.
+
+## Status (2026-11-27)
+
+Familiarization complete; no research target chosen yet.
+
+* Supplied survey: [`docs/Matrix Multiplication Flip-Graph SOTA.md`](docs/Matrix%20Multiplication%20Flip-Graph%20SOTA.md)
+  (the PDF copy is kept locally only; see `input-manifest.json`).
+* Summary, reliability audit, corrected gap table and candidate directions:
+  [`reports/familiarization.md`](reports/familiarization.md).
+* Evidence: [`runs/20261127T2252Z-source-verification`](runs/20261127T2252Z-source-verification/report.md).
+
+## Main findings so far
+
+* The survey's characteristic-0 record table matches the Lille catalog for all 35 formats
+  with `2 <= m <= n <= p <= 6`. Its key 2026 claims are confirmed by the primary abstracts:
+  `R_F2(<3,3,3>)=23`, `R(<3,2,5>)=25`, GPU flip search at more than 1e9 steps/s, `<7,7,7>`:245 over F2,
+  and octonion rank between 18 and 25.
+* The survey's F2 and Z columns are partly stale or inconsistent. `<3,4,6>` and `<4,4,6>`
+  already have integer schemes of ranks 54 and 73, so two of its "lifting gaps" are closed.
+* The two F2-only records behind its top targets were checked independently:
+  `<4,5,5>`:73 and `<4,5,6>`:89 are valid F2 decompositions.
+* The NVIDIA driver was not reachable at check time, so a GPU path is not yet available locally.
+
+## Layout
+
+* `GOAL.md`: brief and completion criteria.
+* `code/`: fetch, cross-check and F2 scheme verification scripts.
+* `fixtures/`: transcription of the survey's 35-row table and the cited arXiv IDs.
+* `runs/`: individual attempts with protocol, compact results and report.
+* `reports/`: cross-run synthesis.
+* `reproduce.md`: commands. `input-manifest.json`: inputs and hashes.
+* `work/` (ignored): environments, downloads, raw fetches.
+
+## Repository integration
+
+This topic sits at the repository root, not under `research/`, because that is where it was designated.
+It is whitelisted in the root `.gitignore` and registered in `ROOT_TOPICS` of `tools/archive_workspace.py`.

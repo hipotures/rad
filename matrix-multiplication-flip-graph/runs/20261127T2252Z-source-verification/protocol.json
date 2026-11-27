@@ -1,0 +1,11 @@
+{
+ "run_id": "20261127T2252Z-source-verification",
+ "purpose": "Verify the supplied survey's key claims and its 35-format rank table against primary sources and public catalogs",
+ "started_utc": "2026-11-27T22:52Z",
+ "inputs": ["survey-md", "survey-pdf", "lille-fmm_sota.json", "perminov-ranks.md", "mmc-compare-F2.json", "mmc-compare-Z.json", "kauers-456-k08dcabe7aa6634b.mod2.exp", "kauers-456-k0e35aeb54b662ba.mod2.exp", "adap-455_73.m", "arxiv-api", "hexagon-2611.00372v1", "mefyi-rank47-local-optimality"],
+ "fixtures": ["fixtures/report-rank-table.csv (manual transcription of the survey table; ring labels read from formula images)", "fixtures/cited-arxiv-ids.txt"],
+ "code": ["code/fetch_sources.sh", "code/crosscheck_tables.py", "code/extract_arxiv.py", "code/verify_kauers_mod2.py", "code/verify_mathematica_triples_mod2.py"],
+ "environment": {"python": "3 (stdlib only for checks)", "pdf_reader": "PyMuPDF in work/envs/pdf (only for reading the PDFs)"},
+ "metrics": ["agreement of survey values with catalog values per format and ring", "validity of downloaded F2 schemes (exact Brent check mod 2)", "existence/title match of cited arXiv IDs"],
+ "seeds": "none (deterministic)"
+}

@@ -19,6 +19,8 @@ import text_evidence
 
 ROOT = Path(__file__).resolve().parents[1]
 STUDY = "iq3s-residency-20261004T230051Z"
+# Research topics designated directly at the repository root (also whitelisted in .gitignore).
+ROOT_TOPICS = {"matrix-multiplication-flip-graph"}
 MAX_BYTES = 1024 * 1024
 MAX_STAGED_BYTES = 20 * MAX_BYTES
 ROOT_FILES = {"README.md", "AGENTS.md", "LICENSE", ".gitignore",
@@ -87,7 +89,7 @@ def reason(path, data=None):
     """Check artifact role/size; audit can supply the actual indexed bytes."""
     relative = path.relative_to(ROOT)
     parts = relative.parts
-    if parts[0] not in {STUDY, "docs", "tools", "research", "benchmarks", "launchers"}:
+    if parts[0] not in {STUDY, "docs", "tools", "research", "benchmarks", "launchers"} | ROOT_TOPICS:
         if not (len(parts) == 1 and path.name in ROOT_FILES):
             return "outside-managed-research"
     if path.is_symlink():
@@ -480,7 +482,7 @@ def main():
         destination = args.destination.absolute()
         try:
             location = text_archive_location(destination / 'archive-manifest.jsonl.gz')
-            managed = destination.relative_to(ROOT).parts[0] in {STUDY, 'research', 'benchmarks', 'launchers', 'docs', 'tools'}
+            managed = destination.relative_to(ROOT).parts[0] in {STUDY, 'research', 'benchmarks', 'launchers', 'docs', 'tools'} | ROOT_TOPICS
         except ValueError:
             location, managed = 'outside-managed-research', False
         if location or not managed:

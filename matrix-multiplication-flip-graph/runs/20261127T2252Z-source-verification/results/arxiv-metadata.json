@@ -1,0 +1,538 @@
+[
+ {
+  "id": "1512.04312",
+  "version": "v2",
+  "published": "2015-12-14",
+  "updated": "2016-07-06",
+  "title": "Tensor decomposition and homotopy continuation",
+  "authors": [
+   "Alessandra Bernardi",
+   "Noah S. Daleo",
+   "Jonathan D. Hauenstein",
+   "Bernard Mourrain"
+  ],
+  "abstract": "A computationally challenging classical elimination theory problem is to compute polynomials which vanish on the set of tensors of a given rank. By moving away from computing polynomials via elimination theory to computing pseudowitness sets via numerical elimination theory, we develop computational methods for computing ranks and border ranks of tensors along with decompositions. More generally, we present our approach using joins of any collection of irreducible and nondegenerate projective varieties $X_1,\\ldots,X_k\\subset\\mathbb{P}^N$ defined over $\\mathbb{C}$. After computing ranks over $\\mathbb{C}$, we also explore computing real ranks. Various examples are included to demonstrate this numerical algebraic geometric approach."
+ },
+ {
+  "id": "1601.07472",
+  "version": "v2",
+  "published": "2016-01-27",
+  "updated": "2016-06-20",
+  "title": "Formalized linear algebra over Elementary Divisor Rings in Coq",
+  "authors": [
+   "Guillaume Cano",
+   "Cyril Cohen",
+   "Maxime Dénès",
+   "Anders Mörtberg",
+   "Vincent Siles"
+  ],
+  "abstract": "This paper presents a Coq formalization of linear algebra over elementary divisor rings, that is, rings where every matrix is equivalent to a matrix in Smith normal form. The main results are the formalization that these rings support essential operations of linear algebra, the classification theorem of finitely presented modules over such rings and the uniqueness of the Smith normal form up to multiplication by units. We present formally verified algorithms computing this normal form on a variety of coefficient structures including Euclidean domains and constructive principal ideal domains. We also study different ways to extend Bézout domains in order to be able to compute the Smith normal form of matrices. The extensions we consider are: adequacy (i.e. the existence of a gdco operation), Krull dimension $\\leq 1$ and well-founded strict divisibility."
+ },
+ {
+  "id": "1903.05910",
+  "version": "v2",
+  "published": "2019-03-14",
+  "updated": "2021-11-08",
+  "title": "Efficient evaluation of noncommutative polynomials using tensor and noncommutative Waring decompositions",
+  "authors": [
+   "Eric Evert",
+   "J. William Helton",
+   "Shiyuan Huang",
+   "Jiawang Nie"
+  ],
+  "abstract": "This paper analyses a Waring type decomposition of a noncommuting (NC) polynomial $p$ with respect to the goal of evaluating $p$ efficiently on tuples of matrices. Such a decomposition can reduce the number of matrix multiplications needed to evaluate a noncommutative polynomial and is valuable when a single polynomial must be evaluated on many matrix tuples. In pursuit of this goal we examine a noncommutative analog of the classical Waring problem and various related decompositions. For example, we consider a \"Waring decomposition\" in which each product of linear terms is actually a power of a single linear NC polynomial or more generally a power of a homogeneous NC polynomial. We describe how NC polynomials compare to commutative ones with regard to these decompositions, describe a method for computing the NC decompositions and compare the effect of various decompositions on the speed of evaluation of generic NC polynomials."
+ },
+ {
+  "id": "2001.04109",
+  "version": "v4",
+  "published": "2020-01-13",
+  "updated": "2020-06-19",
+  "title": "On fast multiplication of a matrix by its transpose",
+  "authors": [
+   "Jean-Guillaume Dumas",
+   "Clement Pernet",
+   "Alexandre Sedoglavic"
+  ],
+  "abstract": "We present a non-commutative algorithm for the multiplication of a 2x2-block-matrix by its transpose using 5 block products (3 recursive calls and 2 general products) over C or any finite field.We use geometric considerations on the space of bilinear forms describing 2x2 matrix products to obtain this algorithm and we show how to reduce the number of involved additions.The resulting algorithm for arbitrary dimensions is a reduction of multiplication of a matrix by its transpose to general matrix product, improving by a constant factor previously known reductions.Finally we propose schedules with low memory footprint that support a fast and memory efficient practical implementation over a finite field.To conclude, we show how to use our result in LDLT factorization."
+ },
+ {
+  "id": "2206.00550",
+  "version": "v1",
+  "published": "2022-06-01",
+  "updated": "2022-06-01",
+  "title": "A Normal Form for Matrix Multiplication Schemes",
+  "authors": [
+   "Manuel Kauers",
+   "Jakob Moosbauer"
+  ],
+  "abstract": "Schemes for exact multiplication of small matrices have a large symmetry group. This group defines an equivalence relation on the set of multiplication schemes. There are algorithms to decide whether two schemes are equivalent. However, for a large number of schemes a pairwise equivalence check becomes cumbersome. In this paper we propose an algorithm to compute a normal form of matrix multiplication schemes. This allows us to decide pairwise equivalence of a larger number of schemes efficiently."
+ },
+ {
+  "id": "2212.01175",
+  "version": "v1",
+  "published": "2022-12-02",
+  "updated": "2022-12-02",
+  "title": "Flip Graphs for Matrix Multiplication",
+  "authors": [
+   "Manuel Kauers",
+   "Jakob Moosbauer"
+  ],
+  "abstract": "We introduce a new method for discovering matrix multiplication schemes based on random walks in a certain graph, which we call the flip graph. Using this method, we were able to reduce the number of multiplications for the matrix formats (4, 4, 5) and (5, 5, 5), both in characteristic two and for arbitrary ground fields."
+ },
+ {
+  "id": "2306.00882",
+  "version": "v1",
+  "published": "2023-06-01",
+  "updated": "2023-06-01",
+  "title": "Some New Non-Commutative Matrix Multiplication Algorithms of Size $(n,m,6)$",
+  "authors": [
+   "Manuel Kauers",
+   "Jakob Moosbauer"
+  ],
+  "abstract": "For various $2\\leq n,m \\leq 6$, we propose some new algorithms for multiplying an $n\\times m$ matrix with an $m \\times 6$ matrix over a possibly noncommutative coefficient ring."
+ },
+ {
+  "id": "2306.01097",
+  "version": "v2",
+  "published": "2023-06-01",
+  "updated": "2023-07-17",
+  "title": "Fast Matrix Multiplication Without Tears: A Constraint Programming Approach",
+  "authors": [
+   "Arnaud Deza",
+   "Chang Liu",
+   "Pashootan Vaezipoor",
+   "Elias B. Khalil"
+  ],
+  "abstract": "It is known that the multiplication of an $N \\times M$ matrix with an $M \\times P$ matrix can be performed using fewer multiplications than what the naive $NMP$ approach suggests. The most famous instance of this is Strassen's algorithm for multiplying two $2\\times 2$ matrices in 7 instead of 8 multiplications. This gives rise to the constraint satisfaction problem of fast matrix multiplication, where a set of $R < NMP$ multiplication terms must be chosen and combined such that they satisfy correctness constraints on the output matrix. Despite its highly combinatorial nature, this problem has not been exhaustively examined from that perspective, as evidenced for example by the recent deep reinforcement learning approach of AlphaTensor. In this work, we propose a simple yet novel Constraint Programming approach to find non-commutative algorithms for fast matrix multiplication or provide proof of infeasibility otherwise. We propose a set of symmetry-breaking constraints and valid inequalities that are particularly helpful in proving infeasibility. On the feasible side, we find that exploiting solver performance variability in conjunction with a sparsity-based problem decomposition enables finding solutions for larger (feasible) instances of fast matrix multiplication. Our experimental results using CP Optimizer demonstrate that we can find fast matrix multiplication algorithms for matrices up to $3\\times 3$ in a short amount of time."
+ },
+ {
+  "id": "2312.16960",
+  "version": "v2",
+  "published": "2023-12-28",
+  "updated": "2024-03-16",
+  "title": "Adaptive Flip Graph Algorithm for Matrix Multiplication",
+  "authors": [
+   "Yamato Arai",
+   "Yuma Ichikawa",
+   "Koji Hukushima"
+  ],
+  "abstract": "This study proposes the \"adaptive flip graph algorithm\", which combines adaptive searches with the flip graph algorithm for finding fast and efficient methods for matrix multiplication. The adaptive flip graph algorithm addresses the inherent limitations of exploration and inefficient search encountered in the original flip graph algorithm, particularly when dealing with large matrix multiplication. For the limitation of exploration, the proposed algorithm adaptively transitions over the flip graph, introducing a flexibility that does not strictly reduce the number of multiplications. Concerning the issue of inefficient search in large instances, the proposed algorithm adaptively constraints the search range instead of relying on a completely random search, facilitating more effective exploration. Numerical experimental results demonstrate the effectiveness of the adaptive flip graph algorithm, showing a reduction in the number of multiplications for a $4\\times 5$ matrix multiplied by a $5\\times 5$ matrix from $76$ to $73$, and that from $95$ to $94$ for a $5 \\times 5$ matrix multiplied by another $5\\times 5$ matrix. These results are obtained in characteristic two."
+ },
+ {
+  "id": "2402.01011",
+  "version": "v1",
+  "published": "2024-02-01",
+  "updated": "2024-02-01",
+  "title": "Ruling Out Low-rank Matrix Multiplication Tensor Decompositions with Symmetries via SAT",
+  "authors": [
+   "Jason Yang"
+  ],
+  "abstract": "We analyze rank decompositions of the $3\\times 3$ matrix multiplication tensor over $\\mathbb{Z}/2\\mathbb{Z}$. We restrict our attention to decompositions of rank $\\le 21$, as only those decompositions will yield an asymptotically faster algorithm for matrix multiplication than Strassen's algorithm. To reduce search space, we also require decompositions to have certain symmetries. Using Boolean SAT solvers, we show that under certain symmetries, such decompositions do not exist."
+ },
+ {
+  "id": "2502.04514",
+  "version": "v1",
+  "published": "2025-02-06",
+  "updated": "2025-02-06",
+  "title": "Flip Graphs with Symmetry and New Matrix Multiplication Schemes",
+  "authors": [
+   "Jakob Moosbauer",
+   "Michael Poole"
+  ],
+  "abstract": "The flip graph algorithm is a method for discovering new matrix multiplication schemes by following random walks on a graph. We introduce a version of the flip graph algorithm for matrix multiplication schemes that admit certain symmetries. This significantly reduces the size of the search space, allowing for more efficient exploration of the flip graph. The symmetry in the resulting schemes also facilitates the process of lifting solutions from $F_2$ to $\\mathbb{Z}$. Our results are new schemes for multiplying $5\\times 5$ matrices using $93$ multiplications and $6\\times 6$ matrices using $153$ multiplications over arbitrary ground fields."
+ },
+ {
+  "id": "2502.06264",
+  "version": "v1",
+  "published": "2025-02-10",
+  "updated": "2025-02-10",
+  "title": "Flip Graphs for Polynomial Multiplication",
+  "authors": [
+   "Shaoshi Chen",
+   "Manuel Kauers"
+  ],
+  "abstract": "Flip graphs were recently introduced in order to discover new matrix multiplication methods for matrix sizes. The technique applies to other tensors as well. In this paper, we explore how it performs for polynomial multiplication."
+ },
+ {
+  "id": "2505.05896",
+  "version": "v1",
+  "published": "2025-05-09",
+  "updated": "2025-05-09",
+  "title": "Consequences of the Moosbauer-Poole Algorithms",
+  "authors": [
+   "Manuel Kauers",
+   "Isaac Wood"
+  ],
+  "abstract": "Moosbauer and Poole have recently shown that the multiplication of two $5\\times 5$ matrices requires no more than 93 multiplications in the (possibly non-commutative) coefficient ring, and that the multiplication of two $6\\times 6$ matrices requires no more than 153 multiplications. Taking these multiplication schemes as starting points, we found improved matrix multiplication schemes for various rectangular matrix formats using a flip graph search."
+ },
+ {
+  "id": "2506.13131",
+  "version": "v1",
+  "published": "2025-06-16",
+  "updated": "2025-06-16",
+  "title": "AlphaEvolve: A coding agent for scientific and algorithmic discovery",
+  "authors": [
+   "Alexander Novikov",
+   "Ngân Vũ",
+   "Marvin Eisenberger",
+   "Emilien Dupont",
+   "Po-Sen Huang",
+   "Adam Zsolt Wagner",
+   "Sergey Shirobokov",
+   "Borislav Kozlovskii",
+   "Francisco J. R. Ruiz",
+   "Abbas Mehrabian",
+   "M. Pawan Kumar",
+   "Abigail See",
+   "Swarat Chaudhuri",
+   "George Holland",
+   "Alex Davies",
+   "Sebastian Nowozin",
+   "Pushmeet Kohli",
+   "Matej Balog"
+  ],
+  "abstract": "In this white paper, we present AlphaEvolve, an evolutionary coding agent that substantially enhances capabilities of state-of-the-art LLMs on highly challenging tasks such as tackling open scientific problems or optimizing critical pieces of computational infrastructure. AlphaEvolve orchestrates an autonomous pipeline of LLMs, whose task is to improve an algorithm by making direct changes to the code. Using an evolutionary approach, continuously receiving feedback from one or more evaluators, AlphaEvolve iteratively improves the algorithm, potentially leading to new scientific and practical discoveries. We demonstrate the broad applicability of this approach by applying it to a number of important computational problems. When applied to optimizing critical components of large-scale computational stacks at Google, AlphaEvolve developed a more efficient scheduling algorithm for data centers, found a functionally equivalent simplification in the circuit design of hardware accelerators, and accelerated the training of the LLM underpinning AlphaEvolve itself. Furthermore, AlphaEvolve discovered novel, provably correct algorithms that surpass state-of-the-art solutions on a spectrum of problems in mathematics and computer science, significantly expanding the scope of prior automated discovery methods (Romera-Paredes et al., 2023). Notably, AlphaEvolve developed a search algorithm that found a procedure to multiply two $4 \\times 4$ complex-valued matrices using $48$ scalar multiplications; offering the first improvement, after 56 years, over Strassen's algorithm in this setting. We believe AlphaEvolve and coding agents like it can have a significant impact in improving solutions of problems across many areas of science and computation."
+ },
+ {
+  "id": "2506.13242",
+  "version": "v7",
+  "published": "2025-06-16",
+  "updated": "2026-07-27",
+  "title": "A non-commutative algorithm for multiplying 4x4 matrices using 48 non-complex multiplications",
+  "authors": [
+   "Jean-Guillaume Dumas",
+   "Clément Pernet",
+   "Alexandre Sedoglavic"
+  ],
+  "abstract": "The quest for non-commutative matrix multiplication algorithms over non-commutative rings in small dimensions has recently seen significant progress. Specifically, the number of scalar multiplications required to multiply two 4x4 matrices was reduced in \\cite{Fawzi:2022aa} from 49 (using two recursion levels of Strassen's algorithm) to 47 in characteristic 2, and more recently to 48 in \\cite{alphaevolve} over the complex numbers. We propose an algorithm requiring 48 multiplications that uses only rational coefficients, thereby removing the requirement for complex-number arithmetic, and making this algorithm valid over any ring except those of characteristic 2. We also produce a straight-line program of this algorithm reducing the number of additions and scalar multiplications, reaching a running time of $\\frac{347}{32}n^{2+\\log_4{3}}+o(n^{2+\\log_4{3}})$ operations, as well as an alternative basis variant of it, leading to an algorithm running in $7n^{2+\\log_4{3}} +o(n^{2+\\log_4{3}})$ operations over any ring containing an inverse of 2. Similarly, the number of scalar multiplications required to multiply a 3x4 matrix by a 4x7 matrix was reduced from 66 in \\cite{Smirnov:2021aa} to 63 in \\cite{alphaevolve} by an algorithm over complex numbers. Using the same techniques, we propose an equivalent algorithm in 63 multiplications using only rational coefficients. In both cases the rational algorithm is obtained by identifying an isotropy that projects the previously known complex-valued decomposition onto the field of rational numbers."
+ },
+ {
+  "id": "2506.22113",
+  "version": "v1",
+  "published": "2025-06-27",
+  "updated": "2025-06-27",
+  "title": "Exploring Commutative Matrix Multiplication Schemes via Flip Graphs",
+  "authors": [
+   "Isaac Wood"
+  ],
+  "abstract": "We explore new approaches for finding matrix multiplication algorithms in the commutative setting by adapting the flip graph technique: a method previously shown to be effective for discovering fast algorithms in the non-commutative case. While an earlier attempt to apply flip graphs to commutative algorithms saw limited success, we overcome both theoretical and practical obstacles using two strategies: one inspired by Marakov's algorithm to multiply 3x3 matrices, in which we construct a commutative tensor and approximate its rank using the standard flip graph; and a second that introduces a fully commutative variant of the flip graph defined via a quotient tensor space. We also present a hybrid method that combines the strengths of both. Across all matrix sizes up to 5x5, these methods recover the best known bounds on the number of multiplications and allow for a comparison of their efficiency and efficacy. Although no new improvements are found, our results demonstrate strong potential for these techniques at larger scales."
+ },
+ {
+  "id": "2508.01748",
+  "version": "v1",
+  "published": "2025-08-03",
+  "updated": "2025-08-03",
+  "title": "Towards Faster Feasible Matrix Multiplication by Trilinear Aggregation",
+  "authors": [
+   "Oded Schwartz",
+   "Eyal Zwecher"
+  ],
+  "abstract": "Matrix multiplication is a fundamental kernel in high performance computing. Many algorithms for fast matrix multiplication can only be applied to enormous matrices ($n>10^{100}$) and thus cannot be used in practice. Of all algorithms applicable to feasible input, Pan's $O(n^{2.773372})$ algorithm (1982) is asymptotically the fastest. We obtain an $O(n^{2.773203})$ algorithm applicable to the same input sizes as Pan's algorithm. This algorithm is the fastest matrix multiplication algorithm with base case smaller than $1000$. Further, our method obtains the best asymptotic complexity for many small base cases, starting at $n_0=28$. We also obtain better exponents for larger base cases. To construct our algorithm, we use the trilinear aggregation method. We find parts of the algorithms that are equivalent to matrix multiplication with smaller base case, and use the de Groote equivalence to replace these parts in a way that allows further optimization of our algorithms. Finally, we improve the additive complexity of our algorithms by finding a sparse decomposition and reducing the leading coefficient. These mark a fundamental step towards outperforming existing fast matrix multiplication algorithms in practice."
+ },
+ {
+  "id": "2510.19787",
+  "version": "v1",
+  "published": "2025-10-22",
+  "updated": "2025-10-22",
+  "title": "Exploring the Meta Flip Graph for Matrix Multiplication",
+  "authors": [
+   "Manuel Kauers",
+   "Isaac Wood"
+  ],
+  "abstract": "Continuing recent investigations of bounding the tensor rank of matrix multiplication using flip graphs, we present here improved rank bounds for about thirty matrix formats."
+ },
+ {
+  "id": "2511.10786",
+  "version": "v2",
+  "published": "2025-11-13",
+  "updated": "2025-11-30",
+  "title": "Faster Algorithms for Structured Matrix Multiplication via Flip Graph Search",
+  "authors": [
+   "Kirill Khoruzhii",
+   "Patrick Gelß",
+   "Sebastian Pokutta"
+  ],
+  "abstract": "We give explicit low-rank bilinear non-commutative schemes for multiplying structured $n \\times n$ matrices with $2 \\leq n \\leq 5$, which serve as building blocks for recursive algorithms with improved multiplicative factors in asymptotic complexity. Our schemes are discovered over $\\mathbb{F}_2$ or $\\mathbb{F}_3$ and lifted to $\\mathbb{Z}$ or $\\mathbb{Q}$. Using a flip graph search over tensor decompositions, we derive schemes for general, upper-triangular, lower-triangular, symmetric, and skew-symmetric inputs, as well as products of a structured matrix with its transpose. These schemes improve asymptotic constants for 13 of 15 structured formats. In particular, we obtain $4 \\times 4$ rank-34 schemes for both multiplying a general matrix by its transpose and an upper-triangular matrix by a general matrix, improving the asymptotic factor from 8/13 (0.615) to 22/37 (0.595). Additionally, using $\\mathbb{F}_3$ flip graphs, we discover schemes over $\\mathbb{Q}$ that fundamentally require the inverse of 2, including a $2 \\times 2$ symmetric-symmetric multiplication of rank 5 and a $3 \\times 3$ skew-symmetric-general multiplication of rank 14 (improving upon AlphaTensor's 15)."
+ },
+ {
+  "id": "2511.20317",
+  "version": "v2",
+  "published": "2025-11-25",
+  "updated": "2025-11-29",
+  "title": "Fast Matrix Multiplication via Ternary Meta Flip Graphs",
+  "authors": [
+   "A. I. Perminov"
+  ],
+  "abstract": "Matrix multiplication optimization remains a fundamental challenge in computational mathematics. This work introduces a novel approach that discovers matrix multiplication schemes whose coefficients are restricted to the set $\\{-1, 0, 1\\}$ (denoted $Z_T$), minimizing naive additive complexity for efficient hardware implementation. The core of the method is a GPU-accelerated meta flip graph algorithm that maintains ternary safety through specialized arithmetic operations and sign symmetry breaking. Key results include new best ranks for the formats $4 \\times 5 \\times 12$, $5 \\times 6 \\times 10$, and $6 \\times 7 \\times 9$, the independent discovery of 32 schemes in $Z_T$ that match known optimal ranks (including 8 previously known only with rational coefficients), and 30 rank improvements in the binary field. The analysis of 164 known schemes shows that 92 admit a ternary-coefficient implementation, while 72 could not be found under this constraint, defining the current boundaries of the approach. All software, results, and discovered schemes are provided as open-source."
+ },
+ {
+  "id": "2512.13365",
+  "version": "v2",
+  "published": "2025-12-15",
+  "updated": "2025-12-21",
+  "title": "Parallel Heuristic Exploration for Additive Complexity Reduction in Fast Matrix Multiplication",
+  "authors": [
+   "A. I. Perminov"
+  ],
+  "abstract": "This paper presents a parallel random-search method for reducing additive complexity in fast matrix multiplication algorithms with ternary coefficients $\\{-1,0,1\\}$. The approach replaces expensive exact evaluation with fast heuristic scoring, including the new Greedy-Intersections strategy. The method runs many independent common subexpression elimination processes in parallel, exploring the search space through random pair substitutions and diverse selection strategies while sharing promising partial solutions. Tested on 149 ternary-coefficient schemes, the method achieves lower addition counts than the state-of-the-art Greedy-Potential on 102 schemes (including 57 new best-known results for optimal-rank schemes), matches it on 45, and is outperformed on only 2. For most schemes, it provides equal or better results while being significantly faster, making it practical for algorithm exploration. All software and results are open source."
+ },
+ {
+  "id": "2512.21980",
+  "version": "v1",
+  "published": "2025-12-26",
+  "updated": "2025-12-26",
+  "title": "A 58-Addition, Rank-23 Scheme for General 3x3 Matrix Multiplication",
+  "authors": [
+   "A. I. Perminov"
+  ],
+  "abstract": "This paper presents a new state-of-the-art algorithm for exact $3\\times3$ matrix multiplication over general non-commutative rings, achieving a rank-23 scheme with only 58 scalar additions. This improves the previous best additive complexity of 60 additions without a change of basis. The result was discovered through an automated search combining ternary-restricted flip-graph exploration with greedy intersection reduction for common subexpression elimination. The resulting scheme uses only coefficients from $\\{-1, 0, 1\\}$, ensuring both efficiency and portability across arbitrary fields. The total scalar operation count is reduced from 83 to 81."
+ },
+ {
+  "id": "2602.13171",
+  "version": "v1",
+  "published": "2026-02-13",
+  "updated": "2026-02-13",
+  "title": "Complex to Rational Fast Matrix Multiplication",
+  "authors": [
+   "Yoav Moran",
+   "Oded Schwartz",
+   "Shuncheng Yuan"
+  ],
+  "abstract": "Fast matrix multiplication algorithms are asymptotically faster than the classical cubic-time algorithm, but they are often slower in practice. One important obstacle is the use of complex coefficients, which increases arithmetic overhead and limits practical efficiency. This paper focuses on transforming complex-coefficient matrix multiplication schemes into equivalent real- or rational-coefficient ones. We present a systematic method that, given a complex-coefficient scheme, either constructs a family of equivalent rational algorithms or proves that no equivalent rational scheme exists. Our approach relies only on basic linear-algebraic properties of similarity transformations of complex matrices. This method recovers the previously known ad hoc results of Dumas, Pernet, and Sedoglavic (2025) and extends them to more general settings, including algorithms involving rational coefficients and square roots, with $i=\\sqrt{-1}$ as a special case. Using this framework, we show that no rational scheme is equivalent to Smirnov's $\\langle4,4,9,104\\rangle$ $\\mathbb{Q}[\\sqrt{161}]$ algorithm (2022) and that no real scheme is equivalent to the $\\langle4,4,4,48\\rangle$ complex algorithm of Kaporin (2024). More generally, our approach can also be used to prove the non-existence of integer-coefficient schemes."
+ },
+ {
+  "id": "2602.15285",
+  "version": "v2",
+  "published": "2026-02-17",
+  "updated": "2026-10-26",
+  "title": "Tensor Decomposition for Non-Clifford Gate Minimization",
+  "authors": [
+   "Kirill Khoruzhii",
+   "Patrick Gelß",
+   "Sebastian Pokutta"
+  ],
+  "abstract": "Fault-tolerant quantum computation requires substantial resources for non-Clifford gates. Their count also enters exponentially into the runtime of several classical simulation methods. We present algebraic methods for minimizing the non-Clifford CCZ (Toffoli) count in {CNOT,CCZ} phase circuits using tensor decomposition over $\\mathbb{F}_2$. On standard cubic benchmarks, these methods match or improve prior automated Toffoli counts, with most instances optimized in under a minute on a single CPU. With additional computation, the decompositions provide effective initializations for existing T-count methods, improving T counts on several circuits. We also present algebraic methods for CNOT-count optimization at fixed Toffoli count. This gives competitive ancilla-free finite-field multiplication circuits and reduces the CNOT count of XOR AES S-box circuits."
+ },
+ {
+  "id": "2603.02398",
+  "version": "v1",
+  "published": "2026-03-02",
+  "updated": "2026-03-02",
+  "title": "Fast Matrix Multiplication in Small Formats: Discovering New Schemes with an Open-Source Flip Graph Framework",
+  "authors": [
+   "A. I. Perminov"
+  ],
+  "abstract": "An open-source C++ framework for discovering fast matrix multiplication schemes using the flip graph approach is presented. The framework supports multiple coefficient rings -- binary ($\\mathbb{Z}_2$), modular ternary ($\\mathbb{Z}_3$) and integer ternary ($\\mathbb{Z}_T = \\{-1,0,1\\}$) -- and implements both fixed-dimension and meta-dimensional search operators. Using efficient bit-level encoding of coefficient vectors and OpenMP parallelism, the tools enable large-scale exploration on commodity hardware. The study covers 680 schemes ranging from $(2 \\times 2 \\times 2)$ to $(16 \\times 16 \\times 16)$, with 276 schemes now in $\\mathbb{Z}_T$ coefficients and 117 in integer coefficients. With this framework, the multiplicative complexity (rank) is improved for 79 matrix multiplication schemes. Notably, a new $4 \\times 4 \\times 10$ scheme requiring only 115 multiplications is discovered, achieving $ω\\approx 2.80478$ and beating Strassen's exponent for this specific size. Additionally, 93 schemes are rediscovered in ternary coefficients that were previously known only over rationals or integers, and 68 schemes in integer coefficients that previously required fractions. All tools and discovered schemes are made publicly available to enable reproducible research."
+ },
+ {
+  "id": "2603.07280",
+  "version": "v11",
+  "published": "2026-03-07",
+  "updated": "2026-08-29",
+  "title": "Automated Lower Bounds for Bilinear Complexity over Finite Fields",
+  "authors": [
+   "Chengu Wang"
+  ],
+  "abstract": "We present a general, automated framework for proving lower bounds on the bilinear complexity (tensor rank) of multiplication problems over a finite field $\\mathbb{F}_q$. The framework is parameterized only by the multiplication tensor and by a group of rank-preserving symmetries acting on one argument: it classifies the subspaces of the argument into orbits under the group, runs a dynamic program over the orbits combining four lower-bound techniques, and emits a proof certificate that a verifier rechecks, typically faster than the search. Instantiating the framework for matrix multiplication, we improve the lower bounds for three small formats over $\\mathbb{F}_2$, most notably showing that the bilinear complexity of multiplying two $3 \\times 3$ matrices over $\\mathbb{F}_2$ is at least $20$, raising the bound of $19$ that had stood since Bläser (2003). Instantiating it for polynomial multiplication, we obtain eighteen new lower bounds over $\\mathbb{F}_2$ and $\\mathbb{F}_3$, for the full product, cyclic convolution, and the truncated (modulo $x^N$) and negacyclic (modulo $x^N+1$) products. Every bound is backed by a machine-checkable certificate."
+ },
+ {
+  "id": "2606.02480",
+  "version": "v2",
+  "published": "2026-06-01",
+  "updated": "2026-06-05",
+  "title": "Meta Flip Graph meets Serendipitous Product: new Fast Matrix Multiplication results",
+  "authors": [
+   "A. I. Perminov"
+  ],
+  "abstract": "This paper presents new results for fast matrix multiplication in small formats obtained by combining the meta flip graph framework with the serendipitous product construction. The framework has been extended to support all 680 rectangular formats with dimensions up to $16 \\times 16 \\times 16$. Compared to the previous state of the art, ranks are improved for 207 formats. For 84 formats, ternary schemes are found where previously only integer or rational coefficients were known. Additionally, 23 new schemes with asymptotic exponent $ω< \\log_2 7$ are discovered, bringing the total number of such schemes to 52. The overall distribution of coefficient types across all investigated formats is 375 ternary, 18 integer, and 287 rational. All code and discovered schemes are available as open source."
+ },
+ {
+  "id": "2606.13408",
+  "version": "v3",
+  "published": "2026-06-11",
+  "updated": "2026-08-14",
+  "title": "A catalog of fast matrix multiplication algorithms with exhaustive derivations",
+  "authors": [
+   "Benoit Chatain Lacelle"
+  ],
+  "abstract": "The 2022-2026 burst of activity in small-format matrix multiplication (AlphaTensor 2022, AlphaEvolve 2025, Schwartz-Zwecher 2025, and Perminov's open-source flip-graph framework) has produced striking results but scattered them across fields, attribution conventions, and serialisation formats. We present a unified, machine-checkable catalog covering shapes up to <32,32,32> over Q, Z, R, C, F2, and F3, with a separate axis for commutative algorithms (Waksman 1970, Makarov 1986, Rosowski 2019). Derivation over the catalog applies a fixed set of well-defined operators exhaustively - axis-flip, Kronecker (with its serendipitous \"bud\" variant), axis concatenation, recombination-with-allocation (with optional output peeling and leaf-level pair fusion), and downward projection - iterated to a fixed point. Our derivation layer is closest in spirit to Sedoglavic's FMM-Lille catalog, which likewise layers recursive derivations (Kronecker with serendipity, concatenation, projection) over known bases; we differ by covering more fields (Z, F2, F3, and a commutative axis alongside Q/R/C) and by exploring the derivation space more exhaustively - rather than sampling it stochastically, as the flip-graph / meta-flip-graph methods do. As of the 2026-07-12 snapshot over Q, our derivations improve on the best external catalog (FMM-Lille or Perminov) at 908 shapes - 19% of the 4760 comparable shapes in the large-format band 17 <= max(n,m,p) <= 32; in fact every strict win we produce lands in that band, small formats being saturated. We tie the external best at a further 3688 shapes and trail on only six audited ones, each explained by a single sharing device (fusion kernels) that our composition deliberately forgoes. We refresh the DIS09 comparison tables, split per field with a commutative column, and provide tooling to regenerate them as the catalog evolves."
+ },
+ {
+  "id": "2607.28676",
+  "version": "v1",
+  "published": "2026-07-28",
+  "updated": "2026-07-28",
+  "title": "55 Additions Suffice for 3x3 Matrix Multiplication at Rank 23",
+  "authors": [
+   "Samurdhi Karunaratne",
+   "Anushka Idamekorala"
+  ],
+  "abstract": "We give a 55-addition realization of rank-23 multiplication of two arbitrary $3\\times3$ matrices. Together with its 23 bilinear products, the circuit uses 78 scalar operations. This improves the previous state of the art of 56 additions, due to Sun. The construction starts from Perminov's public 58-addition realization cr58_cn122 of a ternary tensor; the contribution is a shorter and, for this fixed orientation of that tensor, provably optimal linear circuit: 13 additions on the left input, 14 on the right input, and 28 at the output. The last circuit is obtained by transposing a 14-addition factor circuit. Because the coefficient alphabet is $\\{-1,0,1\\}$ and the order of every bilinear product is retained, the algorithm applies over every associative ring, commutative or not. We provide the full straight-line program and tensor factors together with four exact computational checks, including independent Python and Node.js implementations of all 729 Brent identities over $\\mathbb Z$."
+ },
+ {
+  "id": "2608.16649",
+  "version": "v1",
+  "published": "2026-08-17",
+  "updated": "2026-08-17",
+  "title": "Bounds on the real tensor rank of octonion multiplication",
+  "authors": [
+   "Hardik Jain"
+  ],
+  "abstract": "The tensor rank of a bilinear map is the least number of multiplications any bilinear algorithm needs to compute it; for the multiplication of an algebra it measures how cheaply the algebra can be multiplied at all. For the even-dimensional real normed division algebras it is $3$ for the complex numbers and $8$ for the quaternions, both classical, while for the octonions $\\mathbb{O}$ only a range was known: at least $15$ (Fiduccia and Zalcstein, 1977) and at most $30$ (Cariow and Cariowa). We prove $$18 \\le \\operatorname{R}_{\\mathbb{R}}(T_{\\mathbb{O}}) \\le 25.$$ The lower bound peels the eight slices of $T_{\\mathbb{O}}$ down to two and bounds the rank of the surviving pencil through the octonion norm. Nothing in it is special to dimension $8$: the same steps give $\\operatorname{R}_{\\mathbb{R}}(T_A) \\ge \\frac{5}{2}n - 2$ for every real normed division algebra $A$ of even dimension $n$, sharp for $\\mathbb{C}$ and $\\mathbb{H}$ and the best bound we know for $\\mathbb{O}$. The upper bound is a separate construction, an explicit rank-$25$ decomposition certified by a Krawczyk argument, in exact rational arithmetic, to sit within $10^{-6}$ of an exact one. The same two arguments pin down the rank of a smaller three-slice quaternion tensor $τ$, giving $\\operatorname{R}_{\\mathbb{R}}(τ) = 7$. The Lean 4 kernel checks the lower bounds and the Krawczyk existence principle; the accompanying scripts check the certificate's finitely many exact-rational inequalities."
+ },
+ {
+  "id": "2609.06588",
+  "version": "v1",
+  "published": "2026-09-06",
+  "updated": "2026-09-06",
+  "title": "A 52-Addition, Rank-23 Scheme for Exact 3 x 3 Matrix Multiplication",
+  "authors": [
+   "Hugo Nielsen"
+  ],
+  "abstract": "We present a rank-23 algorithm for general 3 x 3 matrix multiplication using 52 additions or subtractions, together with a Karstadt-Schwartz-style basis change [1, 2]. This gives, to the best of our knowledge, a new best-known candidate for the addition-minimization problem for rank-23 general 3 x 3 matrix multiplication."
+ },
+ {
+  "id": "2609.12027",
+  "version": "v2",
+  "published": "2026-09-10",
+  "updated": "2026-10-02",
+  "title": "Fast matrix multiplication via recursive $\\langle$ 4x4x4:48 $\\rangle$ algorithms into practice",
+  "authors": [
+   "Jean-Guillaume Dumas",
+   "Clément Pernet",
+   "Alexandre Sedoglavic",
+   "Joshua Stapleton",
+   "Petr Tichavský"
+  ],
+  "abstract": "We present a fast algorithm for multiplying two 4x4 matrices using 48 multiplications and 204 other operations (addition, subtraction or scaling by a constant) over any ring containing an inverse of 2. Applied recursively, this algorithm reaches a cost bound with leading term (7+3/8)n^{\\log_4(48)}. Alternative basis decompositions of this algorithm further reduce this to (6+13/32)n^{\\log_4(48)}, with square change of bases, and then to (5+2/3)n^{\\log_4(48)}, using rectangular encodings with inner dimensions 24 and 32. The conversion costs of these alternative basis variants are included as lower-order terms."
+ },
+ {
+  "id": "2609.17533",
+  "version": "v2",
+  "published": "2026-06-22",
+  "updated": "2026-10-26",
+  "title": "GPU-Accelerated Search for Fast Matrix Multiplication over $\\mathbb{F}_2$",
+  "authors": [
+   "Zeke Medley",
+   "Anagha Gokul",
+   "Quan Luu",
+   "Panagiotis Manolios"
+  ],
+  "abstract": "We present a GPU-accelerated algorithm for searching for ways to multiply matrices with few scalar multiplications. Our algorithm searches the matrix multiplication flip graph and, on an NVIDIA H200, performs over a billion search steps per second for matrix sizes up to $7\\times7$, a roughly $380\\times$ improvement over previous GPU-accelerated search on the tensor for $7\\times7$ matrix multiplication. We also prove that, over \\(\\mathbb{F}_2\\), the directed matrix multiplication flip graph is strongly connected with only flip and plus edges. This removes the need for computationally expensive reduction edges in the connectivity argument used by previous work. Using this GPU-accelerated search procedure on our simplified flip graph, we find a way to multiply $7\\times 7$ matrices over $\\mathbb{F}_2$ using 245 multiplications, a three-multiplication improvement over the previous record."
+ },
+ {
+  "id": "2609.22054",
+  "version": "v1",
+  "published": "2026-09-18",
+  "updated": "2026-09-18",
+  "title": "A lower bound for $\\langle 3,2,m \\rangle$ matrix multiplication",
+  "authors": [
+   "Askar Tsyganov",
+   "Uliana Parkina",
+   "Sergey Samsonov",
+   "Maxim Rakhuba"
+  ],
+  "abstract": "We prove that, over any field, the bilinear complexity of multiplying a $3\\times 2$ matrix by a $2\\times m$ matrix is strictly greater than $24m/5$. In particular, every exact bilinear algorithm for multiplying a $3\\times 2$ matrix by a $2\\times 5$ matrix requires at least $25$ multiplications. Together with the Hopcroft-Kerr upper bound, this proves that the $\\langle 3,2,5\\rangle$ matrix multiplication tensor has rank exactly $25$. The proof has been formally verified in Lean 4, with the formalization available at https://github.com/fallnlove/mm325_proof."
+ },
+ {
+  "id": "2609.26077",
+  "version": "v1",
+  "published": "2026-08-04",
+  "updated": "2026-08-04",
+  "title": "Fast Matrix Multiplication in fp8: Certified Coefficient Optimization and Measured Error",
+  "authors": [
+   "Shuxiao Xie",
+   "Shuyang Xie",
+   "Yuan Cao",
+   "Dezhi Ran",
+   "Wei Yang",
+   "Tao Xie"
+  ],
+  "abstract": "A Strassen-type algorithm has many realizations with the same exact product and multiplication count yet different fp8 error because basis changes reshape coefficient geometry, posing the question of which to run. No current account settles this: classical stability controls worst-case $\\ell_1$ growth, not the expected-error magnitude, and the Dumas--Pernet--Sedoglavic optimizer could only be called probably optimal, its global optimality unproved. To settle this, we attach to each realization a coefficient functional $Φ$, a scalar summary of its coefficient geometry, which we minimize over the change-of-basis orbit. This Kempf--Ness problem on a Hadamard manifold lets us certify the global $Φ$ optimum rather than merely search for it: an exact moment-map zero fixes $Φ_{\\min} = 200/9$, and de Groote's classification extends that optimality to every exact real rank-7 $2\\times2$ decomposition. Every exact real rank-7 realization therefore has a $Φ$-predicted RMS constant at least $5/3$ times that of the cubic algorithm, at fixed noise coefficient. We then introduce an explicit block-scaled e4m3 model in which $Φ$ is the leading-order coefficient of relative expected mean-squared error, and we test the resulting $Φ$-predicted ordering against realized fp8 error. Ordering and re-basing experiments support that prediction within tested fused block-scaled regimes, and on real matmul tiles from four architecture families the $Φ$-optimal realization falls in the fp8 low-error region. Across two $\\sim$70B models on real deep_gemm kernels, the same realization removes 10 to 55% of classic Strassen's excess NLL over the clean model. Algorithm realization thus becomes a mathematically certified design problem rather than a tuning choice: an independent low-precision axis with a global $Φ$ optimum and measured fp8 relevance."
+ },
+ {
+  "id": "2610.01639",
+  "version": "v1",
+  "published": "2026-10-01",
+  "updated": "2026-10-01",
+  "title": "Lower Bound of 22 for 3x3 Matrix Multiplication over the Integers",
+  "authors": [
+   "Isaac Rudich",
+   "Louis-Martin Rousseau"
+  ],
+  "abstract": "Strassen showed that two 2x2 matrices can be multiplied with 7 multiplications instead of 8. Applied recursively, his algorithm multiplies two nxn matrices with O(n^2.807) multiplications, beating the naive O(n^3). The best known 3x3 recursive matrix multiplication algorithm uses 23 multiplications O(n^2.854). The best published lower bound of 21 (on algorithms with integer constants) leaves room for an algorithm with O(n^2.771) multiplications, and thus does not rule out the possibility of an algorithm that would beat Strassen's. We prove a lower bound of 22 multiplications for any 3x3 recursive algorithm with integer constants, proving that no such algorithm can do better than O(n^2.814) multiplications, and eliminating the possibility of a 3x3 algorithm that beats Strassen's 2x2 method. The proof builds on a recent decomposition method from Wang, who approached the problem by turning it into 496 subproblems. We provide exact solutions for 359 of them. The proof is in Lean; verification requires auditing only a few short files. The Lean formalization directly encodes statements about the limitations of recursive algorithms for matrix multiplication, as opposed to just a statement about the rank of the problem."
+ },
+ {
+  "id": "2610.11823",
+  "version": "v3",
+  "published": "2026-10-08",
+  "updated": "2026-10-19",
+  "title": "The rank of 3x3 matrix multiplication over F2 is 23",
+  "authors": [
+   "Tejasvi Singh Tomar"
+  ],
+  "abstract": "The rank of the tensor of $3\\times 3$ matrix multiplication over the field with two elements is at most $23$ by Laderman's algorithm, and Rudich and Rousseau recently proved that it is at least $22$. We prove that it equals $23$. Hence Laderman's algorithm uses the fewest multiplications among all bilinear algorithms over $\\mathbb{F}_2$ and among all bilinear algorithms with integer coefficients. The proof uses the substitution method in the form developed by D'Ambrosio, Wang and Yang et al., which bounds the number of first factors of a decomposition that lie in a given subspace of the space of first factors. We sharpen these bounds for $111$ of Wang's $496$ classes of subspaces, constrain the ranks of the first factors through a $27\\times 27$ flattening of the tensor, and list, up to symmetry, all sets of $22$ first factors that satisfy these constraints. An exact completion search shows that none of them is the set of first factors of a decomposition. The computation emits certificates, which are checked in the Lean 4 proof assistant. In one formal proof the largest checks are evaluated as compiled code, and in a second one the kernel evaluates every check, so that its final theorem depends only on the three standard axioms of Lean. The Lean proofs build on the formalization of Rudich and Rousseau and import their table of bounds and their reduction for block algorithms."
+ },
+ {
+  "id": "2610.13905",
+  "version": "v1",
+  "published": "2026-10-09",
+  "updated": "2026-10-09",
+  "title": "Fast and Stable Arbitrary Precision Approximate Matrix Multiplication",
+  "authors": [
+   "Ioana Dumitriu",
+   "Olga Holtz",
+   "Abraham Hsu",
+   "Nicholas Liskij",
+   "Yoav Moran",
+   "Ryan Schneider",
+   "Oded Schwartz",
+   "Shuncheng Yuan"
+  ],
+  "abstract": "We present several new and surprising results on the theory and practice of Arbitrary Precision Approximate (APA) matrix multiplication, which refers to algorithms that output merely approximations to matrix multiplication even in exact arithmetic. While APA algorithms have been around for nearly half a century, and despite the fact that they have potentially lower (asymptotic) cost than many fast exact matrix multiplication schemes, they have not been studied as closely, to the extent that relatively little is known about their numerical properties. In this paper, we shine a spotlight on these algorithms by presenting three important results. First, we provide a new search algorithm for APA routines that is easy to use, automatically generates encoding matrices with functional entries, and can match or beat the best known APA algorithms for several sizes. In particular, we improve the upper bound on the border rank of $\\langle 2,4,5 \\rangle$ matrix multiplication. Second, we combine this insight with alternative bases to minimize the number of additions in an APA algorithm, thereby improving its leading coefficient. Finally, we prove the same kind of stability that characterizes fast exact matrix multiplication for an algorithm of Bini [Calcolo 1980] that computes an exact product of two matrices using a modified APA scheme (with or without alternative bases)."
+ },
+ {
+  "id": "2610.27451",
+  "version": "v1",
+  "published": "2026-10-20",
+  "updated": "2026-10-20",
+  "title": "A 55-Addition Rank-23 Scheme for $3\\times3$ Matrix Multiplication via Exact Two-Sided Minimization",
+  "authors": [
+   "Greg Sidebottom"
+  ],
+  "abstract": "We give a scheme that multiplies two $3\\times3$ matrices with 23 multiplications and 55 additions over any ring, one addition below the previous record of 56 (Sun, 2026) and the first below 56 for exact non-commutative $3\\times3$ multiplication without a change of basis. The scheme forms 13 signed combinations of the entries of A and 14 of B, takes 23 products, and recombines them with 28 further additions; its correctness is machine-checked in Lean 4. The previous records, from 60 down to 56, were obtained by greedy common-subexpression elimination, which only bounds each side of a scheme from above. We minimize both input sides exactly by chain covering, and the output side exactly through the transposition principle: the 9-by-23 output map costs its transpose plus 14, and the transpose is a 9-input map that the input-side minimizer solves exactly. Applied to Perminov's cn122 scheme (class i19w225c4efh, published at 58 additions) this gives 55 = 13 + 14 + 28, where greedy elimination reaches only 29 on the output side. The same method shows that Sun's representative is output-optimal at 56, and an exact orbit-wide computation over the Heule-Kauers-Seidl database shows that the record class is the only database class attaining 55."
+ },
+ {
+  "id": "2610.28627",
+  "version": "v2",
+  "published": "2026-10-20",
+  "updated": "2026-10-30",
+  "title": "Matrix Multiplication from Polynomial Packings: A Constructive and Elementary Proof of $ω\\le9/4$",
+  "authors": [
+   "Rafael Pass"
+  ],
+  "abstract": "We give a self-contained constructive proof that the matrix multiplication exponent satisfies $ω\\le9/4$. In a recent breakthrough, OpenAI~\\cite{original} established this bound in the model of exact scalar arithmetic over the complex numbers, using non-constructive arguments in Strassen's asymptotic spectral framework. We explicitly construct a Strassen-style matrix multiplication identity and obtain the bound by ordinary block recursion. For every $γ>0$, the resulting algorithm multiplies two $n\\times n$ integer matrices using $O(n^{9/4+γ})$ integer arithmetic operations. As an independent contribution, we develop a framework of \\emph{polynomial packings}---methods for reducing many polynomial multiplications to fewer ones using linear operations. We isolate and generalize a construction of OpenAI~\\cite{original} to obtain a simple packing, and show how packings can be composed to amplify their ``compression rate\", which finally yields Strassen-like identities."
+ },
+ {
+  "id": "2611.12907",
+  "version": "v1",
+  "published": "2026-10-17",
+  "updated": "2026-10-17",
+  "title": "51 Additions per Recursive Step for Rank-23 $3\\times3$ Matrix Multiplication, Machine-Checked over Arbitrary Rings",
+  "authors": [
+   "Greg Sidebottom"
+  ],
+  "abstract": "We present a rank-23 bilinear scheme for $3\\times3$ matrix multiplication that uses 51 additions per recursive step in the alternative-basis (Karstadt-Schwartz) cost model, one below Nielsen's 52 (arXiv:2609.06588). The count 51 itself was first posted, on a different scheme, by Stapleton and Perminov (arXiv:2609.32388), found by heuristic sparse-basis search; the present work is independent and complementary: exactness and breadth rather than a single construction. The scheme is valid over every ring, so it recurses on block matrices, and its correctness is machine-checked in Lean 4/Mathlib. The count is exactly optimal for the scheme's equivalence class: we introduce an exact free-basis minimization procedure whose negative answers are exhaustion proofs, and use it to show that 51 is the minimum for this class, that 52 is exactly optimal both for Nielsen's class and for the class of the current flat-model record, and to sweep the complete Heule-Kauers-Seidl database of rank-23 classes. The sweep is complete: exactly four classes attain 51, all in a single HKS invariant family. We machine-check Stapleton and Perminov's scheme as well, and prove in Lean that their 51 is optimal for its class. Separately, we document a systematic gap between $\\mathbb{F}_2$ and signed optima: the $\\mathbb{F}_2$-optimal chains of a class typically admit no sign assignment under most of the class's integer sign models, and certificate lifting fails where a direct signed search succeeds."
+ },
+ {
+  "id": "2611.31155",
+  "version": "v1",
+  "published": "2026-11-23",
+  "updated": "2026-11-23",
+  "title": "So Many Ways to Multiply $3\\times3$ Matrices: A Large Dataset of Rank-23 Schemes",
+  "authors": [
+   "Andrew Igorevich Perminov"
+  ],
+  "abstract": "A publicly available dataset of 62029 rank-23 schemes for $3\\times3$ matrix multiplication is presented. Every scheme in it has its own rank pattern, an invariant formed by the ranks of the factor matrices of a scheme, so all schemes are pairwise inequivalent. The schemes were obtained by a numerical method combining gradient descent with alternating least squares and by flip graph search, and have ternary, integer or rational coefficients. Rank 23 is the best known for this format and is optimal for schemes with integer coefficients, but the number of essentially different schemes of this rank was poorly understood: the existing collections of Heule et al. and Mårtensson et al. contain many schemes that share only a small number of rank patterns (17376 schemes with 387 patterns and 15316 schemes with 568 patterns respectively). The dataset shows that the number of different rank patterns is much larger than previously known."
+ }
+]
