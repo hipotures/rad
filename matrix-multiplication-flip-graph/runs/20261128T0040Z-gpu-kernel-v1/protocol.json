@@ -1,0 +1,21 @@
+{
+ "run_id": "20261128T0040Z-gpu-kernel-v1",
+ "purpose": "First own CUDA kernel (warp per walk, F2): correctness, throughput, and walk-policy sweep for time to <4,4,4>:47 from the naive scheme",
+ "started_utc": "2026-11-28T00:40Z",
+ "code": "code/fmm at commit 096a41708 (cuda/walk.cu v1: full settle after every move, no group reductions); code/sweep_policy.sh",
+ "build": "source code/env.sh; cd code/fmm; cargo build --release (nvcc 13.4.92, -O3 -arch=sm_89 -lineinfo)",
+ "hardware": "RTX 4090 (exclusive); host CPU shared, host process sleeps on a blocking-sync event (~5% of one core)",
+ "fixed_settings": {"walks": 4096, "launch_steps": 200000, "start": "naive 4x4x4 (rank 64)", "target": 47, "cap_seconds": 120},
+ "configs": {
+   "alenex-like": "--probes 4 --plus-denom 4 --plateau 0 --slack 40",
+   "denom4-slack4": "--probes 4 --plus-denom 4 --plateau 0 --slack 4",
+   "plateau1k-s2": "--probes 16 --plateau 1000 --slack 2",
+   "plateau10k-s2": "--probes 16 --plateau 10000 --slack 2",
+   "plateau1k-s4": "--probes 16 --plateau 1000 --slack 4",
+   "plateau300-s3": "--probes 16 --plateau 300 --slack 3",
+   "denom4-plateau1k-s4": "--probes 4 --plus-denom 4 --plateau 1000 --slack 4"
+ },
+ "seeds": "1 for all configs; 1-5 for denom4-slack4 and plateau1k-s4; 2-5 for denom4-plateau1k-s4 (seed 1 of that config is in run 20261128T0130Z as combo-f1)",
+ "metrics": ["time_to_target_s (wall, includes host verification)", "flips/s from kernel time", "every improvement verified on the host (exact F2 Brent check)"],
+ "baseline": "runs/20261128T0010Z-gpu-baseline-rust-core/results/e4-gpu-medley-444-to47.csv (Medley gr_4x4_cap96, seeds 1-5: 33.4, 50.7, 60.3, 22.7, 10.5 s)"
+}

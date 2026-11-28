@@ -5,7 +5,7 @@
 set -euo pipefail
 TOPIC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$TOPIC/code/env.sh"
-B="$CARGO_TARGET_DIR/release/fmm"
+B="${FMM_BIN:-$CARGO_TARGET_DIR/release/fmm}"
 START=$1 TARGET=$2 SECONDS_=$3 SEEDS=$4 OUT=$5
 # Override with FMM_CONFIGS (newline-separated "name|options" lines).
 CONFIGS=(

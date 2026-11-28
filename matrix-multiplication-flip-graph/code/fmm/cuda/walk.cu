@@ -10,9 +10,16 @@
 //    on the mode-d factor finds lanes whose probed terms share it. A random lane x of a group of
 //    size >= 2 flips with a random partner y of that group:
 //      x = (a,b,c), y = (a,b',c')  ->  x = (a, b+b', c), y = (a, b', c+c')   (orientation random)
-//  * settle: after every change the touched term is checked against the whole warp; a term that
-//    agrees with another one in two modes is merged into it, a term with a zero factor is
-//    dropped. This keeps the scheme fully reduced (the same invariant as the CPU walker).
+//  * group reduction (flag kGroupReduce): before flipping, the chosen probe group G (lanes whose
+//    probed terms share the mode-d factor a, 2 <= |G| <= 8) is tested for a linear dependency
+//    over F2 among its mode-e components (then mode f). If sum_{i in D} b_i = 0 with k in D, then
+//    a(x)b_k(x)c_k = sum_{i in D\k} a(x)b_i(x)c_k, so c_i += c_k for i in D\k and term k is
+//    dropped (rank - 1). |D| = 2 is the ordinary pairwise reduction; |D| > 2 corresponds to the
+//    "generalized flips" (group reductions) of Medley et al.
+//  * settle (flag kSettle): after every change the touched term is checked against the whole warp;
+//    a term that agrees with another one in two modes is merged into it. Without the flag only
+//    zero factors are removed after a move (cheaper; dependencies are then found by the group
+//    test when the terms meet in a probe group).
 //  * plus: (a,b,c)+(a',b',c') -> (a+a',b,c) + (a',b+b',c) + (a',b',c+c') (modes rotated at
 //    random), triggered after `plateau` steps without a reduction (Kauers-Moosbauer style) and/or
 //    with probability 1/plus_denom after a step without a flip (ALENEX style).
@@ -29,20 +36,22 @@ namespace {
 
 constexpr unsigned kFull = 0xffffffffu;
 constexpr int kWarpsPerBlock = 4;
+constexpr int kMaxGroup = 8;
+constexpr uint32_t kSettle = 1u, kGroupReduce = 2u;
 
 struct Counters {
-  unsigned long long flips, misses, plus, resets, reductions;
+  unsigned long long flips, misses, plus, resets, reductions, groups;
 };
 
 }  // namespace
 
 extern "C" {
 struct FgParams {
-  uint32_t walks, wide, probes, slack, target, plus_denom;
+  uint32_t walks, wide, probes, slack, target, plus_denom, flags, pad;
   uint64_t plateau, seed;
 };
 struct FgCounters {
-  unsigned long long flips, misses, plus, resets, reductions;
+  unsigned long long flips, misses, plus, resets, reductions, groups;
 };
 }
 
@@ -205,6 +214,84 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
     }
   };
 
+  const bool full_settle = (p.flags & kSettle) != 0;
+  const bool use_groups = (p.flags & kGroupReduce) != 0;
+
+  // Drop term (L, s) if one of its factors became zero (warp-uniform L, s).
+  auto zero_fix = [&](int L, int s) {
+    const Tri<F> q = bcast_term(t, s, L);
+    if ((q.a | q.b | q.c) != 0 && (q.a == 0 || q.b == 0 || q.c == 0)) {
+      if (lane == L) set_term(t, s, Tri<F>{0, 0, 0});
+      --rank;
+      ++cnt.reductions;
+    }
+  };
+  auto touch = [&](int L, int s) {
+    if (full_settle) settle(L, s);
+    else zero_fix(L, s);
+  };
+
+  // Group reduction on probe group G (each member lane uses its own probed slot s_own),
+  // shared mode d. Returns true if a term was eliminated.
+  auto group_reduce = [&](uint32_t G, int s_own, int d) -> bool {
+    const int g = __popc(G);
+    if (g < 2 || g > kMaxGroup) return false;
+    const int axis0 = static_cast<int>(xs(ws) & 1u);
+#pragma unroll
+    for (int ax = 0; ax < 2; ++ax) {
+      const int axis = axis0 ^ ax;
+      const int e = (d + 1 + axis) % 3, f = (d + 2 - axis) % 3;
+      const F mine = getc(t, s_own, e);
+      F bv[kMaxGroup];
+      uint32_t bm[kMaxGroup];
+      int piv[kMaxGroup];
+      int nb = 0, kdep = -1;
+      uint32_t dep = 0, rem = G;
+#pragma unroll
+      for (int k = 0; k < kMaxGroup; ++k) {
+        if (k < g && kdep < 0) {
+          const int l = __ffs(rem) - 1;
+          rem &= rem - 1;
+          F v = __shfl_sync(kFull, mine, l);
+          uint32_t mk = 1u << k;
+#pragma unroll
+          for (int j = 0; j < kMaxGroup; ++j)
+            if (j < nb && ((v >> piv[j]) & 1)) { v ^= bv[j]; mk ^= bm[j]; }
+          if (v == 0) {
+            dep = mk;
+            kdep = k;
+          } else {
+            const int pv = (sizeof(F) == 8 ? 63 - __clzll(static_cast<long long>(v)) : 31 - __clz(static_cast<int>(v)));
+#pragma unroll
+            for (int j = 0; j < kMaxGroup; ++j)
+              if (j == nb) { bv[j] = v; bm[j] = mk; piv[j] = pv; }
+            ++nb;
+          }
+        }
+      }
+      if (kdep >= 0) {
+        const int lk = nth_bit(G, kdep);
+        const F wk = __shfl_sync(kFull, getc(t, s_own, f), lk);
+        const bool in_g = (G >> lane) & 1u;
+        const int my_idx = __popc(G & ((1u << lane) - 1u));
+        const bool upd = in_g && lane != lk && ((dep >> my_idx) & 1u);
+        if (upd) xorc(t, s_own, f, wk);
+        if (lane == lk) set_term(t, s_own, Tri<F>{0, 0, 0});
+        --rank;
+        ++cnt.groups;
+        // members whose f-component changed may now have a zero factor or new coincidences
+        uint32_t todo = __ballot_sync(kFull, upd);
+        while (todo) {
+          const int L = __ffs(todo) - 1;
+          todo &= todo - 1;
+          touch(L, __shfl_sync(kFull, s_own, L));
+        }
+        return true;
+      }
+    }
+    return false;
+  };
+
   auto improve = [&]() {
     if (rank < best) {
       best = rank;
@@ -248,9 +335,9 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       if (lane == E) set_term(t, hE, mid);
       ++rank;
       ++cnt.plus;
-      settle(L1, s1);
-      settle(L2, s2);
-      settle(E, hE);
+      touch(L1, s1);
+      touch(L2, s2);
+      touch(E, hE);
       return true;
     }
     return false;
@@ -268,6 +355,14 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       const uint32_t cand = __ballot_sync(kFull, v != 0 && __popc(m) >= 2);
       if (!cand) continue;
       const int x = pick(cand, ws);
+      if (use_groups) {
+        const int before = rank;
+        if (group_reduce(__shfl_sync(kFull, m, x), s, d)) {
+          if (rank < before) since = 0;
+          flipped = true;
+          break;
+        }
+      }
       const uint32_t mx = __shfl_sync(kFull, m, x) & ~(1u << x);
       const int y = pick(mx, ws);
       const int sx = __shfl_sync(kFull, s, x), sy = __shfl_sync(kFull, s, y);
@@ -278,8 +373,8 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       if (lane == y) xorc(t, sy, f, tx.get(f));
       ++cnt.flips;
       const int before = rank;
-      settle(x, sx);
-      settle(y, sy);
+      touch(x, sx);
+      touch(y, sy);
       if (rank < before) since = 0;
       else ++since;
       flipped = true;
@@ -484,7 +579,7 @@ int fg_step(void* handle, unsigned long long steps, int* best_rank, int* best_wa
   CK(cudaMemcpy(cs, h->counters, W * sizeof(Counters), cudaMemcpyDeviceToHost));
   *best_rank = br[0];
   *best_walk = 0;
-  *total = FgCounters{0, 0, 0, 0, 0};
+  *total = FgCounters{0, 0, 0, 0, 0, 0};
   for (size_t w = 0; w < W; ++w) {
     if (br[w] < *best_rank) {
       *best_rank = br[w];
@@ -495,6 +590,7 @@ int fg_step(void* handle, unsigned long long steps, int* best_rank, int* best_wa
     total->plus += cs[w].plus;
     total->resets += cs[w].resets;
     total->reductions += cs[w].reductions;
+    total->groups += cs[w].groups;
   }
   delete[] br;
   delete[] cs;

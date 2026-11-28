@@ -16,6 +16,9 @@ pub struct GpuParams {
     pub target: u32,
     /// Plus transition with probability 1/plus_denom after a step without a flip (0 = off).
     pub plus_denom: u32,
+    /// Bit 0: full settle (pairwise reduction scan after every move); bit 1: group reductions.
+    pub flags: u32,
+    pub pad: u32,
     /// Plus transition after this many steps without a reduction (0 = off).
     pub plateau: u64,
     pub seed: u64,
@@ -29,6 +32,7 @@ pub struct GpuCounters {
     pub plus: u64,
     pub resets: u64,
     pub reductions: u64,
+    pub groups: u64,
 }
 
 unsafe extern "C" {
@@ -103,16 +107,16 @@ mod tests {
     use crate::scheme::Format;
 
     fn params(target: u32, plateau: u64, plus_denom: u32) -> GpuParams {
-        GpuParams { walks: 64, wide: 0, probes: 8, slack: 3, target, plus_denom, plateau, seed: 5 }
+        GpuParams { walks: 64, wide: 0, probes: 8, slack: 3, target, plus_denom, flags: 3, pad: 0, plateau, seed: 5 }
     }
 
     /// Every walk's best scheme must verify and have the reported rank, under both plus policies,
     /// for a narrow (u32) and a wide (u64) format.
     #[test]
     fn gpu_best_schemes_are_valid() {
-        for (fmt, plateau, denom) in [((3, 3, 3), 200, 0), ((4, 4, 4), 0, 4), ((6, 6, 3), 300, 4)] {
+        for (fmt, plateau, denom, flags) in [((3, 3, 3), 200, 0, 1), ((4, 4, 4), 0, 4, 2), ((6, 6, 3), 300, 4, 3), ((5, 5, 5), 500, 4, 2)] {
             let f = Format::new(fmt.0, fmt.1, fmt.2).unwrap();
-            let mut g = GpuSearch::new(&Scheme::naive(f), params(0, plateau, denom)).unwrap();
+            let mut g = GpuSearch::new(&Scheme::naive(f), GpuParams { flags, ..params(0, plateau, denom) }).unwrap();
             for _ in 0..3 {
                 let r = g.step(20_000).unwrap();
                 assert!(r.counters.flips > 0);

@@ -9,7 +9,8 @@
 //! walk/bench options: --threads N (default 4) --seconds S --target R --probes K
 //!   --plateau L --slack S --seed X --out DIR (walk/gpu: improvements are written there)
 //! gpu options: --walks W (default 4096) --plus-denom N (0 = off) --launch-steps N (steps per
-//!   walk per kernel launch, default 200000); --plateau 0 disables plateau-triggered plus.
+//!   walk per kernel launch, default 200000); --plateau 0 disables plateau-triggered plus;
+//!   --flags F: bit 0 full settle after every move (default 1), bit 1 group reductions.
 
 use fmm::scheme::{Format, Scheme, Term};
 use fmm::walk::{WalkParams, WalkStats, Walker};
@@ -35,6 +36,7 @@ struct Opts {
     walks: u32,
     plus_denom: u32,
     launch_steps: u64,
+    flags: u32,
 }
 
 fn parse_opts(args: &[String]) -> Opts {
@@ -51,6 +53,7 @@ fn parse_opts(args: &[String]) -> Opts {
         walks: 4096,
         plus_denom: 0,
         launch_steps: 200_000,
+        flags: 1,
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -72,6 +75,7 @@ fn parse_opts(args: &[String]) -> Opts {
             "--walks" => o.walks = num(val()) as u32,
             "--plus-denom" => o.plus_denom = num(val()) as u32,
             "--launch-steps" => o.launch_steps = num(val()),
+            "--flags" => o.flags = num(val()) as u32,
             "--out" => o.out = Some(val().into()),
             "--start" => o.start = Some(val()),
             "--format" => o.format = Some(Format::parse(&val()).unwrap_or_else(|e| die(e))),
@@ -227,13 +231,15 @@ fn gpu_main(args: &[String]) {
         slack: o.params.slack as u32,
         target: o.target as u32,
         plus_denom: o.plus_denom,
+        flags: o.flags,
+        pad: 0,
         plateau: o.params.plateau,
         seed: o.seed,
     };
     let mut g = GpuSearch::new(&start, p).unwrap_or_else(|e| die(format!("gpu init: {e}")));
     eprintln!(
-        "gpu: format {} start rank {} walks {} slots {} probes {} plateau {} plus-denom {} slack {} target {} seed {:#x}",
-        start.fmt, start.rank(), o.walks, g.slots, p.probes, p.plateau, p.plus_denom, p.slack, p.target, p.seed
+        "gpu: format {} start rank {} walks {} slots {} probes {} plateau {} plus-denom {} slack {} flags {} target {} seed {:#x}",
+        start.fmt, start.rank(), o.walks, g.slots, p.probes, p.plateau, p.plus_denom, p.slack, p.flags, p.target, p.seed
     );
     let t0 = Instant::now();
     let mut best = start.rank();
@@ -277,12 +283,12 @@ fn gpu_main(args: &[String]) {
     let ks = kernel_ms / 1e3;
     println!(
         "{{\"cmd\":\"gpu\",\"format\":\"{}\",\"start_rank\":{},\"best_rank\":{},\"target\":{},\"time_to_target_s\":{},\"seconds\":{:.3},\
-\"kernel_seconds\":{:.3},\"launches\":{},\"walks\":{},\"slots\":{},\"probes\":{},\"plateau\":{},\"plus_denom\":{},\"slack\":{},\"seed\":{},\
-\"flips\":{},\"misses\":{},\"plus\":{},\"resets\":{},\"reductions\":{},\"flips_per_s\":{:.0},\"steps_per_s\":{:.0}}}",
+\"kernel_seconds\":{:.3},\"launches\":{},\"walks\":{},\"slots\":{},\"probes\":{},\"plateau\":{},\"plus_denom\":{},\"slack\":{},\"flags\":{},\"seed\":{},\
+\"flips\":{},\"misses\":{},\"plus\":{},\"resets\":{},\"reductions\":{},\"groups\":{},\"flips_per_s\":{:.0},\"steps_per_s\":{:.0}}}",
         start.fmt, start.rank(), best, o.target,
         time_to_target.map_or("null".to_string(), |t| format!("{t:.3}")),
-        el, ks, launches, o.walks, g.slots, p.probes, p.plateau, p.plus_denom, p.slack, o.seed,
-        c.flips, c.misses, c.plus, c.resets, c.reductions,
+        el, ks, launches, o.walks, g.slots, p.probes, p.plateau, p.plus_denom, p.slack, p.flags, o.seed,
+        c.flips, c.misses, c.plus, c.resets, c.reductions, c.groups,
         c.flips as f64 / ks, (c.flips + c.misses) as f64 / ks
     );
 }
