@@ -1,0 +1,39 @@
+{
+ "run_id": "20261128T0010Z-gpu-baseline-rust-core",
+ "purpose": "Stage 0/1: measure existing flip-graph engines on the local RTX 4090 and validate the new Rust core (verifier, CPU walker) against them",
+ "started_utc": "2026-11-28T00:10Z",
+ "hardware": {
+  "gpu": "NVIDIA GeForce RTX 4090 (sm_89, 128 SM, max SM clock 3165 MHz, power limit 480 W)",
+  "gpu_driver": "615.71.09",
+  "cpu": "AMD Ryzen 9 7950X3D, 16 cores",
+  "ram_gib": 62,
+  "host": "new VM clone with GPU passthrough; no other workloads"
+ },
+ "toolchain": {
+  "cuda": "Build cuda_13.4.r13.4/compiler.38855100_0",
+  "gcc": "g++ (Ubuntu 15.3.0-4ubuntu1) 15.3.0",
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "install": "code/setup_toolchain.sh (CUDA from NVIDIA redist 13.4.3, sha256-verified)"
+ },
+ "inputs": [
+  "alenex-artifact-zip (Zenodo 10.5281/zenodo.23043062, sha256 051d8798706d2cf71d9bd20e05983eb79b6b4f7b6d999f8191f6f6e284a55ce6)",
+  "jakobmoosbauer/flips @ e31a0a0f0d2577cee5da047ca7dcae0c61992e40",
+  "dronperminov/FlipGraphGPU @ ca8ac1c09715f77bdedd61459a8c3e013d7718b7 (+ <cstdint> include patch)"
+ ],
+ "builds": {
+  "alenex": "code/alenex_baseline.sh with GPU_ARCH=sm_89 (artifact scripts/setup.sh flags unchanged)",
+  "fmm": "code/fmm, cargo build --release (lto=fat, codegen-units=1)"
+ },
+ "experiments": [
+  "E1 throughput: artifact scripts/throughput.py --sizes 3,4,5,6,7 (ours_nogf GPU benchmark mode; perminov Z2 60 s; km single core)",
+  "E2 verifier agreement: fmm verify vs artifact verify_scheme.py on rank245_777, naive 3..8, rank-248 corpus",
+  "E3 CPU walker throughput: fmm bench, naive start, 1 and 14 threads",
+  "E4 time-to-target: fmm walk 3x3x3->23 and 4x4x4->47 (CPU); artifact gr_4x4_cap96 4x4x4->47 (GPU)"
+ ],
+ "metrics": [
+  "flips (steps) per second",
+  "wall time to reach target rank",
+  "validity of all produced schemes (exact F2 Brent check)"
+ ],
+ "seeds": "recorded per command in results"
+}

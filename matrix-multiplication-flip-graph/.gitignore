@@ -14,3 +14,7 @@ __pycache__/
 *.pid
 .env*
 /docs/*.pdf
+
+# Authored Rust sources and lockfile (the root whitelist only permits *.rs under research/).
+!*.rs
+!/code/fmm/Cargo.lock

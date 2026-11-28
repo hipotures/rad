@@ -1,6 +1,6 @@
 {
  "topic": "matrix-multiplication-flip-graph",
- "updated": "2026-11-27",
+ "updated": "2026-11-28",
  "inputs": [
   {
    "id": "survey-md",
@@ -138,6 +138,43 @@
    "sha256": "d35c3fb8a0b5065c31f0575103e726f0381ba35c915d6736ffd81f677a8c7b0c",
    "tracked": false,
    "recovery": "downloadable from the URL (not version-pinned beyond the URL)"
+  },
+  {
+   "id": "alenex-artifact-zip",
+   "path": "work/inputs/ALENEX-artifacts.zip",
+   "role": "GPU baseline: Medley et al. ALENEX 2027 artifact (CUDA kernels, scripts, rank-245 7x7x7 F2 scheme, rank-248 corpus)",
+   "source": "https://zenodo.org/records/23043062 (DOI 10.5281/zenodo.23043062, published 2026-06-22, MIT)",
+   "bytes": 2533822,
+   "md5": "a80a98254b011d6df5c089273c9c717b",
+   "sha256": "051d8798706d2cf71d9bd20e05983eb79b6b4f7b6d999f8191f6f6e284a55ce6",
+   "tracked": false,
+   "recovery": "downloadable; code/alenex_baseline.sh fetches and checks the sha256"
+  },
+  {
+   "id": "km-flips",
+   "path": "work/repos/medley-alenex/ALENEX-artifacts/baselines/flips",
+   "role": "CPU baseline (Kauers-Moosbauer flip graph code), with the artifact's observation-only counter patches",
+   "source": "https://github.com/jakobmoosbauer/flips",
+   "revision": "e31a0a0f0d2577cee5da047ca7dcae0c61992e40",
+   "tracked": false,
+   "recovery": "git clone at the pinned revision (code/alenex_baseline.sh)"
+  },
+  {
+   "id": "perminov-flipgraphgpu",
+   "path": "work/repos/medley-alenex/ALENEX-artifacts/baselines/FlipGraphGPU",
+   "role": "GPU baseline (Perminov), switched to Z2 by the artifact setup; plus a local <cstdint> include patch for GCC 15",
+   "source": "https://github.com/dronperminov/FlipGraphGPU",
+   "revision": "ca8ac1c09715f77bdedd61459a8c3e013d7718b7",
+   "tracked": false,
+   "recovery": "git clone at the pinned revision (code/alenex_baseline.sh applies the patch)"
+  },
+  {
+   "id": "cuda-redist-13.4.3",
+   "path": "work/envs/cuda-13.4.3",
+   "role": "toolchain: CUDA 13.4.3 components from NVIDIA redist (nvcc 13.4.92, cudart, cccl, nvrtc, nvvm, curand, nsight-compute 2026.3.1.2)",
+   "source": "https://developer.download.nvidia.com/compute/cuda/redist/redistrib_13.4.3.json",
+   "tracked": false,
+   "recovery": "code/setup_toolchain.sh (sha256 from the redist index)"
   }
  ]
 }

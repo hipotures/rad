@@ -3,15 +3,18 @@
 Exact bilinear (tensor) rank of small matrix multiplication formats `<m,n,p>`, and of related
 structured bilinear maps, searched with flip graphs over F2, F3 or `{-1,0,1}`, followed by lifting to Z or Q.
 
-## Status (2026-11-27)
+## Status (2026-11-28)
 
-Familiarization complete; no research target chosen yet.
+Stage 0/1 in progress: GPU engine development (Rust host + CUDA kernels). See `GOAL.md` (Phase 2 brief).
 
+* Familiarization (2026-11-27): [`reports/familiarization.md`](reports/familiarization.md),
+  evidence in [`runs/20261127T2252Z-source-verification`](runs/20261127T2252Z-source-verification/report.md).
+* GPU baseline and Rust core (2026-11-28): [`runs/20261128T0010Z-gpu-baseline-rust-core`](runs/20261128T0010Z-gpu-baseline-rust-core/report.md).
+  On the RTX 4090 the Medley et al. kernel runs at about 1.0-1.1e9 F2 flips/s (3x3..7x7) and reaches
+  `<4,4,4>`:47 from the naive scheme in 10-60 s (5 seeds). The Rust core `code/fmm` (verifier, CPU walker)
+  reaches 47 on CPU in 47-99 s (2 seeds, shared CPU), using several times fewer total flips; this is a hypothesis to test.
 * Supplied survey: [`docs/Matrix Multiplication Flip-Graph SOTA.md`](docs/Matrix%20Multiplication%20Flip-Graph%20SOTA.md)
   (the PDF copy is kept locally only; see `input-manifest.json`).
-* Summary, reliability audit, corrected gap table and candidate directions:
-  [`reports/familiarization.md`](reports/familiarization.md).
-* Evidence: [`runs/20261127T2252Z-source-verification`](runs/20261127T2252Z-source-verification/report.md).
 
 ## Main findings so far
 
@@ -23,12 +26,12 @@ Familiarization complete; no research target chosen yet.
   already have integer schemes of ranks 54 and 73, so two of its "lifting gaps" are closed.
 * The two F2-only records behind its top targets were checked independently:
   `<4,5,5>`:73 and `<4,5,6>`:89 are valid F2 decompositions.
-* The NVIDIA driver was not reachable at check time, so a GPU path is not yet available locally.
 
 ## Layout
 
 * `GOAL.md`: brief and completion criteria.
-* `code/`: fetch, cross-check and F2 scheme verification scripts.
+* `code/`: fetch, cross-check and F2 scheme verification scripts; `setup_toolchain.sh`/`env.sh` (CUDA + Rust in `work/envs`);
+  `alenex_baseline.sh` (GPU baseline build); `fmm/` (Rust crate, sources in `fmm/rs/`).
 * `fixtures/`: transcription of the survey's 35-row table and the cited arXiv IDs.
 * `runs/`: individual attempts with protocol, compact results and report.
 * `reports/`: cross-run synthesis.
