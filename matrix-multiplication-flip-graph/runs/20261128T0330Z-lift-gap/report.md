@@ -324,3 +324,20 @@ schemes, all 9 with an exact ternary lift
   may be just as isolated.
 * Related: R1 (from this component with plus transitions, 9.1e10 plus transitions in 1200 s) found
   no rank 60; leaving the component by plus transitions and reducing again did not reach rank 60.
+
+### Z1-Z3: direct ZT searches on the gap formats (GPU, 1800 s each)
+
+Policy `--plus-denom 0 --plateau 50000 --slack 4`, 4096 walks, flags 9 (shared memory). Summaries:
+[`results/zt-gap/`](results/zt-gap/). Best known over Z: `<4,4,5>` 61, `<4,5,5>` 76; over F2 60 and 73.
+
+| run | kernel | start | best ZT rank | time to best | flips | flips/s |
+|---|---|---|---|---|---|---|
+| Z1 `<4,4,5>` | v6 smem | naive (80) | 62 | 708 s | 1.75e12 | 0.97e9 |
+| Z2 `<4,4,5>` | v9 | known ZT 61 (AlphaEvolve) | 61 (no 60) | - | 6.65e11 | 0.37e9 |
+| Z3 `<4,5,5>` | v9 | naive (100) | 77 | 1183 s | 2.45e12 | 1.36e9 |
+
+* Measured: direct ZT descents from the naive scheme end one rank above the integer records within
+  30 minutes (62 vs 61, 77 vs 76), still far from the F2 ranks (60, 73).
+* Measured: walks started at the `<4,4,5>`:61 record found no 60 in 6.6e11 flips. From the record the
+  flip rate is 2.6x lower than from the naive start (most probes give non-ternary results), the ZT
+  analogue of the rigidity seen over F2 (R1, F1).

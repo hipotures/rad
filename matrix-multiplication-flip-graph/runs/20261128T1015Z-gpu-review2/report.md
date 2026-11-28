@@ -70,6 +70,22 @@ spill costs more than the occupancy gains on `<4,5,6>`.
   of fewer flips per walk; see the earlier walks sweep for the rank trade-off). `minb8` and the
   speculative draw are within noise or worse; none is adopted.
 
+### v9 (+ exact F2 fast path) with lean RNG parts, ratio to v9
+
+[`results/throughput-v9.jsonl`](results/throughput-v9.jsonl), 30 s, seed 1:
+
+| variant | `<4,4,4>` | `<5,5,5>` | `<4,4,5>` | `<4,5,5>` | `<4,5,6>` | ZT `<4,4,5>` | ZT `<4,5,5>` | ZT `<4,5,6>` |
+|---|---|---|---|---|---|---|---|---|
+| v9 flips/s | 2.21e9 | 2.31e9 | 2.59e9 | 2.39e9 | 2.37e9 | 1.53e9 | 1.36e9 | 1.29e9 |
+| v9-lane | 1.04 | 1.04 | 1.05 | 1.05 | 1.05 | 1.03 | 1.03 | 1.03 |
+| v9-warp | 1.05 | 1.04 | 1.06 | 1.06 | 1.06 | 1.04 | 1.03 | 1.03 |
+| **v9-lean** (both) | 1.04 | 1.09 | **1.11** | **1.11** | **1.11** | **1.08** | **1.07** | **1.07** |
+
+* Measured: lean RNG adds 7-11% on the gap formats; since it does not change walk quality (fresh-seed
+  test above), `v9-lean` (`-DFMM_COMPACT -DFMM_ZT_FAST -DFMM_F2_EXACT -DFMM_LEAN_RNG`) is the build
+  for the remaining gap runs. Against the v4 kernel of the start of the day this is about 1.9-2.0x on
+  ZT (v6-compact was 1.30-1.35x v4 on ZT, then x1.39 and x1.07).
+
 ## Groups in shared memory
 
 [`results/groups.jsonl`](results/groups.jsonl), 30 s, ratio to v7 flags 9 (settle only, smem):
@@ -180,4 +196,5 @@ Decisive check on fresh seeds 11-30 ([`results/quality-summary-s11-30.md`](resul
 
 ## Status
 
-In progress: exact F2 fast path, v8 throughput, lean2 and spec-RNG quality runs.
+Done for the second review and the NCU profile. Remaining open item: moving cold paths out of
+line (see the review table). Gap runs continue on `v9-lean` (run 20261128T0330Z-lift-gap).
