@@ -361,3 +361,22 @@ Policy `--plus-denom 4 --plateau 1000 --slack 4`, flags 9, harvest at the intege
   starts closer to the records would be needed. Combined with F1 (the F2 record `<4,5,5>`:73 sits in
   a closed 81-scheme component), this suggests that the low F2 ranks of `<4,5,5>` are reached through
   narrow entrances that random descents rarely find.
+
+### L1: long ZT runs (2 h, v9-lean) from the naive scheme and from composed starts
+
+Composed starts are direct sums of known ZT schemes with a naive slice, built and checked over Z by
+`code/compose.py` (e.g. `<4,4,5>` = `<4,4,4>`:49 (ours) + naive `<4,4,1>`:16 = 65). Policy as Z1-Z4.
+Summaries: [`results/zt-gap/`](results/zt-gap/).
+
+| run | start | best ZT rank | time to best | flips |
+|---|---|---|---|---|
+| `<4,4,5>` seed 51 | naive (80) | 62 | 596 s | 1.04e13 |
+| `<4,4,5>` seed 81 | `<4,4,4>`:49 + `<4,4,1>` (65) | 63 | 5931 s | 9.81e12 |
+| `<4,5,5>` seed 82 | `<4,4,5>`:61 (AlphaEvolve) + `<4,1,5>` (81) | 80 | 1803 s | 8.96e12 |
+
+* Measured: 2 hours from the naive `<4,4,5>` scheme give the same 62 as 30 minutes (Z1); the walks
+  stall one rank above the record.
+* Measured: starts composed from record schemes are worse than the naive start: 63 instead of 62 on
+  `<4,4,5>`, and 80 instead of 77 on `<4,5,5>` (where the naive start reaches 77 in 20 minutes).
+  Inferred: the record part is rigid under ternary flips (as seen from the 61 record itself, Z2), so
+  the walk can only rearrange the naive slice, which does not merge into the record block.
