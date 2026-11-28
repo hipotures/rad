@@ -156,7 +156,7 @@ __device__ __forceinline__ int first_empty(const F (&t)[S][3]) {
   return r;
 }
 
-template <typename F, int S>
+template <typename F, int S, bool kFullSettle, bool kUseGroups>
 __global__ void __launch_bounds__(32 * kWarpsPerBlock)
 walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
   const int lane = threadIdx.x & 31;
@@ -174,8 +174,9 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
   unsigned long long ws = st.warp_rng[w];
   int rank = st.rank[w];
   int best = st.best_rank[w];
-  unsigned long long since = st.since[w];
-  Counters cnt = st.counters[w];
+  // 32-bit locals (fewer registers); a launch has < 2^32 steps, enforced by the host.
+  uint32_t since = static_cast<uint32_t>(st.since[w]);
+  struct { uint32_t flips, misses, plus, resets, reductions, groups; } cnt = {0, 0, 0, 0, 0, 0};
   const int target = static_cast<int>(p.target);
   const int slack = static_cast<int>(p.slack);
 
@@ -214,8 +215,6 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
     }
   };
 
-  const bool full_settle = (p.flags & kSettle) != 0;
-  const bool use_groups = (p.flags & kGroupReduce) != 0;
 
   // Drop term (L, s) if one of its factors became zero (warp-uniform L, s).
   auto zero_fix = [&](int L, int s) {
@@ -227,7 +226,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
     }
   };
   auto touch = [&](int L, int s) {
-    if (full_settle) settle(L, s);
+    if constexpr (kFullSettle) settle(L, s);
     else zero_fix(L, s);
   };
 
@@ -235,7 +234,8 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
   // shared mode d. Returns true if a term was eliminated.
   auto group_reduce = [&](uint32_t G, int s_own, int d) -> bool {
     const int g = __popc(G);
-    if (g < 2 || g > kMaxGroup) return false;
+    // With full settle no two terms agree in two modes, so a pair is never dependent.
+    if (g < (kFullSettle ? 3 : 2) || g > kMaxGroup) return false;
     const int axis0 = static_cast<int>(xs(ws) & 1u);
 #pragma unroll
     for (int ax = 0; ax < 2; ++ax) {
@@ -343,19 +343,25 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
     return false;
   };
 
+  const bool check_found = target > 0;
   for (unsigned long long step = 0; step < steps; ++step) {
-    if ((step & 255u) == 0 && *reinterpret_cast<volatile int*>(st.found)) break;
+    if (check_found && (step & 255u) == 0) {
+      // one lane reads, the warp agrees (all lanes must leave together before collectives)
+      int f = 0;
+      if (lane == 0) f = *reinterpret_cast<volatile int*>(st.found);
+      if (__shfl_sync(kFull, f, 0)) break;
+    }
     bool flipped = false;
     for (uint32_t k = 0; k < p.probes; ++k) {
       const int d = static_cast<int>(below(ws, 3));
       const int s = static_cast<int>(below(ls, S));
       const F v = getc(t, s, d);
-      const uint32_t nz = __ballot_sync(kFull, v != 0);
-      const uint32_t m = __match_any_sync(kFull, v) & nz;
-      const uint32_t cand = __ballot_sync(kFull, v != 0 && __popc(m) >= 2);
+      // every member of a match class with v != 0 has the same non-zero v: no zero filter needed
+      const uint32_t m = __match_any_sync(kFull, v);
+      const uint32_t cand = __ballot_sync(kFull, v != 0 && (m & (m - 1)) != 0);
       if (!cand) continue;
       const int x = pick(cand, ws);
-      if (use_groups) {
+      if constexpr (kUseGroups) {
         const int before = rank;
         if (group_reduce(__shfl_sync(kFull, m, x), s, d)) {
           if (rank < before) since = 0;
@@ -366,15 +372,38 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       const uint32_t mx = __shfl_sync(kFull, m, x) & ~(1u << x);
       const int y = pick(mx, ws);
       const int sx = __shfl_sync(kFull, s, x), sy = __shfl_sync(kFull, s, y);
-      const Tri<F> tx = bcast_term(t, sx, x), ty = bcast_term(t, sy, y);
       const int o = static_cast<int>(xs(ws) & 1u);
       const int e = (d + 1 + o) % 3, f = (d + 2 - o) % 3;
-      if (lane == x) xorc(t, sx, e, ty.get(e));
-      if (lane == y) xorc(t, sy, f, tx.get(f));
+      // One shuffle serves both sides: x needs y[e], y needs x[f].
+      const bool is_x = lane == x;
+      const F got = __shfl_sync(kFull, getc(t, s, is_x ? f : e), is_x ? y : x);
+      if (is_x) xorc(t, s, e, got);
+      if (lane == y) xorc(t, s, f, got);
       ++cnt.flips;
       const int before = rank;
-      touch(x, sx);
-      touch(y, sy);
+      if constexpr (kFullSettle) {
+        // Fast path. Before the move no two terms agreed in two modes; x changed only in mode e
+        // and y only in mode f, so a new reducible pair needs a term equal to x in mode e or to
+        // y in mode f. Without such a hit (and with no zero factor) settle would do nothing.
+        const F nv = getc(t, s, is_x ? e : f);
+        const F qx = __shfl_sync(kFull, nv, x), qy = __shfl_sync(kFull, nv, y);
+        bool hit = false;
+#pragma unroll
+        for (int i = 0; i < S; ++i) {
+          const bool self = (is_x && i == s) || (lane == y && i == s);
+          // select columns without a runtime index (keeps t in registers)
+          const F te = e == 0 ? t[i][0] : (e == 1 ? t[i][1] : t[i][2]);
+          const F tf = f == 0 ? t[i][0] : (f == 1 ? t[i][1] : t[i][2]);
+          hit |= !self && (te == qx || tf == qy);
+        }
+        if (qx == 0 || qy == 0 || __ballot_sync(kFull, hit)) {
+          settle(x, sx);
+          settle(y, sy);
+        }
+      } else {
+        touch(x, sx);
+        touch(y, sy);
+      }
       if (rank < before) since = 0;
       else ++since;
       flipped = true;
@@ -403,7 +432,14 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
     st.rank[w] = rank;
     st.best_rank[w] = best;
     st.since[w] = since;
-    st.counters[w] = cnt;
+    Counters c = st.counters[w];
+    c.flips += cnt.flips;
+    c.misses += cnt.misses;
+    c.plus += cnt.plus;
+    c.resets += cnt.resets;
+    c.reductions += cnt.reductions;
+    c.groups += cnt.groups;
+    st.counters[w] = c;
   }
 }
 
@@ -451,7 +487,13 @@ template <typename F, int S>
 void launch(const Handle* h, unsigned long long steps) {
   const int threads = 32 * kWarpsPerBlock;
   const int blocks = (h->p.walks + kWarpsPerBlock - 1) / kWarpsPerBlock;
-  walk_kernel<F, S><<<blocks, threads>>>(h->p, dev_state<F>(h), steps);
+  const auto st = dev_state<F>(h);
+  switch (h->p.flags & 3u) {
+    case kSettle: walk_kernel<F, S, true, false><<<blocks, threads>>>(h->p, st, steps); break;
+    case kGroupReduce: walk_kernel<F, S, false, true><<<blocks, threads>>>(h->p, st, steps); break;
+    case kSettle | kGroupReduce: walk_kernel<F, S, true, true><<<blocks, threads>>>(h->p, st, steps); break;
+    default: walk_kernel<F, S, false, false><<<blocks, threads>>>(h->p, st, steps); break;
+  }
 }
 
 // Supported (word, slots) instantiations.
@@ -558,6 +600,10 @@ int fg_slots(void* handle) { return static_cast<Handle*>(handle)->S; }
 int fg_step(void* handle, unsigned long long steps, int* best_rank, int* best_walk, FgCounters* total,
             float* ms) {
   Handle* h = static_cast<Handle*>(handle);
+  if (steps >= (1ULL << 31)) {
+    snprintf(g_err, sizeof g_err, "steps per launch must be < 2^31 (32-bit in-kernel counters)");
+    return 1;
+  }
   cudaEvent_t a, b;
   CK(cudaEventCreate(&a));
   CK(cudaEventCreateWithFlags(&b, cudaEventBlockingSync));  // sleep, do not spin

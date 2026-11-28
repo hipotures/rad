@@ -1,0 +1,8 @@
+{
+ "run_id": "20261128T0200Z-gpu-555-300s",
+ "purpose": "Does the <4,4,4> time-to-target advantage transfer to <5,5,5>? Best rank reached in 300 s from the naive scheme",
+ "started_utc": "2026-11-28T02:00Z",
+ "baseline": "ALENEX artifact scripts/run_bench.py --tools ours_gf --sizes 5 --cap 300 --seeds 2 --seed-start 1 (binary match_any_walk_flip_then_plus_h200, capacity 192, k=4, plus-denom 4, 4096 walks, 450000-step chunks; walks restart each chunk from the scheme directory, into which every improvement is written)",
+ "ours": "fmm gpu (kernel v2, work/builds/cargo-dev, commit 46ca1b778) --start 5x5x5 --walks 4096 --seconds 300 --probes 4 --plus-denom 4 --plateau 1000 --slack 4 --flags 1, seeds 1-2",
+ "metrics": ["best rank after 300 s", "time of each improvement"]
+}
