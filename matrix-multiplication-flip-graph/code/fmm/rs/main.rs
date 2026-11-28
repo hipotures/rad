@@ -472,6 +472,67 @@ fn main() {
                 );
             }
         }
+        "liftevents" => {
+            // fmm liftevents START WALKS SEED THREADS [EVENTS]: CPU walks (probes 16, plateau 1000,
+            // slack 2) from an F2 scheme; for every plus transition and every reduction step the
+            // scheme before and after the step gets the lift tests. Prints one JSON line per
+            // (event kind, rank before, class before, class after) with counts. Classes: 0 no
+            // general mod-4 lift, 1 general mod 4 only, 2 ternary mod 4 but no exact lift, 3 exact
+            // ternary lift.
+            let f = args.get(2).unwrap_or_else(|| die("liftevents START WALKS SEED THREADS [EVENTS]"));
+            let walks: usize = args.get(3).and_then(|x| x.parse().ok()).unwrap_or(16);
+            let seed: u64 = args.get(4).and_then(|x| x.parse().ok()).unwrap_or(1);
+            let threads: usize = args.get(5).and_then(|x| x.parse().ok()).unwrap_or(4);
+            let max_events: usize = args.get(6).and_then(|x| x.parse().ok()).unwrap_or(40);
+            let text = std::fs::read_to_string(f).unwrap_or_else(|e| die(format!("{f}: {e}")));
+            let start = Scheme::parse(&text).and_then(|s| s.verify().map(|_| s)).unwrap_or_else(|e| die(e));
+            let class = |s: &Scheme| -> u8 {
+                if !fmm::lift::general_mod4(s) {
+                    return 0;
+                }
+                let t = fmm::lift::ternary_lift(s, 1 << 16, 1);
+                if t.lifted.is_some() { 3 } else if t.mod4_consistent { 2 } else { 1 }
+            };
+            let counts = Arc::new(Mutex::new(std::collections::BTreeMap::<(&'static str, usize, u8, u8), u64>::new()));
+            let next = Arc::new(AtomicUsize::new(0));
+            std::thread::scope(|sc| {
+                for _ in 0..threads {
+                    let (counts, next, start) = (counts.clone(), next.clone(), start.clone());
+                    sc.spawn(move || {
+                        let p = WalkParams { probes: 16, plateau: 1000, slack: 2 };
+                        loop {
+                            let w = next.fetch_add(1, Ordering::Relaxed);
+                            if w >= walks {
+                                break;
+                            }
+                            let mut walker = Walker::new(&start, seed.wrapping_mul(0x5851_F42D).wrapping_add(w as u64));
+                            let mut best = walker.terms.clone();
+                            let (mut nplus, mut nred, mut steps) = (0usize, 0usize, 0u64);
+                            while (nplus < max_events || nred < max_events) && steps < 50_000_000 {
+                                let before = walker.terms.clone();
+                                let (p0, r0) = (walker.stats.plus, walker.stats.reductions);
+                                walker.run(1, &p, &mut best, 0, |_| {});
+                                steps += 1;
+                                let (dp, dr) = (walker.stats.plus - p0, walker.stats.reductions - r0);
+                                let kind = match (dp, dr) {
+                                    (1, 0) if nplus < max_events => "plus",
+                                    (0, d) if d > 0 && nred < max_events => "reduction",
+                                    _ => continue,
+                                };
+                                let a = Scheme { fmt: start.fmt, ring: Ring::F2, terms: before };
+                                let b = walker.scheme(start.fmt);
+                                let (ca, cb) = (class(&a), class(&b));
+                                if kind == "plus" { nplus += 1 } else { nred += 1 }
+                                *counts.lock().unwrap().entry((kind, a.rank(), ca, cb)).or_insert(0) += 1;
+                            }
+                        }
+                    });
+                }
+            });
+            for ((kind, rank, ca, cb), n) in counts.lock().unwrap().iter() {
+                println!("{{\"start\":\"{f}\",\"event\":\"{kind}\",\"rank_before\":{rank},\"class_before\":{ca},\"class_after\":{cb},\"count\":{n}}}");
+            }
+        }
         "naive" => {
             let f = Format::parse(args.get(2).unwrap_or_else(|| die("naive MxNxP [OUT]"))).unwrap_or_else(|e| die(e));
             let s = Scheme::naive(f);

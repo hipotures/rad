@@ -218,3 +218,54 @@ Step counters (flips / probe misses / plus / reductions):
   record schemes that admit few flips.
   The plateau-triggered policy (first `<4,5,5>` row) did not find a reduction either. The F2 records (73, 89) lie elsewhere in
   the flip graph; the integer records are deep local minima of the F2 flip graph as well.
+
+### D2: lift classes across plus transitions and reductions; descent profiles
+
+Classes: 0 = fails the general mod-4 test (no lift to Z or Z_(2)), 1 = general mod 4 only,
+2 = ternary mod 4 but no exact ternary lift, 3 = exact ternary lift.
+
+**Plus/reduction events** (`fmm liftevents START 24 5 3 40`: 24 CPU walks with probes 16, plateau 1000,
+slack 2; for up to 40 plus transitions and 40 reductions per walk, the scheme before and after the
+step is classified). Raw: [`results/liftevents/`](results/liftevents/).
+
+| start | event | 3→3 | 3→1 | 1→1 | 1→3 | 0→0 | other |
+|---|---|---|---|---|---|---|---|
+| AlphaEvolve `<4,4,5>`:61 image | plus | 912 | 48 | - | - | - | 0 |
+| | reduction | 913 | 0 | - | 47 | - | 0 |
+| harvested liftable `<4,4,5>`:62 | plus | 379 | 149 | 421 | 10 | - | 1 |
+| | reduction | 396 | 1 | 422 | 141 | - | 0 |
+| naive `<4,4,5>` (walks stay at 78-82) | plus | 200 | 5 | 750 | 3 | - | 2 |
+| | reduction | 211 | 1 | 743 | 4 | - | 1 |
+| Kauers-Moosbauer F2 `<4,4,5>`:60 | plus / reduction | - | - | - | - | 960 / 960 | 0 |
+| our F2 `<4,4,5>`:60 (naive60 s31) | plus / reduction | - | - | - | - | 960 / 960 | 0 |
+| our F2 `<4,4,4>`:47 | plus / reduction | - | - | - | - | 960 / 960 | 0 |
+
+* Measured: unlike flips (D1), plus transitions and reductions change the class in both directions
+  between 1 and 3 (an F2 plus transition does not correspond to the integer one, whose difference
+  terms can have entries ±2).
+* Measured: class 0 is absorbing in these samples: from the three class-0 starts, 2,880 plus
+  transitions and 2,880 reductions never left class 0; and no class-0 scheme appeared from the
+  class 1/3 starts at ranks 61-82.
+
+**Descent profiles**: the chain of successive best schemes written by each GPU run from the naive
+`<4,4,5>` scheme, classified with `fmm lift` (rank:class, from about 75 down):
+
+| run | profile |
+|---|---|
+| smoke (seed 1) | 73:1 72:1 71:1 70:1 67:1 65:1 64:1 63:0 62:1 |
+| H2 (seed 2) | 74:1 73:1 72:1 68:1 65:1 64:1 63:1 |
+| sweep d4-p1k (seed 5) | 75:1 ... 64:1 62:1 **61:0 60:0** |
+| sweep d0-p10k | 75:1 ... 63:1 62:1 |
+| sweep d0-p50k | 74:1 ... 63:1 **62:0** |
+| sweep d0-p3k | 75:1 ... 63:1 62:1 **61:0 60:0** |
+| naive60 s31 | 74:1 ... 66:1 65:3 64:1 **63:0 62:0 60:0** |
+| naive60 s32 | 75:1 ... 63:1 **62:0 60:0** |
+
+* Measured: down to rank 62-64 the best schemes are almost always class 1 (2-adically liftable to
+  first order, not ternary); every best scheme of rank 60 or 61 that the F2 search reached is class 0.
+  Together with the harvest rates (rank 62: 3% class 0, rank 63: 49%; rank 60/61 from naive60 s31:
+  3,524 of 3,524 class 0) the F2 descent below 62 passes into a characteristic-2 region that
+  plus/reduction moves do not leave.
+* Interpretation: for these formats, reducing the F2 rank and keeping liftability are in conflict;
+  integer records are found by searches that stay in the integers (ZT/Z walks), consistent with the
+  literature. Mod-4 classes give a cheap, exact diagnostic of where an F2 search leaves the integers.
