@@ -328,16 +328,18 @@ schemes, all 9 with an exact ternary lift
 ### Z1-Z3: direct ZT searches on the gap formats (GPU, 1800 s each)
 
 Policy `--plus-denom 0 --plateau 50000 --slack 4`, 4096 walks, flags 9 (shared memory). Summaries:
-[`results/zt-gap/`](results/zt-gap/). Best known over Z: `<4,4,5>` 61, `<4,5,5>` 76; over F2 60 and 73.
+[`results/zt-gap/`](results/zt-gap/). Best known over Z: `<4,4,5>` 61, `<4,5,5>` 76, `<4,5,6>` 90; over F2 60, 73 and 89.
 
 | run | kernel | start | best ZT rank | time to best | flips | flips/s |
 |---|---|---|---|---|---|---|
 | Z1 `<4,4,5>` | v6 smem | naive (80) | 62 | 708 s | 1.75e12 | 0.97e9 |
 | Z2 `<4,4,5>` | v9 | known ZT 61 (AlphaEvolve) | 61 (no 60) | - | 6.65e11 | 0.37e9 |
 | Z3 `<4,5,5>` | v9 | naive (100) | 77 | 1183 s | 2.45e12 | 1.36e9 |
+| Z4 `<4,5,6>` | v9 | naive (120) | 106 | - | 2.34e12 | 1.30e9 |
 
 * Measured: direct ZT descents from the naive scheme end one rank above the integer records within
-  30 minutes (62 vs 61, 77 vs 76), still far from the F2 ranks (60, 73).
+  30 minutes for `<4,4,5>` and `<4,5,5>` (62 vs 61, 77 vs 76). On `<4,5,6>` the descent is far from
+  converged after 30 minutes (106 vs the record 90); this format needs much longer ZT runs.
 * Measured: walks started at the `<4,4,5>`:61 record found no 60 in 6.6e11 flips. From the record the
   flip rate is 2.6x lower than from the naive start (most probes give non-ternary results), the ZT
   analogue of the rigidity seen over F2 (R1, F1).
