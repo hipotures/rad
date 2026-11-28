@@ -5,7 +5,7 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 source code/env.sh
 O=work/raw/bench-review2
-for b in "v7:" "v7-compact:-DFMM_COMPACT" "v7-compact-ztfast:-DFMM_COMPACT -DFMM_ZT_FAST" "v7-ztfast:-DFMM_ZT_FAST" "v7-subsonly:-DFMM_GROUP_SUBSETS_ONLY" "v7-compact-lean2:-DFMM_COMPACT -DFMM_LEAN_RNG" "v8-compact-ztfast:-DFMM_COMPACT -DFMM_ZT_FAST" "v8-compact-ztfast-spec:-DFMM_COMPACT -DFMM_ZT_FAST -DFMM_SPEC_RNG"; do
+for b in "v7:" "v7-compact:-DFMM_COMPACT" "v7-compact-ztfast:-DFMM_COMPACT -DFMM_ZT_FAST" "v7-ztfast:-DFMM_ZT_FAST" "v7-subsonly:-DFMM_GROUP_SUBSETS_ONLY" "v7-compact-lean2:-DFMM_COMPACT -DFMM_LEAN_RNG" "v8-compact-ztfast:-DFMM_COMPACT -DFMM_ZT_FAST" "v8-compact-ztfast-spec:-DFMM_COMPACT -DFMM_ZT_FAST -DFMM_SPEC_RNG" "v9:-DFMM_COMPACT -DFMM_ZT_FAST -DFMM_F2_EXACT"; do
   n=${b%%:*}
   (cd code/fmm && FMM_NVCC_DEFS="${b#*:}" CARGO_TARGET_DIR=$PWD/../../work/builds/cargo-$n cargo test --release 2>&1) \
     | grep -E "^test |test result|panicked" | sed "s/^/$n: /" >> $O/tests2.txt
