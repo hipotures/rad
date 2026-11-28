@@ -13,7 +13,9 @@
 //! gpu options: --walks W (default 4096) --plus-denom N (0 = off) --launch-steps N (steps per
 //!   walk per kernel launch, default 200000); --plateau 0 disables plateau-triggered plus;
 //!   --ring F2|ZT (naive start in that ring; a start file carries its own field=);
-//!   --flags F: bit 0 full settle after every move (default 1), bit 1 group reductions;
+//!   --flags F: bit 0 full settle after every move (default 1), bit 1 group reductions, bit 2
+//!   cyclic probe modes (one random mode per step, then d+1, d+2, ...), bit 3 terms in shared
+//!   memory instead of registers (full-settle kernels only, F2 and ZT);
 //!   --pool-delta D (0 = off): every --pool-every launches, walks whose best rank exceeds the
 //!   global best by more than D restart from the best scheme of a random walk at the global best.
 //!   A file named STOP in the --out directory ends a gpu run early (summary still printed).

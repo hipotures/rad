@@ -16,27 +16,146 @@
 
 use crate::rng::Rng;
 use crate::scheme::{Scheme, Term};
-use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hasher};
+const NIL: u32 = u32::MAX;
 
-/// Multiplicative hasher for u64 keys (factors are already well mixed bitmasks only after
-/// scrambling, so we scramble here).
-#[derive(Default)]
-pub struct U64Hasher(u64);
-impl Hasher for U64Hasher {
-    fn finish(&self) -> u64 {
-        self.0
+#[inline]
+fn mix(x: u64) -> u64 {
+    let z = (x ^ (x >> 29)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z ^ (z >> 32)
+}
+
+#[derive(Clone, Copy)]
+struct Slot {
+    key: u64,
+    head: u32, // NIL = empty slot
+    len: u32,
+}
+
+/// Allocation-free index of one mode: factor value -> intrusive doubly linked list of the terms
+/// holding it. Open addressing with linear probing and backward-shift deletion (no tombstones);
+/// `next`/`prev` are per-term links. Memory grows only when the term capacity is exceeded.
+struct ModeIndex {
+    slots: Vec<Slot>,
+    mask: usize,
+    next: Vec<u32>,
+    prev: Vec<u32>,
+}
+
+impl ModeIndex {
+    fn new(cap: usize) -> Self {
+        let n = (4 * cap).next_power_of_two().max(64);
+        ModeIndex {
+            slots: vec![Slot { key: 0, head: NIL, len: 0 }; n],
+            mask: n - 1,
+            next: vec![NIL; cap],
+            prev: vec![NIL; cap],
+        }
     }
-    fn write(&mut self, _: &[u8]) {
-        unreachable!("only u64 keys are hashed")
+
+    fn clear(&mut self) {
+        self.slots.iter_mut().for_each(|s| s.head = NIL);
     }
+
+    /// Slot holding `key`, or the empty slot where it would go.
     #[inline]
-    fn write_u64(&mut self, x: u64) {
-        let z = (x ^ (x >> 29)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        self.0 = z ^ (z >> 32);
+    fn find(&self, key: u64) -> usize {
+        let mut i = mix(key) as usize & self.mask;
+        loop {
+            let s = &self.slots[i];
+            if s.head == NIL || s.key == key {
+                return i;
+            }
+            i = (i + 1) & self.mask;
+        }
+    }
+
+    #[inline]
+    fn get(&self, key: u64) -> Option<&Slot> {
+        let s = &self.slots[self.find(key)];
+        (s.head != NIL).then_some(s)
+    }
+
+    #[inline]
+    fn insert(&mut self, key: u64, t: u32) {
+        let i = self.find(key);
+        let s = &mut self.slots[i];
+        if s.head == NIL {
+            *s = Slot { key, head: NIL, len: 0 };
+        }
+        let old = s.head;
+        s.head = t;
+        s.len += 1;
+        self.next[t as usize] = old;
+        self.prev[t as usize] = NIL;
+        if old != NIL {
+            self.prev[old as usize] = t;
+        }
+    }
+
+    #[inline]
+    fn remove(&mut self, key: u64, t: u32) {
+        let i = self.find(key);
+        debug_assert!(self.slots[i].head != NIL, "index out of sync");
+        let (p, n) = (self.prev[t as usize], self.next[t as usize]);
+        if p == NIL {
+            self.slots[i].head = n;
+        } else {
+            self.next[p as usize] = n;
+        }
+        if n != NIL {
+            self.prev[n as usize] = p;
+        }
+        self.slots[i].len -= 1;
+        if self.slots[i].len == 0 {
+            self.delete_slot(i);
+        }
+    }
+
+    /// Backward-shift deletion for linear probing.
+    fn delete_slot(&mut self, mut i: usize) {
+        self.slots[i].head = NIL;
+        let mut j = i;
+        loop {
+            j = (j + 1) & self.mask;
+            if self.slots[j].head == NIL {
+                return;
+            }
+            let k = mix(self.slots[j].key) as usize & self.mask;
+            // the entry at j may move to i only if its home k is not cyclically in (i, j]
+            let in_range = if i <= j { i < k && k <= j } else { i < k || k <= j };
+            if !in_range {
+                self.slots[i] = self.slots[j];
+                self.slots[j].head = NIL;
+                i = j;
+            }
+        }
+    }
+
+    /// Term `from` (holding `key`) now lives at index `to`; `to` must be unlinked.
+    #[inline]
+    fn rename(&mut self, key: u64, from: u32, to: u32) {
+        let (p, n) = (self.prev[from as usize], self.next[from as usize]);
+        self.prev[to as usize] = p;
+        self.next[to as usize] = n;
+        if p == NIL {
+            let i = self.find(key);
+            self.slots[i].head = to;
+        } else {
+            self.next[p as usize] = to;
+        }
+        if n != NIL {
+            self.prev[n as usize] = to;
+        }
+    }
+
+    #[inline]
+    fn iter(&self, head: u32) -> impl Iterator<Item = u32> + '_ {
+        std::iter::successors((head != NIL).then_some(head), move |&t| {
+            let n = self.next[t as usize];
+            (n != NIL).then_some(n)
+        })
     }
 }
-type Index = HashMap<u64, Vec<u32>, BuildHasherDefault<U64Hasher>>;
 
 #[derive(Clone, Copy, Debug)]
 pub struct WalkParams {
@@ -65,7 +184,7 @@ pub struct WalkStats {
 
 pub struct Walker {
     pub terms: Vec<Term>,
-    idx: [Index; 3],
+    idx: [ModeIndex; 3],
     pub rng: Rng,
     pub stats: WalkStats,
     since_reduction: u64,
@@ -76,8 +195,8 @@ pub struct Walker {
 impl Walker {
     pub fn new(scheme: &Scheme, seed: u64) -> Self {
         let mut w = Walker {
-            terms: Vec::with_capacity(scheme.rank() + 16),
-            idx: Default::default(),
+            terms: Vec::with_capacity(2 * scheme.rank() + 64),
+            idx: std::array::from_fn(|_| ModeIndex::new(2 * scheme.rank() + 64)),
             rng: Rng::new(seed),
             stats: WalkStats::default(),
             since_reduction: 0,
@@ -91,11 +210,7 @@ impl Walker {
         self.terms.clear();
         self.idx.iter_mut().for_each(|m| m.clear());
         for &t in terms {
-            let i = self.terms.len() as u32;
-            self.terms.push(t);
-            for d in 0..3 {
-                self.idx[d].entry(t[d]).or_default().push(i);
-            }
+            self.add_term(t);
         }
         // bring an arbitrary input into the reduced invariant
         self.work.extend(0..self.terms.len() as u32);
@@ -108,40 +223,23 @@ impl Walker {
     }
 
     #[inline]
-    fn idx_remove(&mut self, d: usize, key: u64, i: u32) {
-        let v = self.idx[d].get_mut(&key).expect("index out of sync");
-        let pos = v.iter().position(|&x| x == i).expect("index out of sync");
-        v.swap_remove(pos);
-        if v.is_empty() {
-            self.idx[d].remove(&key);
-        }
-    }
-
-    #[inline]
-    fn idx_rename(&mut self, d: usize, key: u64, from: u32, to: u32) {
-        let v = self.idx[d].get_mut(&key).expect("index out of sync");
-        let pos = v.iter().position(|&x| x == from).expect("index out of sync");
-        v[pos] = to;
-    }
-
-    #[inline]
     fn set_factor(&mut self, i: u32, d: usize, new: u64) {
         let old = self.terms[i as usize][d];
-        self.idx_remove(d, old, i);
+        self.idx[d].remove(old, i);
         self.terms[i as usize][d] = new;
-        self.idx[d].entry(new).or_default().push(i);
+        self.idx[d].insert(new, i);
     }
 
     fn remove_term(&mut self, i: u32) {
         let t = self.terms[i as usize];
         for d in 0..3 {
-            self.idx_remove(d, t[d], i);
+            self.idx[d].remove(t[d], i);
         }
         let last = (self.terms.len() - 1) as u32;
         if i != last {
             let lt = self.terms[last as usize];
             for d in 0..3 {
-                self.idx_rename(d, lt[d], last, i);
+                self.idx[d].rename(lt[d], last, i);
             }
             self.terms[i as usize] = lt;
         }
@@ -157,9 +255,19 @@ impl Walker {
 
     fn add_term(&mut self, t: Term) -> u32 {
         let i = self.terms.len() as u32;
+        if self.terms.len() == self.idx[0].next.len() {
+            // rare: more terms than the preallocated capacity; also widen the hash tables
+            let cap = 2 * self.terms.len();
+            let terms = std::mem::take(&mut self.terms);
+            self.idx = std::array::from_fn(|_| ModeIndex::new(cap));
+            self.terms.reserve(cap);
+            for t in terms {
+                self.add_term(t);
+            }
+        }
         self.terms.push(t);
         for d in 0..3 {
-            self.idx[d].entry(t[d]).or_default().push(i);
+            self.idx[d].insert(t[d], i);
         }
         i
     }
@@ -168,12 +276,12 @@ impl Walker {
     fn find_partner(&self, x: u32) -> Option<(u32, usize)> {
         let t = self.terms[x as usize];
         for d in 0..3 {
-            if let Some(v) = self.idx[d].get(&t[d]) {
-                if v.len() < 2 {
+            if let Some(sl) = self.idx[d].get(t[d]) {
+                if sl.len < 2 {
                     continue;
                 }
                 let (e, f) = ((d + 1) % 3, (d + 2) % 3);
-                for &u in v {
+                for u in self.idx[d].iter(sl.head) {
                     if u == x {
                         continue;
                     }
@@ -224,16 +332,14 @@ impl Walker {
         let x = self.rng.below(r) as u32;
         let d = self.rng.below(3);
         let key = self.terms[x as usize][d];
-        let v = &self.idx[d][&key];
-        let len = v.len();
+        let sl = *self.idx[d].get(key).expect("index out of sync");
+        let len = sl.len as usize;
         if len < 2 {
             return false;
         }
-        let mut j = self.rng.below(len - 1);
-        if v[j] == x {
-            j = len - 1;
-        }
-        let y = v[j];
+        // uniform partner among the other holders of the factor
+        let j = self.rng.below(len - 1);
+        let y = self.idx[d].iter(sl.head).filter(|&u| u != x).nth(j).expect("index out of sync");
         let (e, f) = if self.rng.coin() { ((d + 1) % 3, (d + 2) % 3) } else { ((d + 2) % 3, (d + 1) % 3) };
         let tx = self.terms[x as usize];
         let ty = self.terms[y as usize];
@@ -335,16 +441,24 @@ impl Walker {
     /// Debug check: index consistency + reduced invariant.
     pub fn check_invariants(&self) -> Result<(), String> {
         for d in 0..3 {
-            let n: usize = self.idx[d].values().map(|v| v.len()).sum();
-            if n != self.terms.len() {
-                return Err(format!("mode {d}: index holds {n} entries, {} terms", self.terms.len()));
-            }
-            for (k, v) in &self.idx[d] {
-                for &i in v {
-                    if self.terms[i as usize][d] != *k {
+            let mut n = 0;
+            for sl in self.idx[d].slots.iter().filter(|s| s.head != NIL) {
+                let members: Vec<u32> = self.idx[d].iter(sl.head).collect();
+                if members.len() != sl.len as usize {
+                    return Err(format!("mode {d}: list length {} != {}", members.len(), sl.len));
+                }
+                if self.idx[d].get(sl.key).map(|s| s.head) != Some(sl.head) {
+                    return Err(format!("mode {d}: key unreachable by probing"));
+                }
+                for &i in &members {
+                    if self.terms[i as usize][d] != sl.key {
                         return Err(format!("mode {d}: index entry {i} stale"));
                     }
                 }
+                n += members.len();
+            }
+            if n != self.terms.len() {
+                return Err(format!("mode {d}: index holds {n} entries, {} terms", self.terms.len()));
             }
         }
         for x in 0..self.terms.len() as u32 {
@@ -378,6 +492,28 @@ mod tests {
                 w.scheme(fmt).verify().unwrap();
                 Scheme { fmt, ring: crate::scheme::Ring::F2, terms: best.clone() }.verify().unwrap();
             }
+        }
+    }
+
+    /// Index stays consistent through many plus transitions (large slack, capacity growth) and resets.
+    #[test]
+    fn index_survives_growth_and_resets() {
+        let fmt = Format::new(3, 3, 3).unwrap();
+        let start = Scheme::naive(fmt);
+        let mut w = Walker::new(&start, 3);
+        let mut best = start.terms.clone();
+        let params = WalkParams { probes: 2, plateau: 3, slack: 200 };
+        for _ in 0..200 {
+            w.run(500, &params, &mut best, 0, |_| {});
+            w.check_invariants().unwrap();
+            w.scheme(fmt).verify().unwrap();
+        }
+        assert!(w.stats.plus > 1000);
+        let p2 = WalkParams { probes: 8, plateau: 50, slack: 0 };
+        for _ in 0..50 {
+            w.run(1000, &p2, &mut best, 0, |_| {});
+            w.check_invariants().unwrap();
+            w.scheme(fmt).verify().unwrap();
         }
     }
 

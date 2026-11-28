@@ -6,7 +6,8 @@
 // (Rust, rs/gpu.rs) chooses F = uint32_t when every matrix has <= 32 entries, else uint64_t.
 //
 // Moves (all decisions are warp-uniform; the warp RNG state is identical in every lane):
-//  * probe: every lane takes a random slot s; the warp takes a random mode d; __match_any_sync
+//  * probe: every lane takes a random live slot s; the warp takes a random mode d (or, with
+//    kCyclic, a random mode per step and then the next mode on each further probe); __match_any_sync
 //    on the mode-d factor finds lanes whose probed terms share it. A random lane x of a group of
 //    size >= 2 flips with a random partner y of that group:
 //      x = (a,b,c), y = (a,b',c')  ->  x = (a, b+b', c), y = (a, b', c+c')   (orientation random)
@@ -41,6 +42,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cuda_runtime.h>
+#include <type_traits>
 
 namespace {
 
@@ -48,6 +50,9 @@ constexpr unsigned kFull = 0xffffffffu;
 constexpr int kWarpsPerBlock = 4;
 constexpr int kMaxGroup = 8;
 constexpr uint32_t kSettle = 1u, kGroupReduce = 2u;
+// kCyclic: probe modes d, d+1, d+2, ... within a step (one random d per step) instead of a random
+// mode per probe. kSmem: term planes in shared memory instead of registers.
+constexpr uint32_t kCyclic = 4u, kSmem = 8u;
 
 struct Counters {
   unsigned long long flips, misses, plus, resets, reductions, groups;
@@ -151,9 +156,9 @@ __device__ __forceinline__ void set_term(F (&t)[S][3], int s, Tri<F> v) {
 }
 
 // Term in slot s (warp-uniform) of lane L, broadcast to all lanes.
-template <typename F, int S>
-__device__ __forceinline__ Tri<F> bcast_term(const F (&t)[S][3], int s, int L) {
-  const Tri<F> x = get_term(t, s);
+template <typename F, class T>
+__device__ __forceinline__ Tri<F> bcast_term(const T& t, int s, int L) {
+  const Tri<F> x = t.term(s);
   return Tri<F>{__shfl_sync(kFull, x.a, L), __shfl_sync(kFull, x.b, L), __shfl_sync(kFull, x.c, L)};
 }
 
@@ -195,30 +200,64 @@ template <typename F>
 __device__ __forceinline__ F col3(F c0, F c1, F c2, int c) { return c == 0 ? c0 : (c == 1 ? c1 : c2); }
 
 // Bit i set iff slot i holds a term.
-template <typename F, int S>
-__device__ __forceinline__ uint32_t live_mask(const F (&t)[S][3]) {
+template <typename F, int S, class T>
+__device__ __forceinline__ uint32_t live_mask(const T& t) {
   uint32_t m = 0;
 #pragma unroll
   for (int i = 0; i < S; ++i)
-    if ((t[i][0] | t[i][1] | t[i][2]) != 0) m |= 1u << i;
+    if ((t.at(i, 0) | t.at(i, 1) | t.at(i, 2)) != 0) m |= 1u << i;
   return m;
 }
 
-template <typename F, int S, bool kFullSettle, bool kUseGroups, bool kZT = false>
+// Term storage of one lane: S slots x 3 components.
+// RegStore: registers; a runtime slot index becomes a chain of predicated selects.
+// SmemStore: shared-memory planes, element (s, c) of lane l at warp_base[(s * 3 + c) * 32 + l],
+// so lanes always hit distinct banks (u32) or bank pairs (u64), whatever slot each lane uses.
+template <typename F, int S>
+struct RegStore {
+  F t[S][3];
+  __device__ __forceinline__ F at(int i, int c) const { return t[i][c]; }  // i, c unrolled
+  __device__ __forceinline__ void put(int i, int c, F v) { t[i][c] = v; }
+  __device__ __forceinline__ F col(int i, int c) const { return c == 0 ? t[i][0] : (c == 1 ? t[i][1] : t[i][2]); }
+  __device__ __forceinline__ F get(int s, int c) const { return getc(t, s, c); }
+  __device__ __forceinline__ void xr(int s, int c, F v) { xorc(t, s, c, v); }
+  __device__ __forceinline__ void set(int s, int c, F v) { setc(t, s, c, v); }
+  __device__ __forceinline__ Tri<F> term(int s) const { return get_term(t, s); }
+  __device__ __forceinline__ void put_term(int s, Tri<F> v) { set_term(t, s, v); }
+};
+
+template <typename F, int S>
+struct SmemStore {
+  F* p;  // this warp's planes, offset by lane
+  __device__ __forceinline__ F& r(int s, int c) const { return p[(s * 3 + c) * 32]; }
+  __device__ __forceinline__ F at(int i, int c) const { return r(i, c); }
+  __device__ __forceinline__ void put(int i, int c, F v) { r(i, c) = v; }
+  __device__ __forceinline__ F col(int i, int c) const { return r(i, c); }
+  __device__ __forceinline__ F get(int s, int c) const { return r(s, c); }
+  __device__ __forceinline__ void xr(int s, int c, F v) { r(s, c) ^= v; }
+  __device__ __forceinline__ void set(int s, int c, F v) { r(s, c) = v; }
+  __device__ __forceinline__ Tri<F> term(int s) const { return Tri<F>{r(s, 0), r(s, 1), r(s, 2)}; }
+  __device__ __forceinline__ void put_term(int s, Tri<F> v) { r(s, 0) = v.a; r(s, 1) = v.b; r(s, 2) = v.c; }
+};
+
+template <typename F, int S, bool kFullSettle, bool kUseGroups, bool kZT = false, bool kSm = false>
 __global__ void __launch_bounds__(32 * kWarpsPerBlock)
 walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
+  extern __shared__ __align__(16) unsigned char fg_smem[];
   const int lane = threadIdx.x & 31;
   const int w = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
   if (w >= static_cast<int>(p.walks)) return;  // whole warp exits together
 
   const size_t base = static_cast<size_t>(w) * S * 3 * 32;
-  F t[S][3];
+  using Store = typename std::conditional<kSm, SmemStore<F, S>, RegStore<F, S>>::type;
+  Store t;
+  if constexpr (kSm) t.p = reinterpret_cast<F*>(fg_smem) + (threadIdx.x >> 5) * (S * 3 * 32) + lane;
 #pragma unroll
   for (int s = 0; s < S; ++s)
 #pragma unroll
-    for (int c = 0; c < 3; ++c) t[s][c] = st.terms[base + (s * 3 + c) * 32 + lane];
+    for (int c = 0; c < 3; ++c) t.put(s, c, st.terms[base + (s * 3 + c) * 32 + lane]);
   // Live-slot mask: probes and plus transitions only sample occupied slots.
-  uint32_t live = live_mask(t);
+  uint32_t live = live_mask<F, S>(t);
   constexpr uint32_t kAllSlots = (S >= 32) ? 0xffffffffu : ((1u << S) - 1u);
 
   unsigned long long ls = st.lane_rng[w * 32 + lane];
@@ -234,10 +273,10 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
   // Re-establish the reduced invariant starting from term (L, s); follows merge chains.
   auto settle = [&](int L, int s) {
     for (int guard = 0; guard < 4 * S * 32; ++guard) {
-      const Tri<F> q = bcast_term(t, s, L);
+      const Tri<F> q = bcast_term<F>(t, s, L);
       if ((q.a | q.b | q.c) == 0) return;  // empty slot
       if (q.a == 0 || q.b == 0 || q.c == 0) {
-        if (lane == L) { set_term(t, s, Tri<F>{0, 0, 0}); live &= ~(1u << s); }
+        if (lane == L) { t.put_term(s, Tri<F>{0, 0, 0}); live &= ~(1u << s); }
         --rank;
         ++cnt.reductions;
         return;
@@ -248,21 +287,21 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       for (int i = 0; i < S; ++i) {
         const bool self = (lane == L) && (i == s);
         if constexpr (kZT) {
-          if (h < 0 && !self && t[i][0] != 0) {
-            const int s0 = zeq(t[i][0], q.a), s1 = zeq(t[i][1], q.b), s2 = zeq(t[i][2], q.c);
+          if (h < 0 && !self && t.at(i, 0) != 0) {
+            const int s0 = zeq(t.at(i, 0), q.a), s1 = zeq(t.at(i, 1), q.b), s2 = zeq(t.at(i, 2), q.c);
             if ((s0 != 0) + (s1 != 0) + (s2 != 0) >= 2) {
               // u = (s_i q_i) (x) (s_j q_j) (x) u_k  ->  q + u = q_i (x) q_j (x) (q_k + s_i s_j u_k);
               // merged into u: u_k += s_i s_j q_k (must stay ternary)
               const int k = s0 == 0 ? 0 : (s1 == 0 ? 1 : 2);
               const int sig = k == 0 ? s1 * s2 : (k == 1 ? s0 * s2 : s0 * s1);
-              const F uk = col3(t[i][0], t[i][1], t[i][2], k), qk = q.get(k);
+              const F uk = col3(t.at(i, 0), t.at(i, 1), t.at(i, 2), k), qk = q.get(k);
               F r;
               if (zadd(uk, sig > 0 ? qk : zneg(qk), r)) { h = i; g = k; val = r; }
             }
           }
         } else {
-          const bool e0 = t[i][0] == q.a, e1 = t[i][1] == q.b, e2 = t[i][2] == q.c;
-          if (h < 0 && !self && t[i][0] != 0 && (int(e0) + int(e1) + int(e2) >= 2)) {
+          const bool e0 = t.at(i, 0) == q.a, e1 = t.at(i, 1) == q.b, e2 = t.at(i, 2) == q.c;
+          if (h < 0 && !self && t.at(i, 0) != 0 && (int(e0) + int(e1) + int(e2) >= 2)) {
             h = i;
             g = !e0 ? 0 : (!e1 ? 1 : 2);
           }
@@ -273,11 +312,11 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       const int z = __ffs(hb) - 1;
       const int hz = __shfl_sync(kFull, h, z);
       const int gz = __shfl_sync(kFull, g, z);
-      if (lane == L) { set_term(t, s, Tri<F>{0, 0, 0}); live &= ~(1u << s); }
+      if (lane == L) { t.put_term(s, Tri<F>{0, 0, 0}); live &= ~(1u << s); }
       if constexpr (kZT) {
-        if (lane == z) setc(t, hz, gz, val);
+        if (lane == z) t.set(hz, gz, val);
       } else {
-        if (lane == z) xorc(t, hz, gz, q.get(gz));
+        if (lane == z) t.xr(hz, gz, q.get(gz));
       }
       --rank;
       ++cnt.reductions;
@@ -289,9 +328,9 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
 
   // Drop term (L, s) if one of its factors became zero (warp-uniform L, s).
   auto zero_fix = [&](int L, int s) {
-    const Tri<F> q = bcast_term(t, s, L);
+    const Tri<F> q = bcast_term<F>(t, s, L);
     if ((q.a | q.b | q.c) != 0 && (q.a == 0 || q.b == 0 || q.c == 0)) {
-      if (lane == L) { set_term(t, s, Tri<F>{0, 0, 0}); live &= ~(1u << s); }
+      if (lane == L) { t.put_term(s, Tri<F>{0, 0, 0}); live &= ~(1u << s); }
       --rank;
       ++cnt.reductions;
     }
@@ -312,7 +351,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
     for (int ax = 0; ax < 2; ++ax) {
       const int axis = axis0 ^ ax;
       const int e = (d + 1 + axis) % 3, f = (d + 2 - axis) % 3;
-      const F mine = getc(t, s_own, e);
+      const F mine = t.get(s_own, e);
       F bv[kMaxGroup];
       uint32_t bm[kMaxGroup];
       int piv[kMaxGroup];
@@ -342,12 +381,12 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       }
       if (kdep >= 0) {
         const int lk = nth_bit(G, kdep);
-        const F wk = __shfl_sync(kFull, getc(t, s_own, f), lk);
+        const F wk = __shfl_sync(kFull, t.get(s_own, f), lk);
         const bool in_g = (G >> lane) & 1u;
         const int my_idx = __popc(G & ((1u << lane) - 1u));
         const bool upd = in_g && lane != lk && ((dep >> my_idx) & 1u);
-        if (upd) xorc(t, s_own, f, wk);
-        if (lane == lk) { set_term(t, s_own, Tri<F>{0, 0, 0}); live &= ~(1u << s_own); }
+        if (upd) t.xr(s_own, f, wk);
+        if (lane == lk) { t.put_term(s_own, Tri<F>{0, 0, 0}); live &= ~(1u << s_own); }
         --rank;
         ++cnt.groups;
         // members whose f-component changed may now have a zero factor or new coincidences
@@ -369,7 +408,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
 #pragma unroll
       for (int s = 0; s < S; ++s)
 #pragma unroll
-        for (int c = 0; c < 3; ++c) st.best_terms[base + (s * 3 + c) * 32 + lane] = t[s][c];
+        for (int c = 0; c < 3; ++c) st.best_terms[base + (s * 3 + c) * 32 + lane] = t.at(s, c);
       if (lane == 0 && rank <= target) atomicExch(st.found, 1);
     }
   };
@@ -378,8 +417,8 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
 #pragma unroll
     for (int s = 0; s < S; ++s)
 #pragma unroll
-      for (int c = 0; c < 3; ++c) t[s][c] = st.best_terms[base + (s * 3 + c) * 32 + lane];
-    live = live_mask(t);
+      for (int c = 0; c < 3; ++c) t.put(s, c, st.best_terms[base + (s * 3 + c) * 32 + lane]);
+    live = live_mask<F, S>(t);
     rank = best;
     ++cnt.resets;
   };
@@ -399,7 +438,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       const uint32_t m2 = __shfl_sync(kFull, live, L2);
       const int s2 = nth_bit(m2, static_cast<int>(below(ws, __popc(m2))));
       if (L1 == L2 && s1 == s2) continue;
-      const Tri<F> x = bcast_term(t, s1, L1), y = bcast_term(t, s2, L2);
+      const Tri<F> x = bcast_term<F>(t, s1, L1), y = bcast_term<F>(t, s2, L2);
       const int P = static_cast<int>(below(ws, 3)), Q = (P + 1) % 3, R = (P + 2) % 3;
       Tri<F> mid, ynew;
       F xP = 0;
@@ -432,13 +471,13 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       const int E = pick(__ballot_sync(kFull, load == min_load), ws);
       const int hE = __shfl_sync(kFull, __ffs(~live & kAllSlots) - 1, E);
       if constexpr (kZT) {
-        if (lane == L1) setc(t, s1, P, xP);  // x[P] -= y'[P]
-        if (lane == L2) set_term(t, s2, ynew);
+        if (lane == L1) t.set(s1, P, xP);  // x[P] -= y'[P]
+        if (lane == L2) t.put_term(s2, ynew);
       } else {
-        if (lane == L1) xorc(t, s1, P, y.get(P));  // x[P] += y[P]
-        if (lane == L2) xorc(t, s2, R, x.get(R));  // y[R] += x[R]
+        if (lane == L1) t.xr(s1, P, y.get(P));  // x[P] += y[P]
+        if (lane == L2) t.xr(s2, R, x.get(R));  // y[R] += x[R]
       }
-      if (lane == E) { set_term(t, hE, mid); live |= 1u << hE; }
+      if (lane == E) { t.put_term(hE, mid); live |= 1u << hE; }
       ++rank;
       ++cnt.plus;
       touch(L1, s1);
@@ -450,6 +489,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
   };
 
   const bool check_found = target > 0;
+  const bool cyclic = (p.flags & kCyclic) != 0;
   for (unsigned long long step = 0; step < steps; ++step) {
     if (check_found && (step & 255u) == 0) {
       // one lane reads, the warp agrees (all lanes must leave together before collectives)
@@ -458,11 +498,13 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       if (__shfl_sync(kFull, f, 0)) break;
     }
     bool flipped = false;
+    int dc = cyclic ? static_cast<int>(below(ws, 3)) : 0;
     for (uint32_t k = 0; k < p.probes; ++k) {
-      const int d = static_cast<int>(below(ws, 3));
+      if (cyclic && k) dc = dc == 2 ? 0 : dc + 1;
+      const int d = cyclic ? dc : static_cast<int>(below(ws, 3));
       const int nl = __popc(live);
       const int s = nl ? nth_bit(live, static_cast<int>(below(ls, nl))) : 0;
-      F v = nl ? getc(t, s, d) : F(0);
+      F v = nl ? t.get(s, d) : F(0);
       int sg = 1;
       if constexpr (kZT) v = zcanon(v, sg);  // match u and -u
       // every member of a match class with v != 0 has the same non-zero v: no zero filter needed
@@ -479,13 +521,14 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
         }
       }
       const uint32_t mx = __shfl_sync(kFull, m, x) & ~(1u << x);
-      const int y = pick(mx, ws);
+      // pair fast path: a match class of two (the common case) needs no random choice
+      const int y = (mx & (mx - 1)) == 0 ? __ffs(mx) - 1 : pick(mx, ws);
       const int sx = __shfl_sync(kFull, s, x), sy = __shfl_sync(kFull, s, y);
       const int o = static_cast<int>(xs(ws) & 1u);
       const int e = (d + 1 + o) % 3, f = (d + 2 - o) % 3;
       if constexpr (kZT) {
         const int sigma = __shfl_sync(kFull, sg, x) * __shfl_sync(kFull, sg, y);
-        const Tri<F> tx = bcast_term(t, sx, x), ty = bcast_term(t, sy, y);
+        const Tri<F> tx = bcast_term<F>(t, sx, x), ty = bcast_term<F>(t, sy, y);
         int lam = (xs(ws) & 1u) ? 1 : -1;
         bool ok = false;
         F nxe = 0, nyf = 0;
@@ -495,8 +538,8 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
                zadd(ty.get(f), lam > 0 ? zneg(tx.get(f)) : tx.get(f), nyf);
         }
         if (!ok) continue;  // not ternary for either lambda: probe again
-        if (lane == x) setc(t, s, e, nxe);
-        if (lane == y) setc(t, s, f, nyf);
+        if (lane == x) t.set(s, e, nxe);
+        if (lane == y) t.set(s, f, nyf);
         ++cnt.flips;
         const int before = rank;
         settle(x, sx);
@@ -508,24 +551,24 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       } else {
       // One shuffle serves both sides: x needs y[e], y needs x[f].
       const bool is_x = lane == x;
-      const F got = __shfl_sync(kFull, getc(t, s, is_x ? f : e), is_x ? y : x);
-      if (is_x) xorc(t, s, e, got);
-      if (lane == y) xorc(t, s, f, got);
+      const F got = __shfl_sync(kFull, t.get(s, is_x ? f : e), is_x ? y : x);
+      if (is_x) t.xr(s, e, got);
+      if (lane == y) t.xr(s, f, got);
       ++cnt.flips;
       const int before = rank;
       if constexpr (kFullSettle) {
         // Fast path. Before the move no two terms agreed in two modes; x changed only in mode e
         // and y only in mode f, so a new reducible pair needs a term equal to x in mode e or to
         // y in mode f. Without such a hit (and with no zero factor) settle would do nothing.
-        const F nv = getc(t, s, is_x ? e : f);
+        const F nv = t.get(s, is_x ? e : f);
         const F qx = __shfl_sync(kFull, nv, x), qy = __shfl_sync(kFull, nv, y);
         bool hit = false;
 #pragma unroll
         for (int i = 0; i < S; ++i) {
           const bool self = (is_x && i == s) || (lane == y && i == s);
           // select columns without a runtime index (keeps t in registers)
-          const F te = e == 0 ? t[i][0] : (e == 1 ? t[i][1] : t[i][2]);
-          const F tf = f == 0 ? t[i][0] : (f == 1 ? t[i][1] : t[i][2]);
+          const F te = t.col(i, e);
+          const F tf = t.col(i, f);
           hit |= !self && (te == qx || tf == qy);
         }
         if (qx == 0 || qy == 0 || __ballot_sync(kFull, hit)) {
@@ -558,7 +601,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
 #pragma unroll
   for (int s = 0; s < S; ++s)
 #pragma unroll
-    for (int c = 0; c < 3; ++c) st.terms[base + (s * 3 + c) * 32 + lane] = t[s][c];
+    for (int c = 0; c < 3; ++c) st.terms[base + (s * 3 + c) * 32 + lane] = t.at(s, c);
   st.lane_rng[w * 32 + lane] = ls;
   if (lane == 0) {
     st.warp_rng[w] = ws;
@@ -636,11 +679,25 @@ DevState<F> dev_state(const Handle* h) {
                      h->since, h->lane_rng, h->warp_rng, h->counters, h->found};
 }
 
+template <typename F, int S, bool A, bool B, bool Z, bool M>
+void run(const Handle* h, unsigned long long steps) {
+  const int threads = 32 * kWarpsPerBlock;
+  const int blocks = (h->p.walks + kWarpsPerBlock - 1) / kWarpsPerBlock;
+  const size_t sm = M ? size_t(kWarpsPerBlock) * S * 3 * 32 * sizeof(F) : 0;
+  if (M) {
+    cudaFuncSetAttribute(walk_kernel<F, S, A, B, Z, M>, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sm));
+    cudaFuncSetAttribute(walk_kernel<F, S, A, B, Z, M>, cudaFuncAttributePreferredSharedMemoryCarveout,
+                         cudaSharedmemCarveoutMaxShared);
+  }
+  walk_kernel<F, S, A, B, Z, M><<<blocks, threads, sm>>>(h->p, dev_state<F>(h), steps);
+}
+
 template <typename F, int S>
 void launch(const Handle* h, unsigned long long steps) {
   const int threads = 32 * kWarpsPerBlock;
   const int blocks = (h->p.walks + kWarpsPerBlock - 1) / kWarpsPerBlock;
   const auto st = dev_state<F>(h);
+  if ((h->p.flags & 3u) == kSettle && (h->p.flags & kSmem)) return run<F, S, true, false, false, true>(h, steps);
   switch (h->p.flags & 3u) {
     case kSettle: walk_kernel<F, S, true, false><<<blocks, threads>>>(h->p, st, steps); break;
     case kGroupReduce: walk_kernel<F, S, false, true><<<blocks, threads>>>(h->p, st, steps); break;
@@ -657,6 +714,7 @@ template <int S>
 void launch_zt(const Handle* h, unsigned long long steps) {
   const int threads = 32 * kWarpsPerBlock;
   const int blocks = (h->p.walks + kWarpsPerBlock - 1) / kWarpsPerBlock;
+  if (h->p.flags & kSmem) return run<uint64_t, S, true, false, true, true>(h, steps);
   walk_kernel<uint64_t, S, true, false, true><<<blocks, threads>>>(h->p, dev_state<uint64_t>(h), steps);
 }
 
@@ -714,7 +772,7 @@ int fg_create(const FgParams* params, const uint64_t* start, uint32_t start_rank
     delete h;
     return 1;
   }
-  if (h->p.ring) h->p.flags = kSettle;  // the ZT kernel is built with full settle only
+  if (h->p.ring) h->p.flags = kSettle | (h->p.flags & (kCyclic | kSmem));  // ZT: full settle only
   const size_t W = h->p.walks, S = h->S, word = word64(h->p) ? 8 : 4;
   h->cells = W * S * 3 * 32;
   CK(cudaMalloc(&h->terms, h->cells * word));

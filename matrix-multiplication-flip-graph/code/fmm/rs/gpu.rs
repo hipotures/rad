@@ -257,6 +257,38 @@ mod tests {
         assert_eq!(best, 7, "Strassen rank over Z not found");
     }
 
+    /// Shared-memory term storage (flags bit 3) runs exactly the same walk as register storage:
+    /// identical counters, ranks and schemes after several launches, for u32, u64 and ZT, with
+    /// random and cyclic probing. Cyclic probing also keeps every scheme valid.
+    #[test]
+    fn gpu_smem_matches_registers() {
+        let cases = [((4, 4, 4), Ring::F2), ((5, 5, 5), Ring::F2), ((6, 6, 6), Ring::F2), ((4, 4, 5), Ring::ZT)];
+        for (fmt, ring) in cases {
+            for cyclic in [0u32, 4] {
+                let f = Format::new(fmt.0, fmt.1, fmt.2).unwrap();
+                let start = Scheme::naive_in(f, ring);
+                let run = |flags: u32| {
+                    let mut g = GpuSearch::new(&start, GpuParams { flags, ..params(0, 2000, 4) }).unwrap();
+                    let mut out = Vec::new();
+                    for _ in 0..3 {
+                        let c = g.step(20_000).unwrap().counters;
+                        out.push((c.flips, c.misses, c.plus, c.resets, c.reductions));
+                    }
+                    (out, g.best_ranks().unwrap(), g.all_schemes(false).unwrap())
+                };
+                let (cr, rr, sr) = run(1 | cyclic);
+                let (cs, rs, ss) = run(1 | cyclic | 8);
+                assert_eq!(cr, cs, "{f} {ring:?} cyclic={cyclic}: counters differ");
+                assert_eq!(rr, rs, "{f} {ring:?} cyclic={cyclic}: best ranks differ");
+                assert!(sr.iter().zip(&ss).all(|(a, b)| a.terms == b.terms), "{f}: schemes differ");
+                for s in &ss {
+                    s.verify().unwrap_or_else(|e| panic!("{f} {ring:?} cyclic={cyclic}: {e}"));
+                }
+                assert!(cr[2].0 > 0);
+            }
+        }
+    }
+
     #[test]
     fn gpu_finds_rank_23() {
         let f = Format::new(3, 3, 3).unwrap();
