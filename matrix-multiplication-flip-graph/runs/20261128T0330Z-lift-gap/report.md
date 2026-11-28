@@ -343,3 +343,21 @@ Policy `--plus-denom 0 --plateau 50000 --slack 4`, 4096 walks, flags 9 (shared m
 * Measured: walks started at the `<4,4,5>`:61 record found no 60 in 6.6e11 flips. From the record the
   flip rate is 2.6x lower than from the naive start (most probes give non-ternary results), the ZT
   analogue of the rigidity seen over F2 (R1, F1).
+
+### N2: F2 harvests from the naive `<4,5,5>` and `<4,5,6>` schemes (1800 s each, v9-lean)
+
+Policy `--plus-denom 4 --plateau 1000 --slack 4`, flags 9, harvest at the integer record rank
+(`<4,5,5>` <= 76, `<4,5,6>` <= 90). Summaries: [`results/naive-f2/`](results/naive-f2/).
+
+| run | best F2 rank | time to best | flips | flips/s | schemes harvested |
+|---|---|---|---|---|---|
+| `<4,5,5>` seed 41 | 77 | 181 s | 4.57e12 | 2.62e9 | 0 |
+| `<4,5,6>` seed 42 | 99 | - | 4.49e12 | 2.58e9 | 0 |
+
+* Measured: from the naive scheme, F2 descents with the default F2 policy do not reach the integer
+  record ranks within 30 minutes (77 > 76, 99 > 90), let alone the F2 records (73, 89). `<4,5,5>`
+  stalled at 77 for 27 minutes. So the harvest-and-lift approach used for `<4,4,5>` (where the F2
+  descent reaches 60-61 in 4-11 minutes) cannot yet be applied to these two formats; longer runs or
+  starts closer to the records would be needed. Combined with F1 (the F2 record `<4,5,5>`:73 sits in
+  a closed 81-scheme component), this suggests that the low F2 ranks of `<4,5,5>` are reached through
+  narrow entrances that random descents rarely find.
