@@ -175,6 +175,36 @@
    "source": "https://developer.download.nvidia.com/compute/cuda/redist/redistrib_13.4.3.json",
    "tracked": false,
    "recovery": "code/setup_toolchain.sh (sha256 from the redist index)"
+  },
+  {
+   "id": "perminov-ternary-flip-graph",
+   "path": "work/repos/ternary_flip_graph",
+   "role": "ZT ({-1,0,1}) CPU baseline (Perminov's OpenMP flip-graph engine behind his ZT records); built with 'make flip_graph', unmodified",
+   "source": "https://github.com/dronperminov/ternary_flip_graph",
+   "revision": "1ab814b34a592ee8fd4a7dac1ac174c1d8baca69",
+   "tracked": false,
+   "recovery": "git clone at the pinned revision (code/zt_baselines.sh build)"
+  },
+  {
+   "id": "perminov-flipgraphgpu-int",
+   "path": "work/repos/FlipGraphGPU-int",
+   "role": "ZT GPU baseline: FlipGraphGPU in its default integer (ZT) mode; local <cstdint> include patch and -arch=sm_89 added to the makefile",
+   "source": "https://github.com/dronperminov/FlipGraphGPU",
+   "revision": "ca8ac1c09715f77bdedd61459a8c3e013d7718b7",
+   "tracked": false,
+   "recovery": "git clone at the pinned revision (code/zt_baselines.sh build applies both edits)"
+  },
+  {
+   "id": "perminov-fmm-gap-schemes",
+   "path": "work/inputs/perminov-fmm-f70078cd/schemes/",
+   "role": "best known integer/ternary schemes for <4,4,5> (61), <4,5,5> (76), <4,5,6> (90): all JSON files of these formats under schemes/known and schemes/results; converted by code/import_perminov.py into work/derived/known-zt (ZT) and work/derived/known-zt-f2 (F2 images)",
+   "source": "https://github.com/dronperminov/FastMatrixMultiplication",
+   "revision": "f70078cd9d1674cbc9c27e71011d4d6dff771d40",
+   "files": 26,
+   "bytes": 607086,
+   "sha256_of_sorted_concatenation": "15da16f7bff9300d2cc96d9497e6264325630b78140505959a9043fba84ffe15",
+   "tracked": false,
+   "recovery": "downloadable at the pinned revision: every path in the repository tree matching ^schemes/(results|known)/.*(4x4x5|4x5x5|4x5x6)_m[0-9]+.*\\.json$ (see runs/20261128T0330Z-lift-gap/reproduce section in reproduce.md)"
   }
  ]
 }

@@ -843,6 +843,18 @@ int fg_get_best(void* handle, int walk, uint64_t* out, uint32_t cap, uint32_t* n
 }
 
 // Best rank of every walk (out has `walks` entries).
+// Raw copy of every walk's state: which = 0 current terms and ranks, 1 best terms and ranks.
+// out holds walks * S * 3 * 32 words (4 or 8 bytes, see fg_word_bytes); ranks holds walks ints.
+int fg_word_bytes(void* handle) { return word64(static_cast<Handle*>(handle)->p) ? 8 : 4; }
+
+int fg_get_all(void* handle, int which, void* out, int* ranks) {
+  Handle* h = static_cast<Handle*>(handle);
+  const size_t word = word64(h->p) ? 8 : 4;
+  CK(cudaMemcpy(out, which ? h->best_terms : h->terms, h->cells * word, cudaMemcpyDeviceToHost));
+  CK(cudaMemcpy(ranks, which ? h->best_rank : h->rank, h->p.walks * sizeof(int), cudaMemcpyDeviceToHost));
+  return 0;
+}
+
 int fg_best_ranks(void* handle, int* out) {
   Handle* h = static_cast<Handle*>(handle);
   CK(cudaMemcpy(out, h->best_rank, h->p.walks * sizeof(int), cudaMemcpyDeviceToHost));

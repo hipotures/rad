@@ -43,6 +43,8 @@ unsafe extern "C" {
     fn fg_step(h: *mut c_void, steps: u64, best: *mut i32, walk: *mut i32, c: *mut GpuCounters, ms: *mut f32) -> i32;
     fn fg_get_best(h: *mut c_void, walk: i32, out: *mut u64, cap: u32, n: *mut u32) -> i32;
     fn fg_best_ranks(h: *mut c_void, out: *mut i32) -> i32;
+    fn fg_word_bytes(h: *mut c_void) -> i32;
+    fn fg_get_all(h: *mut c_void, which: i32, out: *mut c_void, ranks: *mut i32) -> i32;
     fn fg_copy_walks(h: *mut c_void, pairs: *const i32, n: i32) -> i32;
     fn fg_destroy(h: *mut c_void);
 }
@@ -111,6 +113,42 @@ impl GpuSearch {
         Ok(())
     }
 
+    /// Every walk's scheme: `best = false` its current state, `true` its best scheme so far.
+    pub fn all_schemes(&self, best: bool) -> Result<Vec<Scheme>, String> {
+        let per = self.slots * 3 * 32;
+        let cells = self.walks * per;
+        let mut ranks = vec![0i32; self.walks];
+        let words: Vec<u64> = if unsafe { fg_word_bytes(self.h) } == 8 {
+            let mut v = vec![0u64; cells];
+            if unsafe { fg_get_all(self.h, best as i32, v.as_mut_ptr().cast(), ranks.as_mut_ptr()) } != 0 {
+                return Err(err());
+            }
+            v
+        } else {
+            let mut v = vec![0u32; cells];
+            if unsafe { fg_get_all(self.h, best as i32, v.as_mut_ptr().cast(), ranks.as_mut_ptr()) } != 0 {
+                return Err(err());
+            }
+            v.into_iter().map(u64::from).collect()
+        };
+        let mut out = Vec::with_capacity(self.walks);
+        for w in 0..self.walks {
+            let base = &words[w * per..(w + 1) * per];
+            let mut terms = Vec::new();
+            for slot in 0..self.slots {
+                for lane in 0..32 {
+                    let t = [0, 1, 2].map(|c| base[(slot * 3 + c) * 32 + lane]);
+                    if t.iter().any(|&x| x != 0) {
+                        terms.push(t);
+                    }
+                }
+            }
+            debug_assert_eq!(terms.len(), ranks[w] as usize);
+            out.push(Scheme { fmt: self.fmt, ring: self.ring, terms });
+        }
+        Ok(out)
+    }
+
     pub fn best_scheme(&self, walk: i32) -> Result<Scheme, String> {
         let cap = 32 * self.slots as u32;
         let mut buf = vec![0u64; 3 * cap as usize];
@@ -154,6 +192,20 @@ mod tests {
                 }
                 let s = g.best_scheme(r.best_walk).unwrap();
                 assert_eq!(s.rank(), r.best_rank);
+            }
+        }
+    }
+
+    #[test]
+    fn gpu_all_schemes_are_valid() {
+        let start = Scheme::naive(Format::new(3, 3, 4).unwrap());
+        let mut g = GpuSearch::new(&start, params(0, 1000, 4)).unwrap();
+        g.step(20_000).unwrap();
+        for best in [false, true] {
+            let all = g.all_schemes(best).unwrap();
+            assert_eq!(all.len(), 64);
+            for s in &all {
+                s.verify().unwrap();
             }
         }
     }

@@ -47,3 +47,73 @@ for s in 1 2 3 4 5; do d=work/tmp/gpu444_s$s; mkdir -p $d; cp $A/cuda/start_sche
 Expected checks: all 5 `fmm` unit tests pass; every `verify` line is `OK`; every produced scheme
 verifies with both `fmm verify` and `$A/scripts/verify_scheme.py`. Throughput and times vary by
 hardware and seed; compare with `runs/20261128T0010Z-gpu-baseline-rust-core/results/`.
+
+## Runs 20261128T0040Z .. 20261128T0245Z (own F2 GPU engine)
+
+Each run's `protocol.json` names the kernel commit and the exact options. To rebuild a historical
+kernel, check out that commit and build into a separate target directory, e.g.
+`CARGO_TARGET_DIR=work/builds/cargo-<name> cargo build --release` inside `code/fmm`.
+
+```bash
+source code/env.sh
+B=$CARGO_TARGET_DIR/release/fmm
+# time to <4,4,4>:47, best policy (combo-f1 / stageB-f1), seeds 1-5, 120 s cap
+FMM_BIN=$B FMM_CONFIGS='combo-f1|--probes 4 --plus-denom 4 --plateau 1000 --slack 4 --flags 1' \
+  code/sweep_policy.sh 4x4x4 47 120 "1 2 3 4 5" work/tmp/sweep-444.jsonl
+# <5,5,5> best rank in 300 s, with and without the elite pool
+for s in 1 2; do
+  $B gpu --start 5x5x5 --walks 4096 --seconds 300 --seed $s --probes 4 --plus-denom 4 --plateau 1000 --slack 4 --flags 1
+  $B gpu --start 5x5x5 --walks 4096 --seconds 300 --seed $s --probes 4 --plus-denom 4 --plateau 1000 --slack 4 --flags 1 \
+    --pool-delta 2 --pool-every 5
+done
+```
+
+Every improvement is verified on the host before it is written; the JSON summary is printed on stdout.
+Compare with each run's `results/`.
+
+## Run 20261128T0400Z-gpu-zt-kernel (Stage 2: search over {-1,0,1})
+
+```bash
+source code/env.sh
+code/zt_baselines.sh build                    # ternary_flip_graph @1ab814b3, FlipGraphGPU-int @ca8ac1c0 (+patch)
+B=$CARGO_TARGET_DIR/release/fmm               # kernel commit ad342fc7e or later
+(cd code/fmm && cargo test --release)         # includes gpu_zt_schemes_are_valid (Strassen 7 over Z)
+$B gpu --ring zt --start 3x3x3 --target 23 --seconds 120 --seed 1 --probes 4 --plus-denom 4 --plateau 1000 --slack 4
+# policy sweeps (each line of OUT is one JSON summary)
+FMM_BIN=$B FMM_CONFIGS='zt-d0-p50k|--ring zt --probes 4 --plus-denom 0 --plateau 50000 --slack 4
+zt-d0-p50k-pool|--ring zt --probes 4 --plus-denom 0 --plateau 50000 --slack 4 --pool-delta 2 --pool-every 5' \
+  code/sweep_policy.sh 3x4x5 47 120 "1 2" work/tmp/zt-345.jsonl
+FMM_BIN=$B FMM_CONFIGS='zt-d0-p50k|--ring zt --probes 4 --plus-denom 0 --plateau 50000 --slack 4' \
+  code/sweep_policy.sh 4x4x4 49 120 "1 2 3" work/tmp/zt-444.jsonl
+# Perminov baselines on the same machine (8 CPU threads / the GPU)
+code/zt_baselines.sh tfg 3 4 5 47 120 8 1 "$PWD/work/raw/tfg-345"
+code/zt_baselines.sh tfg 4 4 4 49 300 8 1 "$PWD/work/raw/tfg-444-s1"
+code/zt_baselines.sh fggpu 3 4 5 120 1 "$PWD/work/raw/fggpu-int-345"
+```
+
+Expected checks: every improvement line ends with `(verified)` (exact integer Brent check);
+`fmm verify` reports `over Z (ternary)` for the written schemes. The full config list of each
+sweep is in the run's `protocol.json`; compare with its `results/`.
+
+## Run 20261128T0330Z-lift-gap (F2 → Z lifting)
+
+```bash
+source code/env.sh; B=$CARGO_TARGET_DIR/release/fmm
+D=work/inputs/perminov-fmm-f70078cd; REV=f70078cd9d1674cbc9c27e71011d4d6dff771d40
+gh api "repos/dronperminov/FastMatrixMultiplication/git/trees/$REV?recursive=1" --jq '.tree[].path' |
+  grep -E '^schemes/(results|known)/.*(4x4x5|4x5x5|4x5x6)_m[0-9]+.*\.json$' | while read -r p; do
+  mkdir -p "$D/$(dirname "$p")"; curl -sfL "https://raw.githubusercontent.com/dronperminov/FastMatrixMultiplication/$REV/$p" -o "$D/$p"; done
+mkdir -p work/derived/known-zt work/derived/known-zt-f2 work/derived/f2-records
+for f in $(find $D -name '*.json' | grep -v addition_reduced_ZT/); do b=$(basename $f .json)
+  python3 -I code/import_perminov.py $f work/derived/known-zt/$b.scheme.txt      # skips non-ternary files
+  python3 -I code/import_perminov.py --f2 $f work/derived/known-zt-f2/$b.scheme.txt; done
+code/fetch_sources.sh work/raw/fetch-20261128   # Kauers 456 and Arai 455_73 F2 records (also other sources)
+for k in k08dcabe7aa6634b k0e35aeb54b662ba; do python3 -I code/import_f2.py kauers 4 5 6 \
+  work/raw/fetch-20261128/kauers-456-$k.mod2.exp work/derived/f2-records/kauers-456-$k.scheme.txt; done
+python3 -I code/import_f2.py triples work/raw/fetch-20261128/adap-455_73.m work/derived/f2-records/adap-455_73.scheme.txt
+$B verify work/derived/known-zt/*.scheme.txt
+$B lift --budget 4000000 work/derived/known-zt-f2/*.scheme.txt work/derived/f2-records/*.scheme.txt
+```
+
+Expected: every known ZT file verifies over Z; all F2 images lift (`"lifted":true`); the three F2
+records report `"general_mod4":false`.

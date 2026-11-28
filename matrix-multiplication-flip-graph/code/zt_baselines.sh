@@ -23,9 +23,9 @@ case "${1:-build}" in
     sed -i "s|^FLAGS = -O3 -Xptxas -O3\$|FLAGS = -O3 -Xptxas -O3 -arch=${GPU_ARCH:-sm_89}|" "$R/FlipGraphGPU-int/makefile"
     (source "$TOPIC/code/env.sh" && cd "$R/FlipGraphGPU-int" && make flip-graph -j8) ;;
   tfg)
-    mkdir -p "${10}"
+    mkdir -p "$9"
     timeout "$6" nice -n 5 "$R/ternary_flip_graph/flip_graph" -n1 "$2" -n2 "$3" -n3 "$4" --ring ZT \
-      --count "$7" --threads "$7" --seed "$8" --target-rank "$5" --output-path "${10}" ;;
+      --count "$7" --threads "$7" --seed "$8" --target-rank "$5" --output-path "$9" ;;
   fggpu)
     mkdir -p "$7"
     timeout "$5" "$R/FlipGraphGPU-int/flip_graph" -n1 "$2" -n2 "$3" -n3 "$4" --resize-probability 0 \

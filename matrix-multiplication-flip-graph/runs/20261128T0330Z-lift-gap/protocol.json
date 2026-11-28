@@ -1,0 +1,17 @@
+{
+ "run_id": "20261128T0330Z-lift-gap",
+ "purpose": "Test the F2-to-Z lifting gap on <4,4,5> (F2 60, Z 61), <4,5,5> (F2 73, Z 76), <4,5,6> (F2 89, Z 90): do F2 schemes at or near the F2 record rank admit an exact ternary lift?",
+ "started_utc": "2026-11-28T03:30Z",
+ "code": "code/fmm/rs/lift.rs (ternary_lift, general_mod4), fmm lift subcommand, fmm gpu --harvest (rs/main.rs Harvester, cuda fg_get_all); code/import_perminov.py, code/import_f2.py; built into work/builds/cargo-v4",
+ "method": {
+   "ternary_lift": "unknowns: one sign bit per nonzero entry of the F2 scheme, minus 2 gauge-fixed entries per term (first nonzero of u and of v). Every tensor position covered by K>0 terms gives the mod-4 linear equation XOR(sign bits of the K products) = (K - T)/2 mod 2, exact for K <= 2. Gaussian elimination over F2; if consistent, the solution space is enumerated exhaustively (2^dim <= budget) or searched by local search for an assignment that also satisfies the exact count at positions with K >= 3. A found lift is verified with the exact integer Brent check.",
+   "general_mod4": "first-order 2-adic condition for any lift x0 + 2d (all entries, not only the support): J(x0) d = (T - K)/2 mod 2. Failure rules out lifts to Z and to Q with odd denominators.",
+   "harvest": "fmm gpu F2 search; every --harvest-every launches the current scheme of every walk with rank <= R is deduplicated by an order-independent fingerprint and queued for lift testing by CPU worker threads (lower ranks first, at most 4000 queued per rank)"
+ },
+ "controls": {
+   "positive": "F2 images of the 8 ternary schemes for the three formats from Perminov's repository (rank 61, 76, 90) must lift back",
+   "negative": "F2 <4,4,4>:47 schemes from our earlier runs; F2 records Arai <4,5,5>:73 and Kauers <4,5,6>:89 (no integer scheme of these ranks is known)"
+ },
+ "inputs": ["perminov-fmm-gap-schemes", "kauers-456-k08dcabe7aa6634b.mod2.exp", "kauers-456-k0e35aeb54b662ba.mod2.exp", "adap-455_73.m"],
+ "metrics": ["per scheme: general_mod4, ternary_mod4, solution-space dimension, positions with K>=3, fewest violated exact conditions, lifted", "lift rate by rank", "F2 rank reached, harvest counts"]
+}

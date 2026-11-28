@@ -1,0 +1,39 @@
+{
+ "run_id": "20261128T0400Z-gpu-zt-kernel",
+ "purpose": "Stage 2: GPU flip-graph search over {-1,0,1} (ZT): validate the kernel, compare with Perminov's ZT engines on the same machine, and tune the walk policy (plus-transition rate, plateau length, elite pool)",
+ "started_utc": "2026-11-28T02:35Z",
+ "code": "code/fmm at commit ad342fc7e (cuda/walk.cu with kZT ring: pos|neg<<32 packing, flips x+=lambda*sigma*y / y-=lambda*x kept ternary, sign-canonical match keys, merge with sign, ternary plus transition); built into work/builds/cargo-v3",
+ "hardware": "RTX 4090 (exclusive); host CPU shared with another VM (baselines limited to 8 threads)",
+ "fixed_settings": {
+  "walks": 4096,
+  "launch_steps": 200000,
+  "start": "naive scheme in ZT",
+  "flags": "1 (full settle; forced for ZT)"
+ },
+ "validation": [
+  "every improvement is verified exactly over Z on the host (fmm verify: integer Brent equations)",
+  "cargo test: gpu_zt_schemes_are_valid (finds Strassen rank 7 over Z), ZT text round trip"
+ ],
+ "experiments": {
+  "first": "fmm gpu --ring zt --start {3x3x3,4x4x4,3x4x5} --target {23,49,47} --seconds 120 --seed 1 --probes 4 --plus-denom 4 --plateau 1000 --slack 4 (logs work/logs/zt-first-*.log, schemes work/raw/zt-first)",
+  "sweep1": "3x4x5 target 47, 120 s, seed 1: zt-d4-p1k, zt-d0-p10k, zt-d0-p50k, zt-d64-p10k, zt-d0-p10k-pool, zt-d4-p1k-pool (results/sweep-345-120s.jsonl)",
+  "sweep2": "3x4x5 target 47, 120 s, seeds 1-2: zt-d0-p50k-pool, zt-d0-p200k, zt-d0-p200k-pool, zt-d0-p50k-s8 (results/sweep2-345-120s.jsonl)",
+  "confirm": "4x4x4 target 49, 120 s cap, seeds 1-3: zt-d0-p50k, zt-d0-p50k-pool (results/sweep-444-to49.jsonl)"
+ },
+ "config_meaning": {
+  "dN": "--plus-denom N: after a step without a successful flip, a plus transition with probability 1/N (ALENEX style; 0 = off)",
+  "pK": "--plateau K: after K steps without a rank reduction, a plus transition (or a reload of the walk's best if it would exceed best+slack)",
+  "pool": "--pool-delta 2 --pool-every 5",
+  "s8": "--slack 8 (default 4)"
+ },
+ "baselines": {
+  "ternary_flip_graph": "dronperminov/ternary_flip_graph @ 1ab814b3, code/zt_baselines.sh tfg N1 N2 N3 TARGET SECONDS 8 SEED OUTDIR (8 OpenMP threads, defaults: 1M flip iterations, plus every 5K..100K, copy-best probability 0.5); logs work/logs/tfg-*.log",
+  "FlipGraphGPU-int": "dronperminov/FlipGraphGPU @ ca8ac1c0 default integer mode, code/zt_baselines.sh fggpu N1 N2 N3 120 1 OUTDIR (--resize-probability 0); logs work/logs/fggpu-int-*.log"
+ },
+ "metrics": [
+  "best rank reached",
+  "time to target (wall, includes host verification)",
+  "flips/s",
+  "plus transitions, resets, pool copies"
+ ]
+}

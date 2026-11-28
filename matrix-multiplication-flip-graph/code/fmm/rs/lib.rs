@@ -8,6 +8,7 @@
 
 #[cfg(feature = "gpu")]
 pub mod gpu;
+pub mod lift;
 pub mod rng;
 pub mod scheme;
 pub mod walk;

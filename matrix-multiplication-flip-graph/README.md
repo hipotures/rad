@@ -5,7 +5,8 @@ structured bilinear maps, searched with flip graphs over F2, F3 or `{-1,0,1}`, f
 
 ## Status (2026-11-28)
 
-Stage 0/1 in progress: GPU engine development (Rust host + CUDA kernels). See `GOAL.md` (Phase 2 brief).
+Stage 2 in progress: GPU search over {-1,0,1} and lifting from F2 to Z for the gap formats
+`<4,4,5>`, `<4,5,5>`, `<4,5,6>`. See `GOAL.md` (Phase 2 brief).
 
 * Familiarization (2026-11-27): [`reports/familiarization.md`](reports/familiarization.md),
   evidence in [`runs/20261127T2252Z-source-verification`](runs/20261127T2252Z-source-verification/report.md).
@@ -17,6 +18,13 @@ Stage 0/1 in progress: GPU engine development (Rust host + CUDA kernels). See `G
   [v2](runs/20261128T0130Z-gpu-kernel-v2-groups/report.md), [`<5,5,5>` 300 s](runs/20261128T0200Z-gpu-555-300s/report.md),
   [elite pool + live-slot probing](runs/20261128T0245Z-gpu-elite-pool/report.md). On the same RTX 4090:
   `<4,4,4>`:47 in a median of 7 s vs 33 s for the ALENEX kernel; `<5,5,5>` reaches rank 103/104 in 300 s vs 106/108.
+* ZT kernel (search over {-1,0,1}, exact integer verification): [run](runs/20261128T0400Z-gpu-zt-kernel/report.md).
+  With plateau-triggered plus transitions every 5e4 steps, `<4,4,4>`:49 over Z in a median of 38 s
+  (3 seeds) vs 185 s for Perminov's ternary_flip_graph on 8 CPU threads; `<3,4,5>` reaches 48 in 120 s vs 50.
+* F2 → Z sign lifting (`fmm lift`, `code/fmm/rs/lift.rs`): exact test whether an F2 scheme has a
+  ternary lift (mod-4 linear sign system + exact search). Controls: the F2 images of 8 known ZT
+  records lift back; `<4,4,4>`:47 and the F2 records `<4,5,5>`:73 (Arai) and `<4,5,6>`:89 (Kauers)
+  fail already mod 4.
 * Supplied survey: [`docs/Matrix Multiplication Flip-Graph SOTA.md`](docs/Matrix%20Multiplication%20Flip-Graph%20SOTA.md)
   (the PDF copy is kept locally only; see `input-manifest.json`).
 
