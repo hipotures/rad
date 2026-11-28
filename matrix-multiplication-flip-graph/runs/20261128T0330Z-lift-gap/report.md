@@ -269,3 +269,21 @@ step is classified). Raw: [`results/liftevents/`](results/liftevents/).
 * Interpretation: for these formats, reducing the F2 rank and keeping liftability are in conflict;
   integer records are found by searches that stay in the integers (ZT/Z walks), consistent with the
   literature. Mod-4 classes give a cheap, exact diagnostic of where an F2 search leaves the integers.
+
+### N1: rank-60 harvests from the naive `<4,4,5>` scheme (two seeds, 1800 s each)
+
+GPU F2 search from the naive scheme with harvest at rank <= 61 (every walk's current scheme read every
+2 launches, deduplicated, tested with general mod 4; ternary and Hensel only after a mod-4 pass).
+Raw summaries: [`results/naive60/`](results/naive60/).
+
+| run | policy | first rank 60 | distinct rank 60 | distinct rank 61 | general mod 4 pass | lifts |
+|---|---|---|---|---|---|---|
+| s31 | `--plus-denom 4 --plateau 1000 --slack 4` | 663 s | 2,020 | 1,504 | 0 | 0 |
+| s32 | `--plus-denom 0 --plateau 3000 --slack 4` | 242 s | 4,819 | 1,088 | 0 | 0 |
+
+* Measured: two more independent descents reach F2 rank 60 (matching Kauers-Moosbauer); none went
+  below 60. All 9,431 distinct rank-60/61 schemes fail the general mod-4 test, so none has a lift
+  to Z or to Q with odd denominators (Hensel is not even reached).
+* With P1/P2 (337,515 schemes on the rank-60 plateau of the Kauers-Moosbauer scheme) this gives
+  0 of about 347,000 rank-60/61 F2 schemes of `<4,4,5>` with a 2-adic lift, from three unrelated
+  starting points.
