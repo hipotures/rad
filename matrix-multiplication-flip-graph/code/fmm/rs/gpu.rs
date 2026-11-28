@@ -303,9 +303,13 @@ mod tests {
     /// no two terms of a walk's current scheme agree in two modes; every scheme verifies.
     #[test]
     fn gpu_settle_invariant_holds() {
-        for (fmt, flags) in [((4, 4, 4), 9u32), ((5, 5, 5), 9), ((6, 6, 6), 9), ((4, 4, 4), 13), ((5, 5, 4), 25), ((4, 4, 4), 1)] {
+        for (fmt, flags) in [((4, 4, 4), 9u32), ((5, 5, 5), 9), ((6, 6, 6), 9), ((4, 4, 4), 13), ((5, 5, 4), 25), ((4, 4, 4), 1), ((5, 5, 5), 11), ((4, 4, 4), 11)] {
             let f = Format::new(fmt.0, fmt.1, fmt.2).unwrap();
-            let mut g = GpuSearch::new(&Scheme::naive(f), GpuParams { flags, ..params(0, 500, 4) }).unwrap();
+            let mut g = match GpuSearch::new(&Scheme::naive(f), GpuParams { flags, ..params(0, 500, 4) }) {
+                // FMM_COMPACT builds reject lane shuffle with shared memory
+                Err(e) if flags & 16 != 0 && format!("{e}").contains("lane shuffle") => continue,
+                r => r.unwrap(),
+            };
             for _ in 0..4 {
                 g.step(20_000).unwrap();
             }
@@ -316,6 +320,41 @@ mod tests {
                     for b in &s.terms[i + 1..] {
                         let same = (0..3).filter(|&d| a[d] == b[d]).count();
                         assert!(same < 2, "{f} flags {flags}: two terms agree in {same} modes");
+                    }
+                }
+            }
+        }
+    }
+
+    /// ZT version of the settle invariant (covers ZT + shared memory, and ZT + compaction in
+    /// FMM_COMPACT builds): no zero factor, and no pair agreeing up to sign in two modes whose
+    /// merge (the kernel's rule: u_k += s_i s_j q_k on the remaining mode k) stays ternary.
+    #[test]
+    fn gpu_zt_settle_invariant_holds() {
+        let neg = |u: u64| (u >> 32) | (u << 32);
+        let zeq = |u: u64, v: u64| if u == v { 1 } else if u == neg(v) { -1 } else { 0 };
+        let ternary_sum = |u: u64, v: u64| ((u as u32 & v as u32) | ((u >> 32) as u32 & (v >> 32) as u32)) == 0;
+        for (fmt, flags) in [((4, 4, 4), 9u32), ((4, 4, 5), 9), ((3, 4, 5), 13), ((4, 4, 4), 1)] {
+            let f = Format::new(fmt.0, fmt.1, fmt.2).unwrap();
+            let mut g = GpuSearch::new(&Scheme::naive_in(f, Ring::ZT), GpuParams { flags, ..params(0, 2000, 0) }).unwrap();
+            for _ in 0..4 {
+                g.step(20_000).unwrap();
+            }
+            for sch in g.all_schemes(false).unwrap() {
+                sch.verify().unwrap_or_else(|e| panic!("{f} flags {flags}: {e}"));
+                for (i, q) in sch.terms.iter().enumerate() {
+                    assert!(q.iter().all(|&x| x != 0), "{f} flags {flags}: zero factor");
+                    for u in &sch.terms[i + 1..] {
+                        let sg = [zeq(u[0], q[0]), zeq(u[1], q[1]), zeq(u[2], q[2])];
+                        if sg.iter().filter(|&&x| x != 0).count() < 2 {
+                            continue;
+                        }
+                        let k = if sg[0] == 0 { 0 } else if sg[1] == 0 { 1 } else { 2 };
+                        let sig = (0..3).filter(|&j| j != k).map(|j| sg[j]).product::<i32>();
+                        let add = if sig > 0 { q[k] } else { neg(q[k]) };
+                        // both orders are scanned by the kernel; either mergeable direction is a violation
+                        let add2 = if sig > 0 { u[k] } else { neg(u[k]) };
+                        assert!(!ternary_sum(u[k], add) && !ternary_sum(q[k], add2), "{f} flags {flags}: mergeable pair left");
                     }
                 }
             }

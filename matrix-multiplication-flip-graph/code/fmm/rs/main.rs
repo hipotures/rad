@@ -16,7 +16,9 @@
 //!   --launches N: stop after N kernel launches (deterministic runs for A/B identity checks);
 //!   --flags F: bit 0 full settle after every move (default 1), bit 1 group reductions, bit 2
 //!   cyclic probe modes (one random mode per step, then d+1, d+2, ...), bit 3 terms in shared
-//!   memory instead of registers (full-settle kernels only, F2 and ZT);
+//!   memory instead of registers (all F2 flag combinations and ZT), bit 4 lane shuffle (every
+//!   1024 steps one slot is exchanged between lanes l and l^m; rejected with shared memory in
+//!   FMM_COMPACT builds). ZT requires bits 0-1 = 1 (full settle, no groups);
 //!   --pool-delta D (0 = off): every --pool-every launches, walks whose best rank exceeds the
 //!   global best by more than D restart from the best scheme of a random walk at the global best.
 //!   A file named STOP in the --out directory ends a gpu run early (summary still printed).

@@ -50,7 +50,12 @@ constexpr unsigned kFull = 0xffffffffu;
 // Build-time variants (code/fmm/build.rs passes FMM_NVCC_DEFS): FMM_WPB warps per block,
 // FMM_MINBLOCKS second __launch_bounds__ argument, FMM_LEAN_RNG one warp draw for x, o and y and a
 // 32-bit xorshift for the lane slot choice, FMM_COMPACT live slots of each lane kept packed at
-// 0..cnt-1 in the shared-memory kernels (a removal moves the lane's last term into the hole).
+// 0..cnt-1 in the shared-memory kernels (a removal moves the lane's last term into the hole),
+// FMM_ZT_FAST one-shuffle ZT flip with a settle fast path (bit-identical walk), FMM_SKIP_EMPTY skip
+// empty slots in the settle scans of shared-memory kernels (bit-identical, measured slower),
+// FMM_F2_EXACT exact two-mode test in the F2 settle fast path (bit-identical walk),
+// FMM_SPEC_RNG draw x's random number before __match_any_sync, FMM_GROUP_SUBSETS(_ONLY) subset
+// group reduction for g <= 5 (ONLY: no Gaussian elimination, groups of 6..8 skipped).
 #ifndef FMM_WPB
 #define FMM_WPB 4
 #endif
@@ -60,7 +65,12 @@ constexpr int kWarpsPerBlock = FMM_WPB;
 #else
 #define FMM_BOUNDS __launch_bounds__(32 * kWarpsPerBlock)
 #endif
+#ifdef FMM_GROUP_SUBSETS_ONLY
+#define FMM_GROUP_SUBSETS
+constexpr int kMaxGroup = 5;  // groups of 6..8 are skipped; no Gaussian arrays
+#else
 constexpr int kMaxGroup = 8;
+#endif
 constexpr uint32_t kSettle = 1u, kGroupReduce = 2u;
 // kCyclic: probe modes d, d+1, d+2, ... within a step (one random d per step) instead of a random
 // mode per probe. kSmem: term planes in shared memory instead of registers.
@@ -117,7 +127,10 @@ __device__ __forceinline__ uint32_t xs32(uint32_t& x) {
   x ^= x << 13;
   x ^= x >> 17;
   x ^= x << 5;
-  return x;
+  // Finalizing multiply: the caller takes the top bits ((r * n) >> 32), and the top bit of a raw
+  // xorshift32 output is linearly correlated with earlier states (measured: lean RNG without it
+  // needed ~33% more flips to reach <4,4,4>:49 over ZT).
+  return x * 0x9E3779B1u;
 }
 
 __device__ __forceinline__ uint32_t below(unsigned long long& s, uint32_t n) {
@@ -347,6 +360,9 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       F val = 0;  // ZT: merged factor for slot h, mode g
 #pragma unroll
       for (int i = 0; i < S; ++i) {
+#ifdef FMM_SKIP_EMPTY
+        if (kSm && !((live >> i) & 1u)) continue;  // empty slot: no load (neutral: it never matches)
+#endif
         const bool self = (lane == L) && (i == s);
         if constexpr (kZT) {
           if (h < 0 && !self && t.at(i, 0) != 0) {
@@ -438,7 +454,11 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
           dep = static_cast<uint32_t>(__ffs(zb) - 1);
           kdep = 31 - __clz(static_cast<int>(dep));
         }
-      } else
+      }
+#endif
+#ifndef FMM_GROUP_SUBSETS_ONLY
+#ifdef FMM_GROUP_SUBSETS
+      else
 #endif
       {
       F bv[kMaxGroup];
@@ -469,6 +489,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
         }
       }
       }
+#endif
       if (kdep >= 0) {
         const int lk = nth_bit(G, kdep);
         const F wk = __shfl_sync(kFull, t.get(s_own, f), lk);
@@ -616,10 +637,17 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       int sg = 1;
       if constexpr (kZT) v = zcanon(v, sg);  // match u and -u
       // every member of a match class with v != 0 has the same non-zero v: no zero filter needed
+#ifdef FMM_SPEC_RNG
+      // Draw x's random number before the match so the draw overlaps the MATCH latency (one draw
+      // per probe, also on a miss; changes the walk).
+      const uint32_t rpre = xs(ws);
+#endif
       const uint32_t m = __match_any_sync(kFull, v);
       const uint32_t cand = __ballot_sync(kFull, v != 0 && (m & (m - 1)) != 0);
       if (!cand) continue;
-#ifdef FMM_LEAN_RNG
+#if defined(FMM_SPEC_RNG) && !defined(FMM_LEAN_RNG)
+      const int x = nth_bit(cand, static_cast<int>((static_cast<unsigned long long>(rpre) * __popc(cand)) >> 32));
+#elif defined(FMM_LEAN_RNG)
       const uint32_t rr = xs(ws);  // bits 0-15: x, bit 16: orientation, bits 17-31: y
       const int x = nth_bit(cand, static_cast<int>(((rr & 0xffffu) * static_cast<uint32_t>(__popc(cand))) >> 16));
 #else
@@ -650,6 +678,59 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       const int e = (d + 1 + o) % 3, f = (d + 2 - o) % 3;
       if constexpr (kZT) {
         const int sigma = __shfl_sync(kFull, sg, x) * __shfl_sync(kFull, sg, y);
+#ifdef FMM_ZT_FAST
+        // One shuffle: x receives y[e], y receives x[f]. Each side tests both lambdas locally;
+        // two ballots tell whether both sides stay ternary (lambda first drawn, then -lambda).
+        const bool is_x = lane == x, is_y = lane == y;
+        const F me = t.get(s, e), mf = t.get(s, f), md = t.get(s, d);
+        const F got = __shfl_sync(kFull, is_x ? mf : me, is_x ? y : x);
+        const int lam = (xs(ws) & 1u) ? 1 : -1;
+        F c0 = 0, c1 = 0;
+        bool o0 = false, o1 = false;
+        if (is_x) {  // x[e] += lam*sigma*y[e]
+          o0 = zadd(me, sigma * lam > 0 ? got : zneg(got), c0);
+          o1 = zadd(me, sigma * lam > 0 ? zneg(got) : got, c1);
+        } else if (is_y) {  // y[f] -= lam*x[f]
+          o0 = zadd(mf, lam > 0 ? zneg(got) : got, c0);
+          o1 = zadd(mf, lam > 0 ? got : zneg(got), c1);
+        }
+        const uint32_t both = (1u << x) | (1u << y);
+        const bool ok0 = (__ballot_sync(kFull, o0) & both) == both;
+        const bool ok1 = (__ballot_sync(kFull, o1) & both) == both;
+        if (!ok0 && !ok1) continue;  // not ternary for either lambda: probe again
+        const F nv = ok0 ? c0 : c1;
+        if (is_x) t.set(s, e, nv);
+        if (is_y) t.set(s, f, nv);
+        ++cnt.flips;
+        const int before = rank;
+        // Fast path. Before the move no pair was mergeable. x changed only in mode e, y only in f;
+        // a pair (x, u) can become mergeable only if u agrees (up to sign) with x in two of the
+        // modes d, e (new), f, and likewise for y with d, e, f (new). (x, y) themselves agree only
+        // in d (two agreements would force a zero or a coefficient of size 2). Without a hit and
+        // without a zero factor, both settles would do nothing.
+        const F qx = __shfl_sync(kFull, nv, x), qy = __shfl_sync(kFull, nv, y);
+        const F xd = __shfl_sync(kFull, md, x);  // y[d] = +-x[d]: one agreement test serves both
+        const F xf = __shfl_sync(kFull, got, y), ye = __shfl_sync(kFull, got, x);
+        bool hit = false;
+#pragma unroll
+        for (int i = 0; i < S; ++i) {
+#ifdef FMM_SKIP_EMPTY
+          if (kSm && !((live >> i) & 1u)) continue;
+#endif
+          const bool self = (is_x || is_y) && i == s;
+          const F td = t.col(i, d), te = t.col(i, e), tf = t.col(i, f);
+          const int ad = zeq(td, xd) != 0;
+          const int ax = ad + (zeq(te, qx) != 0) + (zeq(tf, xf) != 0);
+          const int ay = ad + (zeq(te, ye) != 0) + (zeq(tf, qy) != 0);
+          hit |= !self && td != 0 && (ax >= 2 || ay >= 2);
+        }
+        if (qx == 0 || qy == 0 || __ballot_sync(kFull, hit)) {
+          wL0 = y; wS0 = sy;
+          settle(x, sx);
+          settle(y, wS0);
+          wL0 = -1;
+        }
+#else
         const Tri<F> tx = bcast_term<F>(t, sx, x), ty = bcast_term<F>(t, sy, y);
         int lam = (xs(ws) & 1u) ? 1 : -1;
         bool ok = false;
@@ -668,6 +749,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
         settle(x, sx);
         settle(y, wS0);
         wL0 = -1;
+#endif
         if (rank < before) since = 0;
         else ++since;
         flipped = true;
@@ -686,14 +768,29 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
         // y in mode f. Without such a hit (and with no zero factor) settle would do nothing.
         const F nv = t.get(s, is_x ? e : f);
         const F qx = __shfl_sync(kFull, nv, x), qy = __shfl_sync(kFull, nv, y);
+#ifdef FMM_F2_EXACT
+        // Exact test: a pair (x, u) is reducible only if u agrees with x in two modes; y[d] = x[d],
+        // x[f] and y[e] are unchanged (y received x[f], x received y[e]). (x, y) agree only in d.
+        const F xd = __shfl_sync(kFull, t.get(s, d), x);
+        const F xf = __shfl_sync(kFull, got, y), ye = __shfl_sync(kFull, got, x);
+#endif
         bool hit = false;
 #pragma unroll
         for (int i = 0; i < S; ++i) {
+#ifdef FMM_SKIP_EMPTY
+          if (kSm && !((live >> i) & 1u)) continue;  // empty slot: te = tf = 0 never equals qx, qy != 0
+#endif
           const bool self = (is_x && i == s) || (lane == y && i == s);
           // select columns without a runtime index (keeps t in registers)
           const F te = t.col(i, e);
           const F tf = t.col(i, f);
+#ifdef FMM_F2_EXACT
+          const F td = t.col(i, d);
+          const int ad = td == xd;
+          hit |= !self && (ad + int(te == qx) + int(tf == xf) >= 2 || ad + int(te == ye) + int(tf == qy) >= 2);
+#else
           hit |= !self && (te == qx || tf == qy);
+#endif
         }
         if (qx == 0 || qy == 0 || __ballot_sync(kFull, hit)) {
           wL0 = y; wS0 = sy;
@@ -837,7 +934,14 @@ void run(const Handle* h, unsigned long long steps) {
 template <typename F, int S>
 void launch(const Handle* h, unsigned long long steps) {
   const uint32_t f = h->p.flags;
-  if ((f & 3u) == kSettle && (f & kSmem)) return run<F, S, true, false, false, true>(h, steps);
+  if (f & kSmem) {
+    switch (f & 3u) {
+      case kSettle: return run<F, S, true, false, false, true>(h, steps);
+      case kGroupReduce: return run<F, S, false, true, false, true>(h, steps);
+      case kSettle | kGroupReduce: return run<F, S, true, true, false, true>(h, steps);
+      default: return run<F, S, false, false, false, true>(h, steps);
+    }
+  }
   switch (f & 3u) {
     case kSettle: return run<F, S, true, false, false, false>(h, steps);
     case kGroupReduce: return run<F, S, false, true, false, false>(h, steps);
@@ -909,7 +1013,23 @@ int fg_create(const FgParams* params, const uint64_t* start, uint32_t start_rank
     delete h;
     return 1;
   }
-  if (h->p.ring) h->p.flags = kSettle | (h->p.flags & (kCyclic | kSmem | kShuffle));  // ZT: full settle only
+  if (h->p.ring && (h->p.flags & 3u) != kSettle) {
+    snprintf(g_err, sizeof g_err, "ZT kernels are built with full settle only (--flags bit 0 set, bit 1 clear)");
+    delete h;
+    return 1;
+  }
+#ifdef FMM_COMPACT
+  if ((h->p.flags & kShuffle) && (h->p.flags & kSmem)) {
+    snprintf(g_err, sizeof g_err, "lane shuffle (flags bit 4) breaks slot compaction; not available with shared memory in FMM_COMPACT builds");
+    delete h;
+    return 1;
+  }
+#endif
+  if (h->p.plateau >= (1ULL << 32)) {
+    snprintf(g_err, sizeof g_err, "--plateau must be < 2^32 (32-bit in-kernel counter)");
+    delete h;
+    return 1;
+  }  // ZT: full settle only
   const size_t W = h->p.walks, S = h->S, word = word64(h->p) ? 8 : 4;
   h->cells = W * S * 3 * 32;
   CK(cudaMalloc(&h->terms, h->cells * word));

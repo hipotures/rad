@@ -1,0 +1,25 @@
+{
+ "run_id": "20261128T1015Z-gpu-review2",
+ "purpose": "Second external code review of the GPU kernel and the Nsight Compute profile of the ZT kernel: implement and measure every proposed change, fix the flagged gaps",
+ "started_utc": "2026-11-28T10:15Z",
+ "hardware": "RTX 4090 (exclusive), CUDA 13.4.3 (work/envs/cuda-13.4.3); host CPU shared with another VM",
+ "code": "code/fmm (cuda/walk.cu build-time macros, rs/gpu.rs tests, rs/main.rs flag docs); builds in work/builds/cargo-<variant> via FMM_NVCC_DEFS",
+ "variants": {
+  "v6-compact": "-DFMM_COMPACT (previous best, gap-run kernel before this run)",
+  "v7": "xs32 finalizing multiply, ZT flag validation, smem for all F2 flag combinations, empty-slot skip in settle scans (later moved behind FMM_SKIP_EMPTY)",
+  "v7-compact / v7-compact-ztfast / v7-ztfast / v7-compact-lean2 / v7-subsonly / v7-compact-ztfast-minb8": "v7 with -DFMM_COMPACT, -DFMM_ZT_FAST, -DFMM_LEAN_RNG, -DFMM_GROUP_SUBSETS_ONLY, -DFMM_MINBLOCKS=8 as named",
+  "v8-compact-ztfast": "-DFMM_COMPACT -DFMM_ZT_FAST; empty-slot skip off; yd shuffle removed from the ZT fast path",
+  "v8-compact-ztfast-spec": "+ -DFMM_SPEC_RNG (x's random draw before __match_any_sync; changes the walk)",
+  "v8-compact-ztfast-minb8": "+ -DFMM_MINBLOCKS=8",
+  "v8-f2x": "-DFMM_COMPACT -DFMM_ZT_FAST -DFMM_F2_EXACT (exact two-mode test in the F2 settle fast path)"
+ },
+ "experiments": {
+  "tests": "code/review2_checks.sh tests (cargo test per build) and code/review2_tests2.sh (after the test fix) -> results/tests.txt, tests2.txt",
+  "identity": "code/ab_identity.sh pairs, --seed 3 --launches 6 (results/identity.jsonl): bit-identity of the changes meant to be neutral",
+  "registers": "cuobjdump --dump-resource-usage of libfmmgpu.a per build (results/registers.txt)",
+  "throughput": "code/bench_variants.sh OUT 30 1, cases 4x4x4..7x7x7 F2 (--probes 4 --plus-denom 4 --plateau 1000 --slack 4), 4x4x5 and 4x5x6 ZT (--probes 4 --plus-denom 0 --plateau 50000 --slack 4), 4096 walks, naive start, seed 1 (results/throughput*.jsonl)",
+  "groups": "v7 flags 9/11/3 and v7-subsonly flags 3/11 on 5x5x5, 6x6x6, 7x7x7 F2, 30 s (results/groups.jsonl)",
+  "quality": "4x4x4 ZT time to 49, seeds 1-10, 120 s cap (results/quality-zt444-to49.jsonl)",
+  "ncu": "code/profile_ncu.sh OUT NAME BIN ARGS: launches 1-20 unprofiled (50,000 steps each), launch 21 profiled with ncu --set full --import-source yes; summaries by code/ncu_summary.py and code/ncu_lines.py (results/ncu/); the .ncu-repz reports (25-50 MB each) stay in work/raw/profile-v8/"
+ }
+}

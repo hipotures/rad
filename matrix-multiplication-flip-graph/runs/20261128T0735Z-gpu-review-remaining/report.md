@@ -37,7 +37,7 @@ seed and requires identical counters, best ranks and schemes after three launche
 | F2 u64, S = 11 / 17 | 128 / 168 | 64 / 56 |
 | ZT, S = 3..7 | 96 - 123 | 80 |
 
-No variant spills (stack 0).
+None of the full-settle kernels in this table spills (stack 0). Other register kernels do: full-settle u64 S = 13 (stack 16) and several group or no-settle kernels (stack 8-16); see the file.
 
 ### Throughput, 30 s from the naive scheme, seed 1 ([`results/throughput.jsonl`](results/throughput.jsonl))
 
@@ -103,9 +103,27 @@ Measured while a GPU harvest used 8 CPU threads (noisy; old and new runs interle
 | v6 compaction + lean RNG + smem | 36.9 s | 37.1 s | 6 of 10 (3 of 10 against smem alone) |
 
 * Measured: shared memory cuts the median time to 49 by 26% (more than its 20% throughput gain on
-  ZT). Compaction + lean RNG add 14% throughput on top but did not shorten the time to target in
-  these 10 seeds (not significant either way, p = 0.34 against smem alone); a split run (compaction
-  alone, lean RNG alone, 10 seeds each) is queued to see whether one of them changes the walk.
+  ZT). Compaction + lean RNG add 14% throughput on top but did not shorten the time to target.
+
+Split run, seeds 1-10 each; flips to target show the walk itself, independent of speed:
+
+| variant | median time | mean time | median flips to 49 | faster than v4 | faster than smem |
+|---|---|---|---|---|---|
+| v4 | 42.0 s | 42.2 s | 37.3e9 | - | 1/10 |
+| smem | 31.0 s | 32.4 s | 32.5e9 | 9/10 | - |
+| **smem + compaction** | **28.0 s** | **25.2 s** | **30.9e9** | **9/10** | 6/10 |
+| smem + lean RNG | 39.6 s | 37.2 s | 43.2e9 | 6/10 | 4/10 |
+| smem + compaction + lean RNG | 36.9 s | 37.1 s | 43.3e9 | 6/10 | 3/10 |
+
+* Measured: both lean-RNG builds need about 33% more flips to reach 49; compaction alone needs no
+  more flips than smem (30.9e9 vs 32.5e9) and is the fastest variant in wall time.
+* Cause (identified in the second review, consistent with the data): with `nl = 2` live slots per
+  lane, `(xs32(r) * 2) >> 32` takes only the top bit of a raw xorshift32 output, which is linearly
+  correlated with earlier states, so slot choices are correlated. Fix: a finalizing multiply in
+  `xs32` (v7); its quality is re-measured below.
+* Consequence: the lift-gap queue was switched to the compaction build without lean RNG
+  (`cargo-v6-compact`, `--flags 9`).
+
 * Cyclic probe modes: no gain in throughput or in these quality runs.
 
 ## Part 2: every remaining item of the review, checked (build v6, commit 52821cdad)
@@ -125,11 +143,11 @@ start, 4096 walks, same policies as above. Raw: [`results/throughput2.jsonl`](re
 | 8 warps/block (2) | 1.02 | 1.03 | 1.00 | 0.99 | 1.01 | 1.01 |
 | `__launch_bounds__(128, 12)`, 40 registers (2) | 0.99 | 0.99 | 0.89 | 0.84 | 0.98 | 0.80 |
 | lean RNG (6) | 1.08 | 1.07 | 1.04 | 1.02 | 1.05 | 1.05 |
-| live-slot compaction (3) | 1.23 | 1.15 | 1.08 | 1.08 | 1.08 | 1.08 |
-| **compaction + lean RNG** | **1.30** | **1.26** | **1.13** | **1.12** | **1.14** | **1.14** |
-| lane shuffle every 1024 steps (9) | 1.05 | 1.00 | 0.99 | 1.00 | 1.00 | 1.00 |
+| live-slot compaction (3) | 1.22 | 1.15 | 1.08 | 1.08 | 1.08 | 1.08 |
+| **compaction + lean RNG** (vs v6 in the same batch) | 1.29 | 1.25 | 1.14 | 1.12 | 1.14 | 1.14 |
+| lane shuffle every 1024 steps (9) | 1.05 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
 
-Compaction + lean RNG against the original v4 kernel: 1.75x, 2.15x, 2.25x, 1.69x, 1.35x, 1.40x.
+Compaction + lean RNG against the original v4 kernel (throughput batch 1): 1.74x, 2.15x, 2.26x, 1.68x, 1.36x, 1.41x.
 
 ### Walks per launch (review item 2: fit `--walks` to SM waves)
 
@@ -174,7 +192,7 @@ ZT S = 3 by registers (6 blocks, 3,072 walks).
 | 2 compile-time flags | done (stage A) | |
 | 2 warps per block 2 vs 4, `__launch_bounds__`/maxrreg | measured: no gain | table above; 40 registers spill and lose up to 20% |
 | 2 occupancy report, walks fitted to waves | done, measured | trade-off, table above |
-| 3 live-slot compaction `0..cnt-1` | done (FMM_COMPACT), **+8-23%** | settle invariant test passes; slot moves tracked for pending settles |
+| 3 live-slot compaction `0..cnt-1` | done (FMM_COMPACT), **+8-22%** | settle invariant test passes; slot moves tracked for pending settles |
 | 4 `st.found` race | fixed (stage A) | |
 | 5 settle fast path | done (stage A) | +10-27% then |
 | 6 redundant ballot, one-shuffle flip, u32 counters | done (stage A) | |
