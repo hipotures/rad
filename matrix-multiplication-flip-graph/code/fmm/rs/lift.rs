@@ -332,6 +332,246 @@ pub fn general_mod4(s: &Scheme) -> bool {
     sys.solve().consistent
 }
 
+/// Result of [`hensel_rational`].
+#[derive(Debug, Clone)]
+pub enum HenselOutcome {
+    /// The linear system of step `k` (lifting mod 2^k to mod 2^(k+1)) had no solution with the
+    /// free variables of every earlier step set to zero.
+    Stuck { step: u32 },
+    /// Lifted to mod 2^64 but some coordinate has no rational reconstruction with |p|, q < 2^31.
+    NoReconstruction,
+    /// Reconstructed, but the rational scheme fails the exact check (e.g. a wrong reconstruction).
+    NotExact,
+    /// Exact rational lift; `den` is the common denominator of all coefficients (odd).
+    Lifted { den: u64, terms: Vec<[Vec<(i64, u64)>; 3]> },
+}
+
+/// Hensel lifting of an F2 scheme to the 2-adic integers with all free variables set to zero at
+/// every step (Kauers-Moosbauer style), then rational reconstruction of every coefficient and an
+/// exact check over Q. Attempt 0 uses zero free variables throughout; further attempts pick the
+/// free variables of the first step at random (zeros afterwards). All entries of all factors are unknowns. J(x0) mod 2 is eliminated once;
+/// each step solves J(x0) d = (T - T(x_k)) / 2^k (mod 2) and sets x_{k+1} = x_k + 2^k d.
+pub fn hensel_rational(s: &Scheme, attempts: u32, seed: u64) -> HenselOutcome {
+    let fmt = s.fmt;
+    let dims = fmt.dims();
+    let [da, db, dc] = dims;
+    let r = s.rank();
+    let off = [0, da, da + db];
+    let width = da + db + dc;
+    let n = r * width;
+    let col = |t: usize, d: usize, e: usize| t * width + off[d] + e;
+    // Jacobian rows over F2 (one per tensor position), with row-operation tracking.
+    let positions = da * db * dc;
+    let words = n.div_ceil(64);
+    let pw = positions.div_ceil(64);
+    let mut rows: Vec<Vec<u64>> = Vec::with_capacity(positions);
+    for a in 0..da {
+        for b in 0..db {
+            for c in 0..dc {
+                let mut row = vec![0u64; words];
+                for (t, &[u, v, w]) in s.terms.iter().enumerate() {
+                    let (ua, vb, wc) = (u >> a & 1 == 1, v >> b & 1 == 1, w >> c & 1 == 1);
+                    for (cond, cidx) in [(vb && wc, col(t, 0, a)), (ua && wc, col(t, 1, b)), (ua && vb, col(t, 2, c))] {
+                        if cond {
+                            row[cidx / 64] ^= 1 << (cidx % 64);
+                        }
+                    }
+                }
+                rows.push(row);
+            }
+        }
+    }
+    let mut ops: Vec<Vec<u64>> = (0..positions)
+        .map(|i| {
+            let mut e = vec![0u64; pw];
+            e[i / 64] |= 1 << (i % 64);
+            e
+        })
+        .collect();
+    let mut pivots = Vec::new();
+    let mut rk = 0;
+    for c in 0..n {
+        let (w, b) = (c / 64, 1u64 << (c % 64));
+        let Some(p) = (rk..positions).find(|&i| rows[i][w] & b != 0) else { continue };
+        rows.swap(rk, p);
+        ops.swap(rk, p);
+        let (pr, po) = (rows[rk].clone(), ops[rk].clone());
+        for i in 0..positions {
+            if i != rk && rows[i][w] & b != 0 {
+                for k in w..words {
+                    rows[i][k] ^= pr[k];
+                }
+                for k in 0..pw {
+                    ops[i][k] ^= po[k];
+                }
+            }
+        }
+        pivots.push(c);
+        rk += 1;
+    }
+    // Null-space vector of free column f: x_f = 1, x_{pivot_i} = rows[i][f].
+    let mut is_pivot = vec![false; n];
+    pivots.iter().for_each(|&c| is_pivot[c] = true);
+    let free: Vec<usize> = (0..n).filter(|&c| !is_pivot[c]).collect();
+    let mut rng = Rng::new(seed);
+    let mut first = None;
+    for attempt in 0..attempts.max(1) {
+        let out = hensel_attempt(s, &rows, &ops, &pivots, &free, rk, attempt > 0, &mut rng);
+        if matches!(out, HenselOutcome::Lifted { .. }) {
+            return out;
+        }
+        first.get_or_insert(out);
+    }
+    first.unwrap()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn hensel_attempt(
+    s: &Scheme,
+    rows: &[Vec<u64>],
+    ops: &[Vec<u64>],
+    pivots: &[usize],
+    free: &[usize],
+    rk: usize,
+    randomize_first_step: bool,
+    rng: &mut Rng,
+) -> HenselOutcome {
+    let fmt = s.fmt;
+    let dims = fmt.dims();
+    let [da, db, dc] = dims;
+    let r = s.rank();
+    let off = [0, da, da + db];
+    let width = da + db + dc;
+    let n = r * width;
+    let positions = da * db * dc;
+    let pw = positions.div_ceil(64);
+    let col = |t: usize, d: usize, e: usize| t * width + off[d] + e;
+    // x as 2-adic integers mod 2^64 (wrapping arithmetic).
+    let mut x = vec![0u64; n];
+    for (t, term) in s.terms.iter().enumerate() {
+        for d in 0..3 {
+            for e in bits(term[d]) {
+                x[col(t, d, e)] = 1;
+            }
+        }
+    }
+    let residual = |x: &[u64]| -> Vec<u64> {
+        let mut res = vec![0u64; positions];
+        for a in 0..da {
+            for b in 0..db {
+                for c in 0..dc {
+                    let mut sum = 0u64;
+                    for t in 0..r {
+                        let (u, v, w) = (x[col(t, 0, a)], x[col(t, 1, b)], x[col(t, 2, c)]);
+                        if u != 0 && v != 0 && w != 0 {
+                            sum = sum.wrapping_add(u.wrapping_mul(v).wrapping_mul(w));
+                        }
+                    }
+                    res[(a * db + b) * dc + c] = (target(fmt, a, b, c) as u64).wrapping_sub(sum);
+                }
+            }
+        }
+        res
+    };
+    for k in 1..64u32 {
+        let res = residual(&x);
+        if res.iter().all(|&v| v == 0) {
+            break;
+        }
+        let mut rhs = vec![0u64; pw];
+        for (i, &v) in res.iter().enumerate() {
+            if v >> k & 1 == 1 {
+                rhs[i / 64] |= 1 << (i % 64);
+            }
+        }
+        let apply = |i: usize| ops[i].iter().zip(&rhs).fold(0u32, |acc, (a, b)| acc ^ (a & b).count_ones()) & 1 == 1;
+        if (rk..positions).any(apply) {
+            return HenselOutcome::Stuck { step: k };
+        }
+        let mut d = vec![false; n];
+        for (i, &c) in pivots.iter().enumerate() {
+            d[c] = apply(i);
+        }
+        if randomize_first_step && k == 1 {
+            for &f in free {
+                if rng.coin() {
+                    d[f] ^= true;
+                    for (i, &c) in pivots.iter().enumerate() {
+                        if rows[i][f / 64] >> (f % 64) & 1 == 1 {
+                            d[c] ^= true;
+                        }
+                    }
+                }
+            }
+        }
+        for (c, &dc_) in d.iter().enumerate() {
+            if dc_ {
+                x[c] = x[c].wrapping_add(1u64 << k);
+            }
+        }
+    }
+    // Rational reconstruction p/q of each 2-adic coordinate (q odd, |p|, q < 2^31).
+    let recon = |v: u64| -> Option<(i64, u64)> {
+        let bound: i128 = 1 << 31;
+        let (mut r0, mut r1): (i128, i128) = (1i128 << 64, v as i128);
+        let (mut s0, mut s1): (i128, i128) = (0, 1);
+        while r1 >= bound {
+            let q = r0 / r1;
+            (r0, r1) = (r1, r0 - q * r1);
+            (s0, s1) = (s1, s0 - q * s1);
+        }
+        let (mut p, mut q) = (r1, s1);
+        if q < 0 {
+            (p, q) = (-p, -q);
+        }
+        (q > 0 && q < bound && q % 2 == 1).then_some((p as i64, q as u64))
+    };
+    let mut coef = Vec::with_capacity(n);
+    for &v in &x {
+        match recon(v) {
+            Some(pq) => coef.push(pq),
+            None => return HenselOutcome::NoReconstruction,
+        }
+    }
+    fn gcd(a: u64, b: u64) -> u64 {
+        if b == 0 { a } else { gcd(b, a % b) }
+    }
+    let mut den = 1u64;
+    for &(_, q) in &coef {
+        den = den / gcd(den, q) * q;
+        if den > 1 << 20 {
+            return HenselOutcome::NoReconstruction;
+        }
+    }
+    // Exact check: sum_t (den u)(den v)(den w) = den^3 T over Z, with overflow-checked i128.
+    let ints: Vec<i128> = coef.iter().map(|&(p, q)| p as i128 * (den / q) as i128).collect();
+    let d3 = (den as i128).pow(3);
+    for a in 0..da {
+        for b in 0..db {
+            for c in 0..dc {
+                let mut sum: Option<i128> = Some(0);
+                for t in 0..r {
+                    sum = sum.and_then(|acc| {
+                        ints[col(t, 0, a)]
+                            .checked_mul(ints[col(t, 1, b)])
+                            .and_then(|uv| uv.checked_mul(ints[col(t, 2, c)]))
+                            .and_then(|uvw| acc.checked_add(uvw))
+                    });
+                }
+                match sum {
+                    None => return HenselOutcome::NoReconstruction,
+                    Some(v) if v != d3 * target(fmt, a, b, c) as i128 => return HenselOutcome::NotExact,
+                    _ => {}
+                }
+            }
+        }
+    }
+    let terms = (0..r)
+        .map(|t| [0, 1, 2].map(|d| (0..dims[d]).map(|e| coef[col(t, d, e)]).collect::<Vec<_>>()))
+        .collect();
+    HenselOutcome::Lifted { den, terms }
+}
+
 fn bits(mut m: u64) -> impl Iterator<Item = usize> {
     std::iter::from_fn(move || {
         (m != 0).then(|| {
@@ -365,6 +605,7 @@ mod tests {
         let r = ternary_lift(&s, 1 << 16, 1);
         assert!(r.mod4_consistent && r.lifted.is_some());
         assert!(general_mod4(&s));
+        assert!(matches!(hensel_rational(&s, 1, 1), HenselOutcome::Lifted { den: 1, .. }));
     }
 
     #[test]
@@ -387,5 +628,7 @@ mod tests {
         let r = ternary_lift(&f2_image(&z), 1 << 16, 1);
         assert!(r.lifted.is_some(), "{r:?}");
         assert!(general_mod4(&f2_image(&z)));
+        let h = hensel_rational(&f2_image(&z), 4, 1);
+        assert!(matches!(h, HenselOutcome::Lifted { .. }), "{h:?}");
     }
 }

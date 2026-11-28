@@ -3,7 +3,8 @@
 
   code/import_perminov.py [--f2] IN.json OUT.scheme.txt
 
-With --f2 the F2 image (support of every factor, hex masks) is written instead.
+With --f2 the F2 image (support of every factor, hex masks) is written instead; schemes valid only
+modulo 2 (same JSON layout, e.g. solven-eu/matmulcatalog *_mod2 files) are accepted in this mode.
 
 The JSON holds u (A coefficients, row-major n1 x n2), v (B, n2 x n3) and w for every product.
 Its w layout is detected by checking the Brent equations exactly over Z for both candidate
@@ -15,14 +16,14 @@ import json
 import sys
 
 
-def brent_ok(n1, n2, n3, u, v, w, transposed):
+def brent_ok(n1, n2, n3, u, v, w, transposed, mod=None):
     def wc(t, i, k):
         return w[t][k * n1 + i] if transposed else w[t][i * n3 + k]
 
     for i, j, j2, k, k2, i2 in itertools.product(range(n1), range(n2), range(n2), range(n3), range(n3), range(n1)):
         s = sum(u[t][i * n2 + j] * v[t][j2 * n3 + k] * wc(t, i2, k2) for t in range(len(u)))
         want = 1 if (j == j2 and k == k2 and i == i2) else 0
-        if s != want:
+        if (s % mod if mod else s) != want:
             return False
     return True
 
@@ -35,6 +36,10 @@ def main():
     n1, n2, n3 = d["n"]
     u, v, w = d["u"], d["v"], d["w"]
     layout = next((t for t in (False, True) if brent_ok(n1, n2, n3, u, v, w, t)), None)
+    if layout is None and f2:
+        # F2-only schemes (e.g. matmulcatalog *_mod2 files): detect the layout modulo 2.
+        layout = next((t for t in (False, True) if brent_ok(n1, n2, n3, u, v, w, t, 2)), None)
+        u, v, w = ([[c % 2 for c in row] for row in x] for x in (u, v, w))
     if layout is None:
         sys.exit(f"{src}: Brent equations fail for both w layouts")
     if transposed := layout:

@@ -5,7 +5,8 @@
 //!   fmm walk  --start FILE|MxNxP [options]  multi-threaded CPU flip-graph search
 //!   fmm bench --format MxNxP [options]      flips/s of the CPU walker on the naive scheme
 //!   fmm gpu   --start FILE|MxNxP [options]  CUDA warp-per-walk search (feature `gpu`)
-//!   fmm lift  [--budget N] [--out DIR] FILE...  ternary sign lift of F2 schemes (one JSON line each)
+//!   fmm lift  [--budget N] [--out DIR] [--hensel] FILE...  ternary sign lift (and with --hensel a
+//!             2-adic Hensel lift + rational reconstruction) of F2 schemes, one JSON line each
 //!
 //! walk/bench options: --threads N (default 4) --seconds S --target R --probes K
 //!   --plateau L --slack S --seed X --out DIR (walk/gpu: improvements are written there)
@@ -15,9 +16,12 @@
 //!   --flags F: bit 0 full settle after every move (default 1), bit 1 group reductions;
 //!   --pool-delta D (0 = off): every --pool-every launches, walks whose best rank exceeds the
 //!   global best by more than D restart from the best scheme of a random walk at the global best.
+//!   A file named STOP in the --out directory ends a gpu run early (summary still printed).
 //!   --harvest R (F2 only, needs --out): every --harvest-every launches, the current scheme of every
 //!   walk with rank <= R is deduplicated and tested for a ternary lift to Z by --lift-threads CPU
 //!   workers (budget --lift-budget); one JSON line per scheme in OUT/lift.jsonl, lifts in OUT/lifted/.
+//!   --hensel-rank H: schemes of rank <= H that pass the general mod-4 test also get a full Hensel
+//!   lift with rational reconstruction (exact rational lifts written as OUT/lifted/*_q.txt).
 
 use fmm::scheme::{Format, Ring, Scheme, Term};
 use fmm::walk::{WalkParams, WalkStats, Walker};
@@ -41,12 +45,14 @@ struct HarvestQueue {
     per_rank: std::collections::HashMap<usize, usize>,
     seq: u64,
     closed: bool,
+    /// After close, queued schemes of rank <= keep_rank are still tested.
+    keep_rank: usize,
 }
 
 impl Harvester {
     const PER_RANK: usize = 4000;
 
-    fn new(dir: std::path::PathBuf, threads: usize, budget: u64) -> Self {
+    fn new(dir: std::path::PathBuf, threads: usize, budget: u64, hensel_rank: usize) -> Self {
         std::fs::create_dir_all(dir.join("lifted")).unwrap_or_else(|e| die(e.to_string()));
         std::fs::create_dir_all(dir.join("mod4")).unwrap_or_else(|e| die(e.to_string()));
         let log = Arc::new(Mutex::new(
@@ -64,7 +70,7 @@ impl Harvester {
                             let (m, cv) = &*shared;
                             let mut q = m.lock().unwrap();
                             loop {
-                                if q.closed {
+                                if q.closed && q.heap.peek().is_none_or(|top| top.0.0 > q.keep_rank) {
                                     return;
                                 }
                                 if let Some(std::cmp::Reverse((rank, id))) = q.heap.pop() {
@@ -79,6 +85,15 @@ impl Harvester {
                         let fp = s.fingerprint();
                         let r = fmm::lift::ternary_lift(&s, budget, fp);
                         let name = format!("{}_r{}_{fp:016x}", s.fmt, s.rank());
+                        let hj = if gen4 && s.rank() <= hensel_rank {
+                            let h = hensel_json(&s, Some(&dir.join("lifted")), &name);
+                            if h.starts_with("\"lifted") {
+                                eprintln!("[{t:9.3}s] RATIONAL LIFT: {name} {h}");
+                            }
+                            h
+                        } else {
+                            "null".into()
+                        };
                         if r.mod4_consistent || gen4 {
                             std::fs::write(dir.join("mod4").join(format!("{name}.scheme.txt")), s.to_text(&name, "fmm gpu harvest"))
                                 .unwrap_or_else(|e| die(e.to_string()));
@@ -89,7 +104,7 @@ impl Harvester {
                                 .unwrap_or_else(|e| die(e.to_string()));
                         }
                         let line = format!(
-                            "{{\"t\":{t:.3},\"fingerprint\":\"{fp:016x}\",\"rank\":{},\"general_mod4\":{gen4},\"ternary_mod4\":{},\"vars\":{},\"dim\":{},\"hard_positions\":{},\"best_violations\":{},\"exhaustive\":{},\"lifted\":{},\"lift_ms\":{:.1}}}\n",
+                            "{{\"t\":{t:.3},\"fingerprint\":\"{fp:016x}\",\"rank\":{},\"general_mod4\":{gen4},\"hensel\":{hj},\"ternary_mod4\":{},\"vars\":{},\"dim\":{},\"hard_positions\":{},\"best_violations\":{},\"exhaustive\":{},\"lifted\":{},\"lift_ms\":{:.1}}}\n",
                             s.rank(), r.mod4_consistent, r.vars, r.dim, r.hard_positions,
                             if r.mod4_consistent { r.best_violations as i64 } else { -1 }, r.exhaustive, r.lifted.is_some(),
                             t1.elapsed().as_secs_f64() * 1e3
@@ -138,18 +153,19 @@ impl Harvester {
         true
     }
 
-    /// Stops: workers finish their current scheme; schemes still queued are dropped (counted).
-    fn finish(mut self) -> String {
+    /// Stops: queued schemes of rank <= `keep_rank` are still tested, the rest are dropped (counted).
+    fn finish(mut self, keep_rank: usize) -> String {
         {
             let (m, cv) = &*self.shared;
             let mut q = m.lock().unwrap();
             q.closed = true;
-            self.stats.lock().unwrap()[6] = q.items.len() as u64;
+            q.keep_rank = keep_rank;
             cv.notify_all();
         }
         for w in self.workers.drain(..) {
             let _ = w.join();
         }
+        self.stats.lock().unwrap()[6] = self.shared.0.lock().unwrap().items.len() as u64;
         let st = *self.stats.lock().unwrap();
         let by_rank: Vec<String> = self
             .tested_by_rank
@@ -162,6 +178,27 @@ impl Harvester {
             ",\"harvest_unique\":{},\"harvest_skipped\":{},\"harvest_dropped_at_stop\":{},\"lift_tested\":{},\"general_mod4_pass\":{},\"ternary_mod4_pass\":{},\"lifted\":{},\"lift_by_rank\":{{{}}}",
             st[0], st[1], st[6], st[2], st[3], st[4], st[5], by_rank.join(",")
         )
+    }
+}
+
+/// Hensel outcome as a JSON value; a rational lift is also written to `dir/name_q.txt` if given.
+fn hensel_json(s: &Scheme, dir: Option<&std::path::Path>, name: &str) -> String {
+    use fmm::lift::HenselOutcome::*;
+    match fmm::lift::hensel_rational(s, 1, s.fingerprint()) {
+        Stuck { step } => format!("\"stuck_step_{step}\""),
+        NoReconstruction => "\"no_reconstruction\"".into(),
+        NotExact => "\"not_exact\"".into(),
+        Lifted { den, terms } => {
+            if let Some(d) = dir {
+                let mut txt = format!("# name={name}_q\n# rank={}\n# field=Q (exact rational lift of an F2 scheme, coefficients p/q per entry, row-major A, B, C)\nshape={}\n", s.rank(), s.fmt);
+                for (t, term) in terms.iter().enumerate() {
+                    let f = |v: &Vec<(i64, u64)>| v.iter().map(|&(p, q)| if q == 1 { p.to_string() } else { format!("{p}/{q}") }).collect::<Vec<_>>().join(",");
+                    txt.push_str(&format!("{t}: {} | {} | {}\n", f(&term[0]), f(&term[1]), f(&term[2])));
+                }
+                std::fs::write(d.join(format!("{name}_q.txt")), txt).unwrap_or_else(|e| die(e.to_string()));
+            }
+            format!("\"lifted_den_{den}\"")
+        }
     }
 }
 
@@ -191,6 +228,7 @@ struct Opts {
     harvest_every: u64,
     lift_threads: usize,
     lift_budget: u64,
+    hensel_rank: usize,
 }
 
 fn parse_opts(args: &[String]) -> Opts {
@@ -215,6 +253,7 @@ fn parse_opts(args: &[String]) -> Opts {
         harvest_every: 1,
         lift_threads: 4,
         lift_budget: 1 << 20,
+        hensel_rank: 0,
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -243,6 +282,7 @@ fn parse_opts(args: &[String]) -> Opts {
             "--harvest-every" => o.harvest_every = num(val()).max(1),
             "--lift-threads" => o.lift_threads = num(val()).max(1) as usize,
             "--lift-budget" => o.lift_budget = num(val()),
+            "--hensel-rank" => o.hensel_rank = num(val()) as usize,
             "--ring" => o.ring = Ring::parse(&val()).unwrap_or_else(|e| die(e)),
             "--out" => o.out = Some(val().into()),
             "--start" => o.start = Some(val()),
@@ -342,12 +382,13 @@ fn main() {
             std::process::exit(if bad > 0 { 1 } else { 0 });
         }
         "lift" => {
-            let (mut budget, mut out, mut files) = (1u64 << 22, None::<String>, Vec::new());
+            let (mut budget, mut out, mut files, mut hensel) = (1u64 << 22, None::<String>, Vec::new(), false);
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
                     "--budget" => { budget = args[i + 1].parse().unwrap_or_else(|e| die(format!("--budget: {e}"))); i += 1; }
                     "--out" => { out = Some(args[i + 1].clone()); i += 1; }
+                    "--hensel" => hensel = true,
                     f => files.push(f.to_string()),
                 }
                 i += 1;
@@ -365,8 +406,12 @@ fn main() {
                     std::fs::write(format!("{dir}/{name}.scheme.txt"), z.to_text(&name, &format!("fmm lift of {f}")))
                         .unwrap_or_else(|e| die(format!("{dir}: {e}")));
                 }
+                let hj = if hensel && g {
+                    if let Some(dir) = &out { std::fs::create_dir_all(dir).unwrap_or_else(|e| die(format!("{dir}: {e}"))); }
+                    hensel_json(&s, out.as_deref().map(std::path::Path::new), &format!("{}_r{}_{:016x}", s.fmt, s.rank(), s.fingerprint()))
+                } else { "null".into() };
                 println!(
-                    "{{\"file\":\"{f}\",\"format\":\"{}\",\"rank\":{},\"general_mod4\":{g},\"ternary_mod4\":{},\"vars\":{},\"equations\":{},\"dim\":{},\"hard_positions\":{},\"best_violations\":{},\"exhaustive\":{},\"lifted\":{},\"seconds\":{:.3}}}",
+                    "{{\"file\":\"{f}\",\"format\":\"{}\",\"rank\":{},\"general_mod4\":{g},\"hensel\":{hj},\"ternary_mod4\":{},\"vars\":{},\"equations\":{},\"dim\":{},\"hard_positions\":{},\"best_violations\":{},\"exhaustive\":{},\"lifted\":{},\"seconds\":{:.3}}}",
                     s.fmt, s.rank(), r.mod4_consistent, r.vars, r.equations, r.dim, r.hard_positions,
                     if r.mod4_consistent { r.best_violations as i64 } else { -1 }, r.exhaustive, r.lifted.is_some(), t0.elapsed().as_secs_f64()
                 );
@@ -448,9 +493,10 @@ fn gpu_main(args: &[String]) {
             die("--harvest needs an F2 search");
         }
         let dir = o.out.clone().unwrap_or_else(|| die("--harvest needs --out DIR"));
-        Harvester::new(dir, o.lift_threads, o.lift_budget)
+        Harvester::new(dir, o.lift_threads, o.lift_budget, o.hensel_rank)
     });
     let mut seen = std::collections::HashSet::new();
+    let mut stopped = false;
     let t0 = Instant::now();
     let mut best = start.rank();
     let mut kernel_ms = 0f64;
@@ -496,6 +542,13 @@ fn gpu_main(args: &[String]) {
             best = r.best_rank;
             let el = t0.elapsed().as_secs_f64();
             eprintln!("[{el:9.3}s] walk {}: rank {best} (verified)", r.best_walk);
+            if let Some(h) = &harvester
+                && best <= o.harvest
+                && seen.insert(s.fingerprint())
+            {
+                // Make sure every new best scheme is lift-tested, even between harvest launches.
+                h.submit(s.clone(), el);
+            }
             if let Some(dir) = &o.out {
                 let name = format!("{}_r{best}_{:016x}", s.fmt, s.fingerprint());
                 let src = format!("fmm gpu seed={:#x} walk={} t={el:.3}s", o.seed, r.best_walk);
@@ -510,15 +563,20 @@ fn gpu_main(args: &[String]) {
         if t0.elapsed().as_secs_f64() >= o.seconds {
             break;
         }
+        if o.out.as_ref().is_some_and(|d| d.join("STOP").exists()) {
+            eprintln!("[{:9.3}s] STOP file found, ending the run", t0.elapsed().as_secs_f64());
+            stopped = true;
+            break;
+        }
     }
-    let harvest_json = harvester.map_or(String::new(), |h| h.finish());
+    let harvest_json = harvester.map_or(String::new(), |h| h.finish(best));
     let el = t0.elapsed().as_secs_f64();
     let c = last;
     let ks = kernel_ms / 1e3;
     println!(
         "{{\"cmd\":\"gpu\",\"ring\":\"{}\",\"format\":\"{}\",\"start_rank\":{},\"best_rank\":{},\"target\":{},\"time_to_target_s\":{},\"seconds\":{:.3},\
 \"kernel_seconds\":{:.3},\"launches\":{},\"walks\":{},\"slots\":{},\"probes\":{},\"plateau\":{},\"plus_denom\":{},\"slack\":{},\"flags\":{},\"pool_delta\":{},\"pool_every\":{},\"pool_copies\":{},\"seed\":{},\
-\"flips\":{},\"misses\":{},\"plus\":{},\"resets\":{},\"reductions\":{},\"groups\":{},\"flips_per_s\":{:.0},\"steps_per_s\":{:.0}{harvest_json}}}",
+\"flips\":{},\"misses\":{},\"plus\":{},\"resets\":{},\"reductions\":{},\"groups\":{},\"flips_per_s\":{:.0},\"steps_per_s\":{:.0},\"stopped_by_file\":{stopped}{harvest_json}}}",
         start.ring.name(), start.fmt, start.rank(), best, o.target,
         time_to_target.map_or("null".to_string(), |t| format!("{t:.3}")),
         el, ks, launches, o.walks, g.slots, p.probes, p.plateau, p.plus_denom, p.slack, p.flags, o.pool_delta, o.pool_every, pool_copies, o.seed,
