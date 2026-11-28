@@ -198,6 +198,23 @@ Summaries: [`results/reduce/`](results/reduce/).
 | `<4,5,5>` from 76, seed 24 | `--plus-denom 4 --plateau 1000 --slack 4` | 1200 | 76 | 1.18e9 | 3.4e10 | 2.1e7 |
 | `<4,5,6>` from 90, seed 22 | `--plus-denom 4 --plateau 1000 --slack 4` | 1200 | 90 | 1.24e9 | 1.7e10 | 1.6e7 |
 
+| `<4,4,5>` from 61 (AlphaEvolve image), seed 23 | `--plus-denom 4 --plateau 1000 --slack 4` | 1200 | 61 | - | 9.1e10 | 3.8e5 |
+
+Step counters (flips / probe misses / plus / reductions):
+
+| run | flips | misses | plus | reductions |
+|---|---|---|---|---|
+| `<4,4,5>` from 61 | 1.06e12 | 3.63e11 | 9.07e10 | 9.07e10 |
+| `<4,5,5>` from 76 | 1.39e12 | 1.42e11 | 3.44e10 | 3.44e10 |
+| `<4,5,6>` from 90 | 1.46e12 | 7.28e10 | 1.75e10 | 1.74e10 |
+| `<4,4,5>` from naive (sweep d4-p1k, 300 s) | 3.11e11 | 1.23e9 | 4.99e8 | 4.90e8 |
+
 * Measured: within rank + 4 of the integer records, 20 minutes of F2 search (about 1.4e12 flips per run)
-  found no F2 scheme of lower rank at all, liftable or not. The F2 records (73, 89) lie elsewhere in
+  found no F2 scheme of lower rank at all, liftable or not.
+* Measured: from the records about 5-25% of the steps find no flip (0.4% from the naive scheme), so the
+  miss-triggered plus transition (`--plus-denom 4`) fires about 70 times more often per flip than from
+  the naive scheme, balanced one-to-one by reductions. Hypothesis (not instrumented): most of these
+  plus transitions are undone by the next reduction, so the walks oscillate in place around rigid
+  record schemes that admit few flips.
+  The plateau-triggered policy (first `<4,5,5>` row) did not find a reduction either. The F2 records (73, 89) lie elsewhere in
   the flip graph; the integer records are deep local minima of the F2 flip graph as well.
