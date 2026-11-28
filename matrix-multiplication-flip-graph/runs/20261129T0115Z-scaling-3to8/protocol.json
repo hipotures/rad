@@ -1,0 +1,12 @@
+{
+  "run_id": "20261129T0115Z-scaling-3to8",
+  "purpose": "How do our F2 kernel and the ALENEX (Medley et al.) kernel compare from <3,3,3> to <8,8,8>, the largest size in the ALENEX throughput figure? Earlier comparisons stopped at <7,7,7>, where our shared-memory build was slower (0.79e9 vs 0.98e9 flips/s).",
+  "gpu": "RTX 4090 (exclusive), one job at a time via code/gpu_queue.sh",
+  "script": "code/bench_scaling.sh throughput|quality runs/20261129T0115Z-scaling-3to8/results",
+  "ours": "work/builds/cargo-v9-lean/release/fmm (-DFMM_COMPACT -DFMM_ZT_FAST -DFMM_F2_EXACT -DFMM_LEAN_RNG), F2, --probes 4 --plus-denom 4 --plateau 1000 --slack 4, 4096 walks; flags 9 (settle + shared memory) and flags 1 (settle, registers)",
+  "baseline_throughput": "ALENEX scripts/throughput.py bench_ours: bench_v6_{3..6}_nogf / bench_v6live_nogf (7) / bench_v6_8_nogf (8), naive start, k=4, plus-denom 4, 4096 walks, benchmark mode (2 warmup + 5 iterations of 200000 steps), executed steps/s",
+  "ours_throughput": "30 s from the naive scheme, seed 1; flips/s and steps/s over the whole run (the walk descends, so the measured states differ from the ALENEX benchmark, which restarts from naive each launch)",
+  "baseline_quality": "ALENEX scripts/run_bench.py --tools ours_gf --sizes 6,7,8 --seeds 2 --cap 300 (paper settings per size, generalized flips on)",
+  "ours_quality": "300 s from the naive scheme, seeds 1-2, flags 9 (sizes 6-8) and flags 1 (sizes 7-8)",
+  "metrics": ["flips/s and steps/s", "best rank after 300 s"]
+}
