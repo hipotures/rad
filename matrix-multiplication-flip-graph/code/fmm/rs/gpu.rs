@@ -41,6 +41,7 @@ unsafe extern "C" {
     fn fg_create(p: *const GpuParams, start: *const u64, rank: u32, out: *mut *mut c_void) -> i32;
     fn fg_slots(h: *mut c_void) -> i32;
     fn fg_kernel_info(h: *mut c_void, out: *mut i32);
+    fn fg_build_flags() -> i32;
     fn fg_step(h: *mut c_void, steps: u64, best: *mut i32, walk: *mut i32, c: *mut GpuCounters, ms: *mut f32) -> i32;
     fn fg_get_best(h: *mut c_void, walk: i32, out: *mut u64, cap: u32, n: *mut u32) -> i32;
     fn fg_best_ranks(h: *mut c_void, out: *mut i32) -> i32;
@@ -99,6 +100,12 @@ impl GpuSearch {
 
     /// [registers per thread, resident blocks per SM, warps per block, SMs, shared memory per block]
     /// of the launched kernel; zeros before the first step.
+    /// Walk-changing build macros (bit 0 FMM_COMPACT, 1 lean warp draw, 2 lean lane RNG,
+    /// 3 FMM_SPEC_RNG, 4 FMM_SPLITMIX).
+    pub fn build_flags() -> i32 {
+        unsafe { fg_build_flags() }
+    }
+
     pub fn kernel_info(&self) -> [i32; 5] {
         let mut v = [0i32; 5];
         unsafe { fg_kernel_info(self.h, v.as_mut_ptr()) };
@@ -271,6 +278,10 @@ mod tests {
     /// random and cyclic probing and with lane shuffles (flags bit 4); all schemes stay valid.
     #[test]
     fn gpu_smem_matches_registers() {
+        if GpuSearch::build_flags() & 1 != 0 {
+            eprintln!("skipped: FMM_COMPACT remaps slots in the shared-memory kernels only");
+            return;
+        }
         let cases = [((4, 4, 4), Ring::F2), ((5, 5, 5), Ring::F2), ((6, 6, 6), Ring::F2), ((4, 4, 5), Ring::ZT)];
         for (fmt, ring) in cases {
             for cyclic in [0u32, 4, 16, 20] {

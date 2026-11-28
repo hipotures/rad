@@ -1098,6 +1098,28 @@ int fg_create(const FgParams* params, const uint64_t* start, uint32_t start_rank
 
 int fg_slots(void* handle) { return static_cast<Handle*>(handle)->S; }
 
+// Build-time macros that change the walk or the slot layout: bit 0 FMM_COMPACT, bit 1 lean warp
+// draw, bit 2 lean lane RNG, bit 3 FMM_SPEC_RNG, bit 4 FMM_SPLITMIX.
+int fg_build_flags() {
+  int f = 0;
+#ifdef FMM_COMPACT
+  f |= 1;
+#endif
+#ifdef FMM_LEAN_WARP
+  f |= 2;
+#endif
+#ifdef FMM_LEAN_LANE
+  f |= 4;
+#endif
+#ifdef FMM_SPEC_RNG
+  f |= 8;
+#endif
+#ifdef FMM_SPLITMIX
+  f |= 16;
+#endif
+  return f;
+}
+
 // out[0..5]: registers per thread, resident blocks per SM, warps per block, SM count,
 // dynamic shared memory per block (bytes). Zero before the first launch.
 void fg_kernel_info(void* handle, int* out) {

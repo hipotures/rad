@@ -18,7 +18,7 @@ the walk faster without changing it (or without making it worse)? Which flagged 
 | C: subset groups still carry the Gaussian arrays | `FMM_GROUP_SUBSETS_ONLY` (groups of 6..8 skipped) | registers 128 -> 96 (u64 S=7, registers), 80 -> 56 (u32 S=3); see groups below |
 | D: `minBlocks = 12` overshoots; ZT target is 64 registers | `FMM_MINBLOCKS=8` | 64 registers with 48-56 B stack spill, 8 blocks/SM, 1.00 waves on `<4,4,5>`; see throughput |
 | E: report inaccuracies | ratios recomputed from the raw files, spill sentence corrected | done (previous run's report) |
-| F: lean RNG may degrade the walk (top bit of xorshift32) | split run + finalizing multiply in `xs32` | confirmed: lean RNG needs about 33% more flips; fixed build `v7-compact-lean2` re-measured below |
+| F: lean RNG may degrade the walk (top bit of xorshift32) | split run, finalizing multiply in `xs32`, splitmix64 control, fresh seeds | **not confirmed**: the apparent 33% loss was a reference-outlier artifact; on fresh seeds lean RNG, splitmix64 and xorshift64* walks are equal (see quality section) |
 | Opt 1: ZT one-shuffle flip + settle fast path | `FMM_ZT_FAST` | **bit-identical walk, +27-28% ZT throughput** |
 | Opt 2: skip empty slots in the scans | `FMM_SKIP_EMPTY` (formerly on in v7) | bit-identical, but **3-16% slower** on F2 (extra branch in the unrolled loop); left off |
 | NCU: redundant `yd` shuffle in the ZT fast path | removed (`y[d] = +-x[d]`) | in v8 |
@@ -162,8 +162,21 @@ Seeds 1-10, 120 s cap; flips to target measure the walk, independent of kernel s
   the reference, after it had already been picked as the best of several variants, made "lean RNG
   is worse" look significant. The earlier conclusion (previous run, "lean RNG needs about 33% more
   flips") and the second review's diagnosis F are not supported once all variants are considered.
-  Decisive check queued: v9 (identical ZT walk to v6-compact), v9-sm and v9-lane on fresh seeds
-  11-30.
+
+Decisive check on fresh seeds 11-30 ([`results/quality-summary-s11-30.md`](results/quality-summary-s11-30.md)):
+
+| variant | seeds | median flips to 49 | mean | p vs v9 |
+|---|---|---|---|---|
+| v9 (same ZT walk as v6-compact) | 20 | 34.5e9 | 38.6e9 | - |
+| v9-sm (splitmix64) | 20 | 39.0e9 | 38.1e9 | 0.89 |
+| v9-lane (32-bit lane RNG) | 20 | 37.0e9 | 38.4e9 | 0.97 |
+
+* Measured: on new seeds the v6-compact walk averages 38.6e9 flips, the same as splitmix64 and the
+  lean lane RNG. **Its advantage on seeds 1-10 was chance.** Neither the generator, the draw order
+  nor lean RNG changes the walk's quality measurably (10-seed means have a standard error of about
+  3.3e9 flips; 20-seed about 2.3e9).
+* Consequence: lean RNG may be used for its speed. Lesson recorded for later comparisons: compare
+  against the pooled distribution or on fresh seeds, never against the best of several 10-seed sets.
 
 ## Status
 
