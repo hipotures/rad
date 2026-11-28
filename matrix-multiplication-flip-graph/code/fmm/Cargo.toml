@@ -6,6 +6,11 @@ description = "Flip-graph search for matrix multiplication schemes (F2 reference
 license = "MIT"
 publish = false
 
+[features]
+default = ["gpu"]
+# CUDA kernels (needs CUDA_HOME; build with --no-default-features for CPU only)
+gpu = []
+
 [dependencies]
 
 [profile.release]

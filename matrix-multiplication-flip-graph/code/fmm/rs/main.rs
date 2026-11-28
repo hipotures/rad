@@ -4,9 +4,12 @@
 //!   fmm naive MxNxP [OUT]                   write the standard algorithm
 //!   fmm walk  --start FILE|MxNxP [options]  multi-threaded CPU flip-graph search
 //!   fmm bench --format MxNxP [options]      flips/s of the CPU walker on the naive scheme
+//!   fmm gpu   --start FILE|MxNxP [options]  CUDA warp-per-walk search (feature `gpu`)
 //!
 //! walk/bench options: --threads N (default 4) --seconds S --target R --probes K
-//!   --plateau L --slack S --seed X --out DIR (walk: improvements are written there) --nice
+//!   --plateau L --slack S --seed X --out DIR (walk/gpu: improvements are written there)
+//! gpu options: --walks W (default 4096) --plus-denom N (0 = off) --launch-steps N (steps per
+//!   walk per kernel launch, default 200000); --plateau 0 disables plateau-triggered plus.
 
 use fmm::scheme::{Format, Scheme, Term};
 use fmm::walk::{WalkParams, WalkStats, Walker};
@@ -29,6 +32,9 @@ struct Opts {
     start: Option<String>,
     format: Option<Format>,
     chunk: u64,
+    walks: u32,
+    plus_denom: u32,
+    launch_steps: u64,
 }
 
 fn parse_opts(args: &[String]) -> Opts {
@@ -42,6 +48,9 @@ fn parse_opts(args: &[String]) -> Opts {
         start: None,
         format: None,
         chunk: 20_000,
+        walks: 4096,
+        plus_denom: 0,
+        launch_steps: 200_000,
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -60,6 +69,9 @@ fn parse_opts(args: &[String]) -> Opts {
             "--slack" => o.params.slack = num(val()) as usize,
             "--seed" => o.seed = num(val()),
             "--chunk" => o.chunk = num(val()),
+            "--walks" => o.walks = num(val()) as u32,
+            "--plus-denom" => o.plus_denom = num(val()) as u32,
+            "--launch-steps" => o.launch_steps = num(val()),
             "--out" => o.out = Some(val().into()),
             "--start" => o.start = Some(val()),
             "--format" => o.format = Some(Format::parse(&val()).unwrap_or_else(|e| die(e))),
@@ -190,6 +202,87 @@ fn main() {
                 st.probe_misses, st.reductions, st.plus, st.resets
             );
         }
-        _ => die("usage: fmm verify|naive|walk|bench ... (see source header)"),
+        #[cfg(feature = "gpu")]
+        "gpu" => gpu_main(&args[2..]),
+        _ => die("usage: fmm verify|naive|walk|bench|gpu ... (see source header)"),
     }
+}
+
+#[cfg(feature = "gpu")]
+fn gpu_main(args: &[String]) {
+    use fmm::gpu::{GpuParams, GpuSearch};
+    let o = parse_opts(args);
+    let start = match (&o.start, o.format) {
+        (Some(s), _) => load_start(s),
+        (None, Some(f)) => Scheme::naive(f),
+        _ => die("need --start FILE|MxNxP or --format MxNxP"),
+    };
+    if let Some(d) = &o.out {
+        std::fs::create_dir_all(d).unwrap_or_else(|e| die(e.to_string()));
+    }
+    let p = GpuParams {
+        walks: o.walks,
+        wide: 0,
+        probes: o.params.probes,
+        slack: o.params.slack as u32,
+        target: o.target as u32,
+        plus_denom: o.plus_denom,
+        plateau: o.params.plateau,
+        seed: o.seed,
+    };
+    let mut g = GpuSearch::new(&start, p).unwrap_or_else(|e| die(format!("gpu init: {e}")));
+    eprintln!(
+        "gpu: format {} start rank {} walks {} slots {} probes {} plateau {} plus-denom {} slack {} target {} seed {:#x}",
+        start.fmt, start.rank(), o.walks, g.slots, p.probes, p.plateau, p.plus_denom, p.slack, p.target, p.seed
+    );
+    let t0 = Instant::now();
+    let mut best = start.rank();
+    let mut kernel_ms = 0f64;
+    let mut last: fmm::gpu::GpuCounters;
+    let mut launches = 0u64;
+    let mut time_to_target = None;
+    loop {
+        let r = g.step(o.launch_steps).unwrap_or_else(|e| die(format!("gpu step: {e}")));
+        launches += 1;
+        kernel_ms += r.kernel_ms as f64;
+        last = r.counters;
+        if r.best_rank < best {
+            let s = g.best_scheme(r.best_walk).unwrap_or_else(|e| die(e));
+            if s.rank() != r.best_rank {
+                die(format!("BUG: walk {} reports rank {} but holds {} terms", r.best_walk, r.best_rank, s.rank()));
+            }
+            if let Err(e) = s.verify() {
+                die(format!("BUG: GPU produced an invalid scheme (walk {}): {e}", r.best_walk));
+            }
+            best = r.best_rank;
+            let el = t0.elapsed().as_secs_f64();
+            eprintln!("[{el:9.3}s] walk {}: rank {best} (verified)", r.best_walk);
+            if let Some(dir) = &o.out {
+                let name = format!("{}_r{best}_{:016x}", s.fmt, s.fingerprint());
+                let src = format!("fmm gpu seed={:#x} walk={} t={el:.3}s", o.seed, r.best_walk);
+                std::fs::write(dir.join(format!("{name}.scheme.txt")), s.to_text(&name, &src))
+                    .unwrap_or_else(|e| die(e.to_string()));
+            }
+            if best <= o.target {
+                time_to_target = Some(el);
+                break;
+            }
+        }
+        if t0.elapsed().as_secs_f64() >= o.seconds {
+            break;
+        }
+    }
+    let el = t0.elapsed().as_secs_f64();
+    let c = last;
+    let ks = kernel_ms / 1e3;
+    println!(
+        "{{\"cmd\":\"gpu\",\"format\":\"{}\",\"start_rank\":{},\"best_rank\":{},\"target\":{},\"time_to_target_s\":{},\"seconds\":{:.3},\
+\"kernel_seconds\":{:.3},\"launches\":{},\"walks\":{},\"slots\":{},\"probes\":{},\"plateau\":{},\"plus_denom\":{},\"slack\":{},\"seed\":{},\
+\"flips\":{},\"misses\":{},\"plus\":{},\"resets\":{},\"reductions\":{},\"flips_per_s\":{:.0},\"steps_per_s\":{:.0}}}",
+        start.fmt, start.rank(), best, o.target,
+        time_to_target.map_or("null".to_string(), |t| format!("{t:.3}")),
+        el, ks, launches, o.walks, g.slots, p.probes, p.plateau, p.plus_denom, p.slack, o.seed,
+        c.flips, c.misses, c.plus, c.resets, c.reductions,
+        c.flips as f64 / ks, (c.flips + c.misses) as f64 / ks
+    );
 }

@@ -1,0 +1,547 @@
+// Warp-per-walk flip-graph search over F2 (Stage 1 of the GPU engine).
+//
+// One warp holds one scheme: lane l keeps S "slots" (rank-one terms (a,b,c) of bitmasks) in
+// registers, so the capacity is 32*S terms; an all-zero slot is empty. The kernel is
+// format-agnostic: flips, reductions and plus transitions act on bitmasks only; the host
+// (Rust, rs/gpu.rs) chooses F = uint32_t when every matrix has <= 32 entries, else uint64_t.
+//
+// Moves (all decisions are warp-uniform; the warp RNG state is identical in every lane):
+//  * probe: every lane takes a random slot s; the warp takes a random mode d; __match_any_sync
+//    on the mode-d factor finds lanes whose probed terms share it. A random lane x of a group of
+//    size >= 2 flips with a random partner y of that group:
+//      x = (a,b,c), y = (a,b',c')  ->  x = (a, b+b', c), y = (a, b', c+c')   (orientation random)
+//  * settle: after every change the touched term is checked against the whole warp; a term that
+//    agrees with another one in two modes is merged into it, a term with a zero factor is
+//    dropped. This keeps the scheme fully reduced (the same invariant as the CPU walker).
+//  * plus: (a,b,c)+(a',b',c') -> (a+a',b,c) + (a',b+b',c) + (a',b',c+c') (modes rotated at
+//    random), triggered after `plateau` steps without a reduction (Kauers-Moosbauer style) and/or
+//    with probability 1/plus_denom after a step without a flip (ALENEX style).
+//  * reset: if a plus would exceed best+slack, the walk reloads its own best scheme instead.
+//
+// Walk state lives in device memory between launches, so the host can run long searches as a
+// sequence of short launches and collect improvements in between.
+
+#include <cstdint>
+#include <cstdio>
+#include <cuda_runtime.h>
+
+namespace {
+
+constexpr unsigned kFull = 0xffffffffu;
+constexpr int kWarpsPerBlock = 4;
+
+struct Counters {
+  unsigned long long flips, misses, plus, resets, reductions;
+};
+
+}  // namespace
+
+extern "C" {
+struct FgParams {
+  uint32_t walks, wide, probes, slack, target, plus_denom;
+  uint64_t plateau, seed;
+};
+struct FgCounters {
+  unsigned long long flips, misses, plus, resets, reductions;
+};
+}
+
+namespace {
+
+template <typename F>
+struct DevState {
+  F* terms;       // [walk][slot][comp][lane]
+  F* best_terms;  // same layout
+  int* rank;
+  int* best_rank;
+  unsigned long long* since;
+  unsigned long long* lane_rng;  // [walk][lane]
+  unsigned long long* warp_rng;  // [walk]
+  Counters* counters;            // [walk]
+  int* found;
+};
+
+template <typename F>
+struct Tri {
+  F a, b, c;
+  __device__ __forceinline__ F get(int i) const { return i == 0 ? a : (i == 1 ? b : c); }
+};
+
+__device__ __forceinline__ uint32_t xs(unsigned long long& s) {
+  s ^= s >> 12;
+  s ^= s << 25;
+  s ^= s >> 27;
+  return static_cast<uint32_t>((s * 0x2545F4914F6CDD1DULL) >> 32);
+}
+
+__device__ __forceinline__ uint32_t below(unsigned long long& s, uint32_t n) {
+  return static_cast<uint32_t>((static_cast<unsigned long long>(xs(s)) * n) >> 32);
+}
+
+// n-th (0-based) set bit of m; requires n < popc(m).
+__device__ __forceinline__ int nth_bit(uint32_t m, int n) {
+  int lo = 0, p;
+  p = __popc(m & 0xFFFFu); if (n >= p) { n -= p; lo += 16; m >>= 16; }
+  p = __popc(m & 0xFFu);   if (n >= p) { n -= p; lo += 8;  m >>= 8; }
+  p = __popc(m & 0xFu);    if (n >= p) { n -= p; lo += 4;  m >>= 4; }
+  p = __popc(m & 0x3u);    if (n >= p) { n -= p; lo += 2;  m >>= 2; }
+  p = static_cast<int>(m & 1u); if (n >= p) { lo += 1; }
+  return lo;
+}
+
+__device__ __forceinline__ int pick(uint32_t m, unsigned long long& ws) {
+  return nth_bit(m, static_cast<int>(below(ws, __popc(m))));
+}
+
+// Register-array access with a runtime index, unrolled into predicated selects
+// (a dynamic index would force the array into local memory).
+template <typename F, int S>
+__device__ __forceinline__ F getc(const F (&t)[S][3], int s, int c) {
+  F r = 0;
+#pragma unroll
+  for (int i = 0; i < S; ++i)
+#pragma unroll
+    for (int j = 0; j < 3; ++j)
+      if (i == s && j == c) r = t[i][j];
+  return r;
+}
+
+template <typename F, int S>
+__device__ __forceinline__ void xorc(F (&t)[S][3], int s, int c, F v) {
+#pragma unroll
+  for (int i = 0; i < S; ++i)
+#pragma unroll
+    for (int j = 0; j < 3; ++j)
+      if (i == s && j == c) t[i][j] ^= v;
+}
+
+template <typename F, int S>
+__device__ __forceinline__ Tri<F> get_term(const F (&t)[S][3], int s) {
+  Tri<F> r{0, 0, 0};
+#pragma unroll
+  for (int i = 0; i < S; ++i)
+    if (i == s) r = Tri<F>{t[i][0], t[i][1], t[i][2]};
+  return r;
+}
+
+template <typename F, int S>
+__device__ __forceinline__ void set_term(F (&t)[S][3], int s, Tri<F> v) {
+#pragma unroll
+  for (int i = 0; i < S; ++i)
+    if (i == s) { t[i][0] = v.a; t[i][1] = v.b; t[i][2] = v.c; }
+}
+
+// Term in slot s (warp-uniform) of lane L, broadcast to all lanes.
+template <typename F, int S>
+__device__ __forceinline__ Tri<F> bcast_term(const F (&t)[S][3], int s, int L) {
+  const Tri<F> x = get_term(t, s);
+  return Tri<F>{__shfl_sync(kFull, x.a, L), __shfl_sync(kFull, x.b, L), __shfl_sync(kFull, x.c, L)};
+}
+
+template <typename F, int S>
+__device__ __forceinline__ int first_empty(const F (&t)[S][3]) {
+  int r = -1;
+#pragma unroll
+  for (int i = S - 1; i >= 0; --i)
+    if ((t[i][0] | t[i][1] | t[i][2]) == 0) r = i;
+  return r;
+}
+
+template <typename F, int S>
+__global__ void __launch_bounds__(32 * kWarpsPerBlock)
+walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
+  const int lane = threadIdx.x & 31;
+  const int w = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
+  if (w >= static_cast<int>(p.walks)) return;  // whole warp exits together
+
+  const size_t base = static_cast<size_t>(w) * S * 3 * 32;
+  F t[S][3];
+#pragma unroll
+  for (int s = 0; s < S; ++s)
+#pragma unroll
+    for (int c = 0; c < 3; ++c) t[s][c] = st.terms[base + (s * 3 + c) * 32 + lane];
+
+  unsigned long long ls = st.lane_rng[w * 32 + lane];
+  unsigned long long ws = st.warp_rng[w];
+  int rank = st.rank[w];
+  int best = st.best_rank[w];
+  unsigned long long since = st.since[w];
+  Counters cnt = st.counters[w];
+  const int target = static_cast<int>(p.target);
+  const int slack = static_cast<int>(p.slack);
+
+  // Re-establish the reduced invariant starting from term (L, s); follows merge chains.
+  auto settle = [&](int L, int s) {
+    for (int guard = 0; guard < 4 * S * 32; ++guard) {
+      const Tri<F> q = bcast_term(t, s, L);
+      if ((q.a | q.b | q.c) == 0) return;  // empty slot
+      if (q.a == 0 || q.b == 0 || q.c == 0) {
+        if (lane == L) set_term(t, s, Tri<F>{0, 0, 0});
+        --rank;
+        ++cnt.reductions;
+        return;
+      }
+      int h = -1, g = 0;
+#pragma unroll
+      for (int i = 0; i < S; ++i) {
+        const bool self = (lane == L) && (i == s);
+        const bool e0 = t[i][0] == q.a, e1 = t[i][1] == q.b, e2 = t[i][2] == q.c;
+        if (h < 0 && !self && t[i][0] != 0 && (int(e0) + int(e1) + int(e2) >= 2)) {
+          h = i;
+          g = !e0 ? 0 : (!e1 ? 1 : 2);
+        }
+      }
+      const uint32_t hb = __ballot_sync(kFull, h >= 0);
+      if (!hb) return;
+      const int z = __ffs(hb) - 1;
+      const int hz = __shfl_sync(kFull, h, z);
+      const int gz = __shfl_sync(kFull, g, z);
+      if (lane == L) set_term(t, s, Tri<F>{0, 0, 0});
+      if (lane == z) xorc(t, hz, gz, q.get(gz));
+      --rank;
+      ++cnt.reductions;
+      L = z;
+      s = hz;
+    }
+  };
+
+  auto improve = [&]() {
+    if (rank < best) {
+      best = rank;
+#pragma unroll
+      for (int s = 0; s < S; ++s)
+#pragma unroll
+        for (int c = 0; c < 3; ++c) st.best_terms[base + (s * 3 + c) * 32 + lane] = t[s][c];
+      if (lane == 0 && rank <= target) atomicExch(st.found, 1);
+    }
+  };
+
+  auto reload = [&]() {
+#pragma unroll
+    for (int s = 0; s < S; ++s)
+#pragma unroll
+      for (int c = 0; c < 3; ++c) t[s][c] = st.best_terms[base + (s * 3 + c) * 32 + lane];
+    rank = best;
+    ++cnt.resets;
+  };
+
+  auto do_plus = [&]() -> bool {
+    if (rank + 1 > best + slack) return false;
+    const int my_empty = first_empty(t);
+    const uint32_t has_empty = __ballot_sync(kFull, my_empty >= 0);
+    if (!has_empty) return false;
+    for (int tries = 0; tries < 8; ++tries) {
+      const int L1 = static_cast<int>(below(ws, 32)), s1 = static_cast<int>(below(ws, S));
+      const int L2 = static_cast<int>(below(ws, 32)), s2 = static_cast<int>(below(ws, S));
+      if (L1 == L2 && s1 == s2) continue;
+      const Tri<F> x = bcast_term(t, s1, L1), y = bcast_term(t, s2, L2);
+      if (x.a == 0 || y.a == 0) continue;
+      if (x.a == y.a || x.b == y.b || x.c == y.c) continue;
+      const int P = static_cast<int>(below(ws, 3)), Q = (P + 1) % 3, R = (P + 2) % 3;
+      // mid[P] = y[P], mid[Q] = x[Q]+y[Q], mid[R] = x[R]
+      auto midc = [&](int c) { return c == P ? y.get(c) : (c == Q ? (x.get(c) ^ y.get(c)) : x.get(c)); };
+      const Tri<F> mid{midc(0), midc(1), midc(2)};
+      const int E = __ffs(has_empty) - 1;
+      const int hE = __shfl_sync(kFull, my_empty, E);
+      if (lane == L1) xorc(t, s1, P, y.get(P));  // x[P] += y[P]
+      if (lane == L2) xorc(t, s2, R, x.get(R));  // y[R] += x[R]
+      if (lane == E) set_term(t, hE, mid);
+      ++rank;
+      ++cnt.plus;
+      settle(L1, s1);
+      settle(L2, s2);
+      settle(E, hE);
+      return true;
+    }
+    return false;
+  };
+
+  for (unsigned long long step = 0; step < steps; ++step) {
+    if ((step & 255u) == 0 && *reinterpret_cast<volatile int*>(st.found)) break;
+    bool flipped = false;
+    for (uint32_t k = 0; k < p.probes; ++k) {
+      const int d = static_cast<int>(below(ws, 3));
+      const int s = static_cast<int>(below(ls, S));
+      const F v = getc(t, s, d);
+      const uint32_t nz = __ballot_sync(kFull, v != 0);
+      const uint32_t m = __match_any_sync(kFull, v) & nz;
+      const uint32_t cand = __ballot_sync(kFull, v != 0 && __popc(m) >= 2);
+      if (!cand) continue;
+      const int x = pick(cand, ws);
+      const uint32_t mx = __shfl_sync(kFull, m, x) & ~(1u << x);
+      const int y = pick(mx, ws);
+      const int sx = __shfl_sync(kFull, s, x), sy = __shfl_sync(kFull, s, y);
+      const Tri<F> tx = bcast_term(t, sx, x), ty = bcast_term(t, sy, y);
+      const int o = static_cast<int>(xs(ws) & 1u);
+      const int e = (d + 1 + o) % 3, f = (d + 2 - o) % 3;
+      if (lane == x) xorc(t, sx, e, ty.get(e));
+      if (lane == y) xorc(t, sy, f, tx.get(f));
+      ++cnt.flips;
+      const int before = rank;
+      settle(x, sx);
+      settle(y, sy);
+      if (rank < before) since = 0;
+      else ++since;
+      flipped = true;
+      break;
+    }
+    if (!flipped) {
+      ++cnt.misses;
+      ++since;
+      if (p.plus_denom && below(ws, p.plus_denom) == 0) do_plus();
+    }
+    if (p.plateau && since >= p.plateau) {
+      since = 0;
+      if (rank + 1 > best + slack || !do_plus()) reload();
+    }
+    if (rank < best) improve();  // reductions can also happen inside a plus transition
+    if (best <= target) break;
+  }
+
+#pragma unroll
+  for (int s = 0; s < S; ++s)
+#pragma unroll
+    for (int c = 0; c < 3; ++c) st.terms[base + (s * 3 + c) * 32 + lane] = t[s][c];
+  st.lane_rng[w * 32 + lane] = ls;
+  if (lane == 0) {
+    st.warp_rng[w] = ws;
+    st.rank[w] = rank;
+    st.best_rank[w] = best;
+    st.since[w] = since;
+    st.counters[w] = cnt;
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Host side (C ABI for Rust).
+
+thread_local char g_err[512];
+
+#define CK(x)                                                                              \
+  do {                                                                                     \
+    cudaError_t e_ = (x);                                                                  \
+    if (e_ != cudaSuccess) {                                                               \
+      snprintf(g_err, sizeof g_err, "%s:%d %s: %s", __FILE__, __LINE__, #x,                \
+               cudaGetErrorString(e_));                                                    \
+      return 1;                                                                            \
+    }                                                                                      \
+  } while (0)
+
+struct Handle {
+  FgParams p;
+  int S;
+  size_t cells;  // walks * S * 3 * 32
+  void* terms;
+  void* best_terms;
+  int *rank, *best_rank, *found;
+  unsigned long long *since, *lane_rng, *warp_rng;
+  Counters* counters;
+};
+
+unsigned long long splitmix(unsigned long long x) {
+  x += 0x9E3779B97F4A7C15ULL;
+  x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ULL;
+  x = (x ^ (x >> 27)) * 0x94D049BB133111EBULL;
+  x ^= x >> 31;
+  return x ? x : 0x1234567ULL;
+}
+
+template <typename F>
+DevState<F> dev_state(const Handle* h) {
+  return DevState<F>{static_cast<F*>(h->terms), static_cast<F*>(h->best_terms), h->rank, h->best_rank,
+                     h->since, h->lane_rng, h->warp_rng, h->counters, h->found};
+}
+
+template <typename F, int S>
+void launch(const Handle* h, unsigned long long steps) {
+  const int threads = 32 * kWarpsPerBlock;
+  const int blocks = (h->p.walks + kWarpsPerBlock - 1) / kWarpsPerBlock;
+  walk_kernel<F, S><<<blocks, threads>>>(h->p, dev_state<F>(h), steps);
+}
+
+// Supported (word, slots) instantiations.
+#define FMM_SLOTS_U32(X) X(1) X(2) X(3) X(4) X(5) X(6) X(7) X(8)
+#define FMM_SLOTS_U64(X) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(9) X(10) X(11) X(12) X(13) X(14) X(15) X(16) X(17)
+
+bool dispatch(const Handle* h, unsigned long long steps) {
+  if (!h->p.wide) {
+    switch (h->S) {
+#define CASE(n) case n: launch<uint32_t, n>(h, steps); return true;
+      FMM_SLOTS_U32(CASE)
+#undef CASE
+    }
+  } else {
+    switch (h->S) {
+#define CASE(n) case n: launch<uint64_t, n>(h, steps); return true;
+      FMM_SLOTS_U64(CASE)
+#undef CASE
+    }
+  }
+  return false;
+}
+
+int max_slots(bool wide) { return wide ? 17 : 8; }
+
+}  // namespace
+
+extern "C" {
+
+const char* fg_last_error() { return g_err; }
+
+// Smallest supported slot count with 32*S >= need, or -1.
+int fg_slots_for(uint32_t wide, uint32_t need) {
+  for (int s = wide ? 2 : 1; s <= max_slots(wide); ++s)
+    if (32u * s >= need) return s;
+  return -1;
+}
+
+int fg_create(const FgParams* params, const uint64_t* start, uint32_t start_rank, void** out) {
+  // Sleep instead of spinning while waiting for kernels: the host CPU is shared.
+  cudaSetDeviceFlags(cudaDeviceScheduleBlockingSync);
+  cudaGetLastError();  // the flag cannot be changed once a context exists; not fatal
+  Handle* h = new Handle{};
+  h->p = *params;
+  h->S = fg_slots_for(h->p.wide, start_rank + h->p.slack + 1);
+  if (h->S < 0) {
+    snprintf(g_err, sizeof g_err, "rank %u + slack %u exceeds the largest build capacity", start_rank, h->p.slack);
+    delete h;
+    return 1;
+  }
+  const size_t W = h->p.walks, S = h->S, word = h->p.wide ? 8 : 4;
+  h->cells = W * S * 3 * 32;
+  CK(cudaMalloc(&h->terms, h->cells * word));
+  CK(cudaMalloc(&h->best_terms, h->cells * word));
+  CK(cudaMalloc(&h->rank, W * sizeof(int)));
+  CK(cudaMalloc(&h->best_rank, W * sizeof(int)));
+  CK(cudaMalloc(&h->found, sizeof(int)));
+  CK(cudaMalloc(&h->since, W * 8));
+  CK(cudaMalloc(&h->lane_rng, W * 32 * 8));
+  CK(cudaMalloc(&h->warp_rng, W * 8));
+  CK(cudaMalloc(&h->counters, W * sizeof(Counters)));
+
+  // term i -> lane i % 32, slot i / 32
+  unsigned char* host = new unsigned char[h->cells * word]();
+  for (size_t w = 0; w < W; ++w)
+    for (uint32_t i = 0; i < start_rank; ++i)
+      for (int c = 0; c < 3; ++c) {
+        const size_t lane = i % 32, slot = i / 32;
+        const size_t idx = w * S * 3 * 32 + (slot * 3 + c) * 32 + lane;
+        const uint64_t v = start[3 * i + c];
+        if (h->p.wide) reinterpret_cast<uint64_t*>(host)[idx] = v;
+        else reinterpret_cast<uint32_t*>(host)[idx] = static_cast<uint32_t>(v);
+      }
+  CK(cudaMemcpy(h->terms, host, h->cells * word, cudaMemcpyHostToDevice));
+  CK(cudaMemcpy(h->best_terms, host, h->cells * word, cudaMemcpyHostToDevice));
+  delete[] host;
+
+  int* ranks = new int[W];
+  unsigned long long* lr = new unsigned long long[W * 32];
+  unsigned long long* wr = new unsigned long long[W];
+  for (size_t w = 0; w < W; ++w) {
+    ranks[w] = static_cast<int>(start_rank);
+    wr[w] = splitmix(h->p.seed * 0x100000001B3ULL ^ (w << 1) ^ 1);
+    for (int l = 0; l < 32; ++l) lr[w * 32 + l] = splitmix(h->p.seed ^ splitmix(w * 32 + l + 0x51ED));
+  }
+  CK(cudaMemcpy(h->rank, ranks, W * sizeof(int), cudaMemcpyHostToDevice));
+  CK(cudaMemcpy(h->best_rank, ranks, W * sizeof(int), cudaMemcpyHostToDevice));
+  CK(cudaMemcpy(h->lane_rng, lr, W * 32 * 8, cudaMemcpyHostToDevice));
+  CK(cudaMemcpy(h->warp_rng, wr, W * 8, cudaMemcpyHostToDevice));
+  delete[] ranks;
+  delete[] lr;
+  delete[] wr;
+  CK(cudaMemset(h->since, 0, W * 8));
+  CK(cudaMemset(h->counters, 0, W * sizeof(Counters)));
+  CK(cudaMemset(h->found, 0, sizeof(int)));
+  *out = h;
+  return 0;
+}
+
+int fg_slots(void* handle) { return static_cast<Handle*>(handle)->S; }
+
+// One launch of `steps` steps per walk. Returns the minimum best rank over walks, the walk
+// holding it, summed counters and the kernel time in ms.
+int fg_step(void* handle, unsigned long long steps, int* best_rank, int* best_walk, FgCounters* total,
+            float* ms) {
+  Handle* h = static_cast<Handle*>(handle);
+  cudaEvent_t a, b;
+  CK(cudaEventCreate(&a));
+  CK(cudaEventCreateWithFlags(&b, cudaEventBlockingSync));  // sleep, do not spin
+  CK(cudaEventRecord(a));
+  if (!dispatch(h, steps)) {
+    snprintf(g_err, sizeof g_err, "no kernel instantiation for wide=%u slots=%d", h->p.wide, h->S);
+    return 1;
+  }
+  CK(cudaGetLastError());
+  CK(cudaEventRecord(b));
+  CK(cudaEventSynchronize(b));
+  CK(cudaEventElapsedTime(ms, a, b));
+  CK(cudaEventDestroy(a));
+  CK(cudaEventDestroy(b));
+  const size_t W = h->p.walks;
+  int* br = new int[W];
+  Counters* cs = new Counters[W];
+  CK(cudaMemcpy(br, h->best_rank, W * sizeof(int), cudaMemcpyDeviceToHost));
+  CK(cudaMemcpy(cs, h->counters, W * sizeof(Counters), cudaMemcpyDeviceToHost));
+  *best_rank = br[0];
+  *best_walk = 0;
+  *total = FgCounters{0, 0, 0, 0, 0};
+  for (size_t w = 0; w < W; ++w) {
+    if (br[w] < *best_rank) {
+      *best_rank = br[w];
+      *best_walk = static_cast<int>(w);
+    }
+    total->flips += cs[w].flips;
+    total->misses += cs[w].misses;
+    total->plus += cs[w].plus;
+    total->resets += cs[w].resets;
+    total->reductions += cs[w].reductions;
+  }
+  delete[] br;
+  delete[] cs;
+  return 0;
+}
+
+// Copies the best scheme of `walk` (non-empty terms only) into out (capacity 3*cap words).
+int fg_get_best(void* handle, int walk, uint64_t* out, uint32_t cap, uint32_t* n) {
+  Handle* h = static_cast<Handle*>(handle);
+  const size_t S = h->S, word = h->p.wide ? 8 : 4, per = S * 3 * 32;
+  unsigned char* buf = new unsigned char[per * word];
+  const unsigned char* src = static_cast<const unsigned char*>(h->best_terms) + walk * per * word;
+  CK(cudaMemcpy(buf, src, per * word, cudaMemcpyDeviceToHost));
+  uint32_t k = 0;
+  for (size_t slot = 0; slot < S; ++slot)
+    for (size_t lane = 0; lane < 32; ++lane) {
+      uint64_t v[3];
+      for (int c = 0; c < 3; ++c) {
+        const size_t idx = (slot * 3 + c) * 32 + lane;
+        v[c] = h->p.wide ? reinterpret_cast<uint64_t*>(buf)[idx] : reinterpret_cast<uint32_t*>(buf)[idx];
+      }
+      if ((v[0] | v[1] | v[2]) == 0) continue;
+      if (k < cap) {
+        out[3 * k] = v[0];
+        out[3 * k + 1] = v[1];
+        out[3 * k + 2] = v[2];
+      }
+      ++k;
+    }
+  delete[] buf;
+  *n = k;
+  return 0;
+}
+
+void fg_destroy(void* handle) {
+  Handle* h = static_cast<Handle*>(handle);
+  if (!h) return;
+  cudaFree(h->terms);
+  cudaFree(h->best_terms);
+  cudaFree(h->rank);
+  cudaFree(h->best_rank);
+  cudaFree(h->found);
+  cudaFree(h->since);
+  cudaFree(h->lane_rng);
+  cudaFree(h->warp_rng);
+  cudaFree(h->counters);
+  delete h;
+}
+
+}  // extern "C"

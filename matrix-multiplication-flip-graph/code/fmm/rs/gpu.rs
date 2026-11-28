@@ -1,0 +1,142 @@
+//! Safe wrapper over the CUDA warp-per-walk F2 search (cuda/walk.cu).
+
+use crate::scheme::{Scheme, Term};
+use crate::walk::Walker;
+use std::ffi::{CStr, c_char, c_void};
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct GpuParams {
+    pub walks: u32,
+    /// 1 if any matrix of the format has more than 32 entries (u64 factors), else 0 (u32).
+    pub wide: u32,
+    /// Probe rounds per step.
+    pub probes: u32,
+    pub slack: u32,
+    pub target: u32,
+    /// Plus transition with probability 1/plus_denom after a step without a flip (0 = off).
+    pub plus_denom: u32,
+    /// Plus transition after this many steps without a reduction (0 = off).
+    pub plateau: u64,
+    pub seed: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GpuCounters {
+    pub flips: u64,
+    pub misses: u64,
+    pub plus: u64,
+    pub resets: u64,
+    pub reductions: u64,
+}
+
+unsafe extern "C" {
+    fn fg_last_error() -> *const c_char;
+    fn fg_create(p: *const GpuParams, start: *const u64, rank: u32, out: *mut *mut c_void) -> i32;
+    fn fg_slots(h: *mut c_void) -> i32;
+    fn fg_step(h: *mut c_void, steps: u64, best: *mut i32, walk: *mut i32, c: *mut GpuCounters, ms: *mut f32) -> i32;
+    fn fg_get_best(h: *mut c_void, walk: i32, out: *mut u64, cap: u32, n: *mut u32) -> i32;
+    fn fg_destroy(h: *mut c_void);
+}
+
+fn err() -> String {
+    unsafe { CStr::from_ptr(fg_last_error()) }.to_string_lossy().into_owned()
+}
+
+pub struct GpuSearch {
+    h: *mut c_void,
+    fmt: crate::scheme::Format,
+    pub slots: usize,
+}
+
+pub struct StepResult {
+    pub best_rank: usize,
+    pub best_walk: i32,
+    pub counters: GpuCounters,
+    pub kernel_ms: f32,
+}
+
+impl GpuSearch {
+    /// `start` is reduced on the host first (same invariant as the kernel maintains).
+    pub fn new(start: &Scheme, mut p: GpuParams) -> Result<Self, String> {
+        p.wide = u32::from(start.fmt.dims().iter().any(|&d| d > 32));
+        let reduced = Walker::new(start, 0).terms;
+        let flat: Vec<u64> = reduced.iter().flatten().copied().collect();
+        let mut h = std::ptr::null_mut();
+        if unsafe { fg_create(&p, flat.as_ptr(), reduced.len() as u32, &mut h) } != 0 {
+            return Err(err());
+        }
+        let slots = unsafe { fg_slots(h) } as usize;
+        Ok(GpuSearch { h, fmt: start.fmt, slots })
+    }
+
+    pub fn step(&mut self, steps: u64) -> Result<StepResult, String> {
+        let (mut best, mut walk, mut c, mut ms) = (0i32, 0i32, GpuCounters::default(), 0f32);
+        if unsafe { fg_step(self.h, steps, &mut best, &mut walk, &mut c, &mut ms) } != 0 {
+            return Err(err());
+        }
+        Ok(StepResult { best_rank: best as usize, best_walk: walk, counters: c, kernel_ms: ms })
+    }
+
+    pub fn best_scheme(&self, walk: i32) -> Result<Scheme, String> {
+        let cap = 32 * self.slots as u32;
+        let mut buf = vec![0u64; 3 * cap as usize];
+        let mut n = 0u32;
+        if unsafe { fg_get_best(self.h, walk, buf.as_mut_ptr(), cap, &mut n) } != 0 {
+            return Err(err());
+        }
+        let terms: Vec<Term> = buf[..3 * n as usize].chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
+        Ok(Scheme { fmt: self.fmt, terms })
+    }
+}
+
+impl Drop for GpuSearch {
+    fn drop(&mut self) {
+        unsafe { fg_destroy(self.h) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scheme::Format;
+
+    fn params(target: u32, plateau: u64, plus_denom: u32) -> GpuParams {
+        GpuParams { walks: 64, wide: 0, probes: 8, slack: 3, target, plus_denom, plateau, seed: 5 }
+    }
+
+    /// Every walk's best scheme must verify and have the reported rank, under both plus policies,
+    /// for a narrow (u32) and a wide (u64) format.
+    #[test]
+    fn gpu_best_schemes_are_valid() {
+        for (fmt, plateau, denom) in [((3, 3, 3), 200, 0), ((4, 4, 4), 0, 4), ((6, 6, 3), 300, 4)] {
+            let f = Format::new(fmt.0, fmt.1, fmt.2).unwrap();
+            let mut g = GpuSearch::new(&Scheme::naive(f), params(0, plateau, denom)).unwrap();
+            for _ in 0..3 {
+                let r = g.step(20_000).unwrap();
+                assert!(r.counters.flips > 0);
+                for w in [0, 17, 63, r.best_walk] {
+                    let s = g.best_scheme(w).unwrap();
+                    s.verify().unwrap_or_else(|e| panic!("{f} walk {w}: {e}"));
+                }
+                let s = g.best_scheme(r.best_walk).unwrap();
+                assert_eq!(s.rank(), r.best_rank);
+            }
+        }
+    }
+
+    #[test]
+    fn gpu_finds_rank_23() {
+        let f = Format::new(3, 3, 3).unwrap();
+        let mut g = GpuSearch::new(&Scheme::naive(f), params(23, 1000, 0)).unwrap();
+        let mut best = 27;
+        for _ in 0..50 {
+            best = g.step(50_000).unwrap().best_rank;
+            if best <= 23 {
+                break;
+            }
+        }
+        assert_eq!(best, 23);
+    }
+}
