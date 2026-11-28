@@ -41,6 +41,8 @@ unsafe extern "C" {
     fn fg_slots(h: *mut c_void) -> i32;
     fn fg_step(h: *mut c_void, steps: u64, best: *mut i32, walk: *mut i32, c: *mut GpuCounters, ms: *mut f32) -> i32;
     fn fg_get_best(h: *mut c_void, walk: i32, out: *mut u64, cap: u32, n: *mut u32) -> i32;
+    fn fg_best_ranks(h: *mut c_void, out: *mut i32) -> i32;
+    fn fg_copy_walks(h: *mut c_void, pairs: *const i32, n: i32) -> i32;
     fn fg_destroy(h: *mut c_void);
 }
 
@@ -52,6 +54,7 @@ pub struct GpuSearch {
     h: *mut c_void,
     fmt: crate::scheme::Format,
     pub slots: usize,
+    pub walks: usize,
 }
 
 pub struct StepResult {
@@ -72,7 +75,7 @@ impl GpuSearch {
             return Err(err());
         }
         let slots = unsafe { fg_slots(h) } as usize;
-        Ok(GpuSearch { h, fmt: start.fmt, slots })
+        Ok(GpuSearch { h, fmt: start.fmt, slots, walks: p.walks as usize })
     }
 
     pub fn step(&mut self, steps: u64) -> Result<StepResult, String> {
@@ -81,6 +84,23 @@ impl GpuSearch {
             return Err(err());
         }
         Ok(StepResult { best_rank: best as usize, best_walk: walk, counters: c, kernel_ms: ms })
+    }
+
+    pub fn best_ranks(&self) -> Result<Vec<i32>, String> {
+        let mut v = vec![0i32; self.walks];
+        if unsafe { fg_best_ranks(self.h, v.as_mut_ptr()) } != 0 {
+            return Err(err());
+        }
+        Ok(v)
+    }
+
+    /// Replace each `dst` walk by a copy of the best scheme of its `src` walk (disjoint sets).
+    pub fn copy_walks(&mut self, pairs: &[(i32, i32)]) -> Result<(), String> {
+        let flat: Vec<i32> = pairs.iter().flat_map(|&(d, s)| [d, s]).collect();
+        if unsafe { fg_copy_walks(self.h, flat.as_ptr(), pairs.len() as i32) } != 0 {
+            return Err(err());
+        }
+        Ok(())
     }
 
     pub fn best_scheme(&self, walk: i32) -> Result<Scheme, String> {
@@ -127,6 +147,23 @@ mod tests {
                 let s = g.best_scheme(r.best_walk).unwrap();
                 assert_eq!(s.rank(), r.best_rank);
             }
+        }
+    }
+
+    #[test]
+    fn gpu_copy_walks_keeps_validity() {
+        let f = Format::new(4, 4, 4).unwrap();
+        let mut g = GpuSearch::new(&Scheme::naive(f), params(0, 1000, 4)).unwrap();
+        g.step(20_000).unwrap();
+        let br = g.best_ranks().unwrap();
+        let src = (0..br.len()).min_by_key(|&i| br[i]).unwrap() as i32;
+        let pairs: Vec<(i32, i32)> = (0..64).filter(|&w| w != src).map(|w| (w, src)).collect();
+        g.copy_walks(&pairs).unwrap();
+        let br2 = g.best_ranks().unwrap();
+        assert!(br2.iter().all(|&r| r == br[src as usize]));
+        g.step(20_000).unwrap();
+        for w in 0..64 {
+            g.best_scheme(w).unwrap().verify().unwrap();
         }
     }
 

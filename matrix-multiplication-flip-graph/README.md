@@ -13,6 +13,10 @@ Stage 0/1 in progress: GPU engine development (Rust host + CUDA kernels). See `G
   On the RTX 4090 the Medley et al. kernel runs at about 1.0-1.1e9 F2 flips/s (3x3..7x7) and reaches
   `<4,4,4>`:47 from the naive scheme in 10-60 s (5 seeds). The Rust core `code/fmm` (verifier, CPU walker)
   reaches 47 on CPU in 47-99 s (2 seeds, shared CPU), using several times fewer total flips; this is a hypothesis to test.
+* Own GPU engine (`code/fmm`, Rust + CUDA): runs [v1](runs/20261128T0040Z-gpu-kernel-v1/report.md),
+  [v2](runs/20261128T0130Z-gpu-kernel-v2-groups/report.md), [`<5,5,5>` 300 s](runs/20261128T0200Z-gpu-555-300s/report.md),
+  [elite pool + live-slot probing](runs/20261128T0245Z-gpu-elite-pool/report.md). On the same RTX 4090:
+  `<4,4,4>`:47 in a median of 7 s vs 33 s for the ALENEX kernel; `<5,5,5>` reaches rank 103/104 in 300 s vs 106/108.
 * Supplied survey: [`docs/Matrix Multiplication Flip-Graph SOTA.md`](docs/Matrix%20Multiplication%20Flip-Graph%20SOTA.md)
   (the PDF copy is kept locally only; see `input-manifest.json`).
 

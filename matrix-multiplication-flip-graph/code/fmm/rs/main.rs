@@ -10,7 +10,9 @@
 //!   --plateau L --slack S --seed X --out DIR (walk/gpu: improvements are written there)
 //! gpu options: --walks W (default 4096) --plus-denom N (0 = off) --launch-steps N (steps per
 //!   walk per kernel launch, default 200000); --plateau 0 disables plateau-triggered plus;
-//!   --flags F: bit 0 full settle after every move (default 1), bit 1 group reductions.
+//!   --flags F: bit 0 full settle after every move (default 1), bit 1 group reductions;
+//!   --pool-delta D (0 = off): every --pool-every launches, walks whose best rank exceeds the
+//!   global best by more than D restart from the best scheme of a random walk at the global best.
 
 use fmm::scheme::{Format, Scheme, Term};
 use fmm::walk::{WalkParams, WalkStats, Walker};
@@ -37,6 +39,8 @@ struct Opts {
     plus_denom: u32,
     launch_steps: u64,
     flags: u32,
+    pool_delta: usize,
+    pool_every: u64,
 }
 
 fn parse_opts(args: &[String]) -> Opts {
@@ -54,6 +58,8 @@ fn parse_opts(args: &[String]) -> Opts {
         plus_denom: 0,
         launch_steps: 200_000,
         flags: 1,
+        pool_delta: 0,
+        pool_every: 1,
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -76,6 +82,8 @@ fn parse_opts(args: &[String]) -> Opts {
             "--plus-denom" => o.plus_denom = num(val()) as u32,
             "--launch-steps" => o.launch_steps = num(val()),
             "--flags" => o.flags = num(val()) as u32,
+            "--pool-delta" => o.pool_delta = num(val()) as usize,
+            "--pool-every" => o.pool_every = num(val()),
             "--out" => o.out = Some(val().into()),
             "--start" => o.start = Some(val()),
             "--format" => o.format = Some(Format::parse(&val()).unwrap_or_else(|e| die(e))),
@@ -247,9 +255,22 @@ fn gpu_main(args: &[String]) {
     let mut last: fmm::gpu::GpuCounters;
     let mut launches = 0u64;
     let mut time_to_target = None;
+    let mut pool_rng = fmm::rng::Rng::new(o.seed ^ 0x9001);
+    let mut pool_copies = 0u64;
     loop {
         let r = g.step(o.launch_steps).unwrap_or_else(|e| die(format!("gpu step: {e}")));
         launches += 1;
+        if o.pool_delta > 0 && launches % o.pool_every == 0 {
+            let br = g.best_ranks().unwrap_or_else(|e| die(e));
+            let gmin = *br.iter().min().unwrap();
+            let elites: Vec<i32> = (0..br.len() as i32).filter(|&w| br[w as usize] == gmin).collect();
+            let pairs: Vec<(i32, i32)> = (0..br.len() as i32)
+                .filter(|&w| br[w as usize] as usize > gmin as usize + o.pool_delta)
+                .map(|w| (w, elites[pool_rng.below(elites.len())]))
+                .collect();
+            pool_copies += pairs.len() as u64;
+            g.copy_walks(&pairs).unwrap_or_else(|e| die(e));
+        }
         kernel_ms += r.kernel_ms as f64;
         last = r.counters;
         if r.best_rank < best {
@@ -283,11 +304,11 @@ fn gpu_main(args: &[String]) {
     let ks = kernel_ms / 1e3;
     println!(
         "{{\"cmd\":\"gpu\",\"format\":\"{}\",\"start_rank\":{},\"best_rank\":{},\"target\":{},\"time_to_target_s\":{},\"seconds\":{:.3},\
-\"kernel_seconds\":{:.3},\"launches\":{},\"walks\":{},\"slots\":{},\"probes\":{},\"plateau\":{},\"plus_denom\":{},\"slack\":{},\"flags\":{},\"seed\":{},\
+\"kernel_seconds\":{:.3},\"launches\":{},\"walks\":{},\"slots\":{},\"probes\":{},\"plateau\":{},\"plus_denom\":{},\"slack\":{},\"flags\":{},\"pool_delta\":{},\"pool_every\":{},\"pool_copies\":{},\"seed\":{},\
 \"flips\":{},\"misses\":{},\"plus\":{},\"resets\":{},\"reductions\":{},\"groups\":{},\"flips_per_s\":{:.0},\"steps_per_s\":{:.0}}}",
         start.fmt, start.rank(), best, o.target,
         time_to_target.map_or("null".to_string(), |t| format!("{t:.3}")),
-        el, ks, launches, o.walks, g.slots, p.probes, p.plateau, p.plus_denom, p.slack, p.flags, o.seed,
+        el, ks, launches, o.walks, g.slots, p.probes, p.plateau, p.plus_denom, p.slack, p.flags, o.pool_delta, o.pool_every, pool_copies, o.seed,
         c.flips, c.misses, c.plus, c.resets, c.reductions, c.groups,
         c.flips as f64 / ks, (c.flips + c.misses) as f64 / ks
     );

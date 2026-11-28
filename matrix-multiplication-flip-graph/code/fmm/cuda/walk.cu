@@ -147,13 +147,14 @@ __device__ __forceinline__ Tri<F> bcast_term(const F (&t)[S][3], int s, int L) {
   return Tri<F>{__shfl_sync(kFull, x.a, L), __shfl_sync(kFull, x.b, L), __shfl_sync(kFull, x.c, L)};
 }
 
+// Bit i set iff slot i holds a term.
 template <typename F, int S>
-__device__ __forceinline__ int first_empty(const F (&t)[S][3]) {
-  int r = -1;
+__device__ __forceinline__ uint32_t live_mask(const F (&t)[S][3]) {
+  uint32_t m = 0;
 #pragma unroll
-  for (int i = S - 1; i >= 0; --i)
-    if ((t[i][0] | t[i][1] | t[i][2]) == 0) r = i;
-  return r;
+  for (int i = 0; i < S; ++i)
+    if ((t[i][0] | t[i][1] | t[i][2]) != 0) m |= 1u << i;
+  return m;
 }
 
 template <typename F, int S, bool kFullSettle, bool kUseGroups>
@@ -169,6 +170,9 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
   for (int s = 0; s < S; ++s)
 #pragma unroll
     for (int c = 0; c < 3; ++c) t[s][c] = st.terms[base + (s * 3 + c) * 32 + lane];
+  // Live-slot mask: probes and plus transitions only sample occupied slots.
+  uint32_t live = live_mask(t);
+  constexpr uint32_t kAllSlots = (S >= 32) ? 0xffffffffu : ((1u << S) - 1u);
 
   unsigned long long ls = st.lane_rng[w * 32 + lane];
   unsigned long long ws = st.warp_rng[w];
@@ -186,7 +190,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       const Tri<F> q = bcast_term(t, s, L);
       if ((q.a | q.b | q.c) == 0) return;  // empty slot
       if (q.a == 0 || q.b == 0 || q.c == 0) {
-        if (lane == L) set_term(t, s, Tri<F>{0, 0, 0});
+        if (lane == L) { set_term(t, s, Tri<F>{0, 0, 0}); live &= ~(1u << s); }
         --rank;
         ++cnt.reductions;
         return;
@@ -206,7 +210,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       const int z = __ffs(hb) - 1;
       const int hz = __shfl_sync(kFull, h, z);
       const int gz = __shfl_sync(kFull, g, z);
-      if (lane == L) set_term(t, s, Tri<F>{0, 0, 0});
+      if (lane == L) { set_term(t, s, Tri<F>{0, 0, 0}); live &= ~(1u << s); }
       if (lane == z) xorc(t, hz, gz, q.get(gz));
       --rank;
       ++cnt.reductions;
@@ -220,7 +224,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
   auto zero_fix = [&](int L, int s) {
     const Tri<F> q = bcast_term(t, s, L);
     if ((q.a | q.b | q.c) != 0 && (q.a == 0 || q.b == 0 || q.c == 0)) {
-      if (lane == L) set_term(t, s, Tri<F>{0, 0, 0});
+      if (lane == L) { set_term(t, s, Tri<F>{0, 0, 0}); live &= ~(1u << s); }
       --rank;
       ++cnt.reductions;
     }
@@ -276,7 +280,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
         const int my_idx = __popc(G & ((1u << lane) - 1u));
         const bool upd = in_g && lane != lk && ((dep >> my_idx) & 1u);
         if (upd) xorc(t, s_own, f, wk);
-        if (lane == lk) set_term(t, s_own, Tri<F>{0, 0, 0});
+        if (lane == lk) { set_term(t, s_own, Tri<F>{0, 0, 0}); live &= ~(1u << s_own); }
         --rank;
         ++cnt.groups;
         // members whose f-component changed may now have a zero factor or new coincidences
@@ -308,31 +312,43 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
     for (int s = 0; s < S; ++s)
 #pragma unroll
       for (int c = 0; c < 3; ++c) t[s][c] = st.best_terms[base + (s * 3 + c) * 32 + lane];
+    live = live_mask(t);
     rank = best;
     ++cnt.resets;
   };
 
   auto do_plus = [&]() -> bool {
     if (rank + 1 > best + slack) return false;
-    const int my_empty = first_empty(t);
-    const uint32_t has_empty = __ballot_sync(kFull, my_empty >= 0);
-    if (!has_empty) return false;
+    const int nl = __popc(live);
+    const uint32_t has_empty = __ballot_sync(kFull, nl < S);
+    const uint32_t nonempty = __ballot_sync(kFull, nl > 0);
+    if (!has_empty || !nonempty) return false;
     for (int tries = 0; tries < 8; ++tries) {
-      const int L1 = static_cast<int>(below(ws, 32)), s1 = static_cast<int>(below(ws, S));
-      const int L2 = static_cast<int>(below(ws, 32)), s2 = static_cast<int>(below(ws, S));
+      // two random live terms (only occupied slots are sampled)
+      const int L1 = pick(nonempty, ws);
+      const uint32_t m1 = __shfl_sync(kFull, live, L1);
+      const int s1 = nth_bit(m1, static_cast<int>(below(ws, __popc(m1))));
+      const int L2 = pick(nonempty, ws);
+      const uint32_t m2 = __shfl_sync(kFull, live, L2);
+      const int s2 = nth_bit(m2, static_cast<int>(below(ws, __popc(m2))));
       if (L1 == L2 && s1 == s2) continue;
       const Tri<F> x = bcast_term(t, s1, L1), y = bcast_term(t, s2, L2);
-      if (x.a == 0 || y.a == 0) continue;
       if (x.a == y.a || x.b == y.b || x.c == y.c) continue;
       const int P = static_cast<int>(below(ws, 3)), Q = (P + 1) % 3, R = (P + 2) % 3;
       // mid[P] = y[P], mid[Q] = x[Q]+y[Q], mid[R] = x[R]
       auto midc = [&](int c) { return c == P ? y.get(c) : (c == Q ? (x.get(c) ^ y.get(c)) : x.get(c)); };
       const Tri<F> mid{midc(0), midc(1), midc(2)};
-      const int E = __ffs(has_empty) - 1;
-      const int hE = __shfl_sync(kFull, my_empty, E);
+      // Destination: an empty slot in a least-loaded lane, avoiding L1 and L2 when possible
+      // (terms in the same lane never meet in a probe, and mid shares factors with x and y).
+      uint32_t cand = has_empty & ~((1u << L1) | (1u << L2));
+      if (!cand) cand = has_empty;
+      const int load = ((cand >> lane) & 1u) ? nl : 99;
+      const int min_load = __reduce_min_sync(kFull, load);
+      const int E = pick(__ballot_sync(kFull, load == min_load), ws);
+      const int hE = __shfl_sync(kFull, __ffs(~live & kAllSlots) - 1, E);
       if (lane == L1) xorc(t, s1, P, y.get(P));  // x[P] += y[P]
       if (lane == L2) xorc(t, s2, R, x.get(R));  // y[R] += x[R]
-      if (lane == E) set_term(t, hE, mid);
+      if (lane == E) { set_term(t, hE, mid); live |= 1u << hE; }
       ++rank;
       ++cnt.plus;
       touch(L1, s1);
@@ -354,8 +370,9 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
     bool flipped = false;
     for (uint32_t k = 0; k < p.probes; ++k) {
       const int d = static_cast<int>(below(ws, 3));
-      const int s = static_cast<int>(below(ls, S));
-      const F v = getc(t, s, d);
+      const int nl = __popc(live);
+      const int s = nl ? nth_bit(live, static_cast<int>(below(ls, nl))) : 0;
+      const F v = nl ? getc(t, s, d) : F(0);
       // every member of a match class with v != 0 has the same non-zero v: no zero filter needed
       const uint32_t m = __match_any_sync(kFull, v);
       const uint32_t cand = __ballot_sync(kFull, v != 0 && (m & (m - 1)) != 0);
@@ -440,6 +457,26 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
     c.reductions += cnt.reductions;
     c.groups += cnt.groups;
     st.counters[w] = c;
+  }
+}
+
+// Elite pool support: walk pairs[i].x becomes a copy of walk pairs[i].y's best scheme
+// (current and best state, rank, plateau counter reset). Destinations and sources are disjoint.
+template <typename F>
+__global__ void copy_walks_kernel(DevState<F> st, int S, const int2* pairs, int n) {
+  const int i = blockIdx.x;
+  if (i >= n) return;
+  const int dst = pairs[i].x, src = pairs[i].y;
+  const size_t per = static_cast<size_t>(S) * 3 * 32;
+  for (size_t c = threadIdx.x; c < per; c += blockDim.x) {
+    const F v = st.best_terms[src * per + c];
+    st.terms[dst * per + c] = v;
+    st.best_terms[dst * per + c] = v;
+  }
+  if (threadIdx.x == 0) {
+    st.rank[dst] = st.best_rank[src];
+    st.best_rank[dst] = st.best_rank[src];
+    st.since[dst] = 0;
   }
 }
 
@@ -668,6 +705,28 @@ int fg_get_best(void* handle, int walk, uint64_t* out, uint32_t cap, uint32_t* n
     }
   delete[] buf;
   *n = k;
+  return 0;
+}
+
+// Best rank of every walk (out has `walks` entries).
+int fg_best_ranks(void* handle, int* out) {
+  Handle* h = static_cast<Handle*>(handle);
+  CK(cudaMemcpy(out, h->best_rank, h->p.walks * sizeof(int), cudaMemcpyDeviceToHost));
+  return 0;
+}
+
+// pairs: n (dst, src) walk index pairs, flattened.
+int fg_copy_walks(void* handle, const int* pairs, int n) {
+  Handle* h = static_cast<Handle*>(handle);
+  if (n <= 0) return 0;
+  int2* d = nullptr;
+  CK(cudaMalloc(&d, n * sizeof(int2)));
+  CK(cudaMemcpy(d, pairs, n * sizeof(int2), cudaMemcpyHostToDevice));
+  if (h->p.wide) copy_walks_kernel<uint64_t><<<n, 128>>>(dev_state<uint64_t>(h), h->S, d, n);
+  else copy_walks_kernel<uint32_t><<<n, 128>>>(dev_state<uint32_t>(h), h->S, d, n);
+  CK(cudaGetLastError());
+  CK(cudaDeviceSynchronize());
+  CK(cudaFree(d));
   return 0;
 }
 

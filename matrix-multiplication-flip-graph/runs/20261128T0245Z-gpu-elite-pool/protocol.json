@@ -1,0 +1,16 @@
+{
+ "run_id": "20261128T0245Z-gpu-elite-pool",
+ "purpose": "Test two changes suggested by an external code review: (1) an elite pool between launches (walks far above the global best restart from a global-best walk), (2) stage B: probing only live slots and a fixed plus transition (sample live terms only; place the new term in a least-loaded lane other than L1/L2)",
+ "started_utc": "2026-11-28T02:45Z",
+ "binaries": {
+   "stageA": "work/builds/cargo-target (commit f572435d9 + elite pool host code; kernel = stage A)",
+   "stageB": "work/builds/cargo-v3 (stage A + live-slot mask + do_plus fix + elite pool)"
+ },
+ "policy": "--probes 4 --plus-denom 4 --plateau 1000 --slack 4 --flags 1, 4096 walks, 200000 steps per launch",
+ "pool": "--pool-delta D --pool-every N: every N launches, walks with best rank > global best + D copy the best scheme of a random walk at the global best",
+ "experiments": [
+   "<5,5,5> best rank after 300 s: stageA pool-d2-e5, stageA pool-d1-e10, stageA-nopool, stageB-nopool, stageB-pool-d2-e5 (seeds 1-2)",
+   "<4,4,4> time to 47 (cap 120 s): stageB-f1 seeds 1-5"
+ ],
+ "comparisons": ["run 20261128T0200Z (ALENEX 106/108, v2 no pool 107/107)", "run 20261128T0130Z combo-f1 (4x4 -> 47 median 6.6 s)"]
+}
