@@ -75,4 +75,23 @@ Measured while a GPU harvest used 8 CPU threads (noisy; old and new runs interle
 
 ## Quality runs
 
-Pending (queued): `<4,4,4>` ZT time to 49 (3 seeds), `<5,5,5>` F2 best rank after 300 s (2 seeds).
+`<5,5,5>` F2, best rank after 300 s ([`results/quality-555-300s.jsonl`](results/quality-555-300s.jsonl)):
+
+| variant | seed 1 | seed 2 | mean |
+|---|---|---|---|
+| v4 | 105 | 104 | 104.5 |
+| v5 + smem | **102** | 104 | **103.0** |
+| v5 + cyclic + smem | 104 | 103 | 103.5 |
+
+`<4,4,4>` ZT, time to rank 49 (120 s cap; [`results/quality-zt444-to49.jsonl`](results/quality-zt444-to49.jsonl)):
+
+| variant | seed 1 | seed 2 | seed 3 | median |
+|---|---|---|---|---|
+| v4 | 37.8 s | 30.5 s | 60.6 s | 37.8 s |
+| v5 + smem | 37.0 s | 49.9 s | 25.8 s | 37.0 s |
+| v5 + cyclic + smem | 42.3 s | 51.8 s | 24.1 s | 42.3 s |
+
+* Measured: the faster kernel is not worse in either test; on `<5,5,5>` it is 1-1.5 ranks better
+  on average at 300 s (2 seeds). On `<4,4,4>` ZT the seed spread (24-61 s) exceeds the differences;
+  seeds 4-10 are queued for v4 vs shared memory.
+* Cyclic probe modes: no gain in throughput or in these quality runs.
