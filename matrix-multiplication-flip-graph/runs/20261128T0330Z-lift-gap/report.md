@@ -104,3 +104,47 @@ Rank 47 was reached after 6.6 s; all 159,795 harvested schemes were tested (none
   that are intrinsically characteristic-2, consistent with 49 being the best integer rank and 48
   being known over Q only with the coefficient 1/2. Limitation: one seed and one walk policy; the
   walk samples the component reachable from the naive scheme, which may not cover all rank-48 F2 schemes.
+
+### P1: rank-60 F2 plateau of `<4,4,5>` around the Kauers-Moosbauer scheme, pure flips
+
+Start: the F2-only `<4,4,5>`:60 scheme (Kauers-Moosbauer 2023, `445-60-mod2.exp`, via matmulcatalog;
+it fails the mod-4 test itself). `fmm gpu --start <it> --seconds 1200 --seed 11 --probes 4 --plus-denom 0
+--plateau 0 --slack 1 --flags 1 --harvest 60 --harvest-every 2 --lift-threads 8 --hensel-rank 60`.
+Summary: [`results/plateau60-flips-summary.json`](results/plateau60-flips-summary.json).
+
+* 4096 walks made only flips (1.42e9 flips/s) and stayed on the rank-60 plateau; no rank 59 appeared.
+* 174,800 distinct rank-60 F2 schemes were lift-tested (the lift workers, 8 CPU threads at about
+  145 schemes/s, were the bottleneck: 4.0e6 offers were deferred because the queue was full).
+* **None** passes the first-order 2-adic test, so none lifts to Z or to Q with odd denominators.
+
+Interpretation (hypothesis): the flip component of the known F2 rank-60 scheme is a characteristic-2
+island. Since liftability is not invariant under flips in general (H1: liftable rank-61 schemes have
+liftable flip neighbours; the smoke run mixes liftable and non-liftable schemes along one walk), the
+complete absence over 1.7e5 schemes suggests an invariant of this component rather than low density.
+
+### D1: how liftability changes along random F2 flips (`fmm liftdecay`, CPU)
+
+`fmm liftdecay START 64 2 4`: 64 independent CPU walks per start, flips only (no plus, reductions
+allowed but none occurred), the general and ternary mod-4 tests plus the exact ternary lift after
+1, 2, 4, ..., 4096 flips. Raw: [`results/liftdecay/`](results/liftdecay/).
+
+| start (F2) | rank | walks with ternary lift after 1 / 16 / 256 / 4096 flips | general mod 4 after 1 / 4096 |
+|---|---|---|---|
+| image of AlphaEvolve ZT `<4,4,5>`:61 | 61 | 64 / 64 / 64 / 64 | 64 / 64 |
+| harvested liftable scheme `80ccbbce` | 63 | 61 / 43 / 19 / 8 | 64 / 64 |
+| harvested general-only scheme `1b6f5723` | 63 | 0 / 0 / 0 / 0 | 64 / 64 |
+| harvested general-only scheme `f0b5d5b5` | 63 | 0 / 0 / 0 / 0 | 59 / 3 |
+| Kauers-Moosbauer F2 `<4,4,5>`:60 | 60 | 0 / 0 / 0 / 0 | 0 / 0 |
+| our F2 `<4,4,4>`:47 | 47 | 0 / 0 / 0 / 0 | 0 / 0 |
+
+(An earlier 128-walk run from the AlphaEvolve image gave 128/128 at every checkpoint.)
+
+* Measured: liftability is **not** a flip invariant in general (the liftable rank-63 scheme loses its
+  ternary lift on 56 of 64 walks within 4096 flips; general mod-4 liftability can also be lost).
+* Measured: it can be very stable: every scheme within 4096 random flips of the AlphaEvolve rank-61
+  image still has an exact ternary lift.
+* Measured: from the non-liftable starts (including the F2 records) no walk ever gained a lift.
+* Consequence: the GPU plateau walk P1 (0 of 174,800 at rank 60) and H3 (0 of 159,720 at rank 47-48)
+  are consistent with "loss is possible, gain is rare or impossible". A liftable rank-60 scheme has to
+  be reached from liftable territory through a reduction that keeps liftability, not by flips on a
+  non-liftable plateau.

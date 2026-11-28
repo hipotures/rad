@@ -83,7 +83,9 @@ impl Harvester {
                         let t1 = Instant::now();
                         let gen4 = fmm::lift::general_mod4(&s);
                         let fp = s.fingerprint();
-                        let r = fmm::lift::ternary_lift(&s, budget, fp);
+                        // A ternary lift is a special 2-adic lift (d = sign bits on the support, 0
+                        // elsewhere), so failing the general mod-4 test rules it out as well.
+                        let r = if gen4 { fmm::lift::ternary_lift(&s, budget, fp) } else { fmm::lift::LiftReport::default() };
                         let name = format!("{}_r{}_{fp:016x}", s.fmt, s.rank());
                         let hj = if gen4 && s.rank() <= hensel_rank {
                             let h = hensel_json(&s, Some(&dir.join("lifted")), &name);
@@ -414,6 +416,59 @@ fn main() {
                     "{{\"file\":\"{f}\",\"format\":\"{}\",\"rank\":{},\"general_mod4\":{g},\"hensel\":{hj},\"ternary_mod4\":{},\"vars\":{},\"equations\":{},\"dim\":{},\"hard_positions\":{},\"best_violations\":{},\"exhaustive\":{},\"lifted\":{},\"seconds\":{:.3}}}",
                     s.fmt, s.rank(), r.mod4_consistent, r.vars, r.equations, r.dim, r.hard_positions,
                     if r.mod4_consistent { r.best_violations as i64 } else { -1 }, r.exhaustive, r.lifted.is_some(), t0.elapsed().as_secs_f64()
+                );
+            }
+        }
+        "liftdecay" => {
+            // fmm liftdecay START.scheme.txt WALKS SEED THREADS: independent flip-only CPU walks from
+            // an F2 scheme; at flip counts 1,2,4,...,4096 each walk's scheme gets the general mod-4
+            // and ternary mod-4 tests. One JSON line per checkpoint (pass counts over walks).
+            let f = args.get(2).unwrap_or_else(|| die("liftdecay START WALKS SEED THREADS"));
+            let walks: usize = args.get(3).and_then(|x| x.parse().ok()).unwrap_or(64);
+            let seed: u64 = args.get(4).and_then(|x| x.parse().ok()).unwrap_or(1);
+            let threads: usize = args.get(5).and_then(|x| x.parse().ok()).unwrap_or(4);
+            let text = std::fs::read_to_string(f).unwrap_or_else(|e| die(format!("{f}: {e}")));
+            let start = Scheme::parse(&text).and_then(|s| s.verify().map(|_| s)).unwrap_or_else(|e| die(e));
+            let checkpoints: Vec<u64> = (0..13).map(|i| 1u64 << i).collect();
+            let results = Arc::new(Mutex::new(vec![[0u64; 5]; checkpoints.len()])); // walks, gen4, tern4, rank_sum, exact ternary lift
+            let next = Arc::new(AtomicUsize::new(0));
+            std::thread::scope(|sc| {
+                for _ in 0..threads {
+                    let (results, next, start, checkpoints) = (results.clone(), next.clone(), start.clone(), checkpoints.clone());
+                    sc.spawn(move || {
+                        let p = WalkParams { probes: 64, plateau: u64::MAX, slack: 0 };
+                        loop {
+                            let w = next.fetch_add(1, Ordering::Relaxed);
+                            if w >= walks {
+                                break;
+                            }
+                            let mut walker = Walker::new(&start, seed.wrapping_mul(0x9E37_79B9).wrapping_add(w as u64));
+                            let mut best = walker.terms.clone();
+                            let mut done = 0u64;
+                            for (ci, &c) in checkpoints.iter().enumerate() {
+                                while walker.stats.flips < c && done < 64 * c {
+                                    walker.run(1, &p, &mut best, 0, |_| {});
+                                    done += 1;
+                                }
+                                let s = walker.scheme(start.fmt);
+                                let g = fmm::lift::general_mod4(&s);
+                                let tl = if g { fmm::lift::ternary_lift(&s, 1 << 16, 1) } else { fmm::lift::LiftReport::default() };
+                                let t = tl.mod4_consistent;
+                                let mut r = results.lock().unwrap();
+                                r[ci][0] += 1;
+                                r[ci][1] += g as u64;
+                                r[ci][2] += t as u64;
+                                r[ci][3] += s.rank() as u64;
+                                r[ci][4] += tl.lifted.is_some() as u64;
+                            }
+                        }
+                    });
+                }
+            });
+            for (ci, r) in results.lock().unwrap().iter().enumerate() {
+                println!(
+                    "{{\"start\":\"{f}\",\"flips\":{},\"walks\":{},\"general_mod4\":{},\"ternary_mod4\":{},\"ternary_lift\":{},\"mean_rank\":{:.2}}}",
+                    checkpoints[ci], r[0], r[1], r[2], r[4], r[3] as f64 / r[0].max(1) as f64
                 );
             }
         }
