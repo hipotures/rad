@@ -4,7 +4,8 @@
  "started_utc": "2026-11-28T07:35Z",
  "code": {
   "baseline": "work/builds/cargo-v4 = commit 84f8b168b (register storage, random probe modes)",
-  "candidate": "work/builds/cargo-v5 = commit e287fd197 (pair fast path always on; flags bit 2 cyclic probe modes; flags bit 3 shared-memory term storage; allocation-free CPU walker)"
+  "candidate": "work/builds/cargo-v5 = commit e287fd197 (pair fast path always on; flags bit 2 cyclic probe modes; flags bit 3 shared-memory term storage; allocation-free CPU walker)",
+  "v6": "work/builds/cargo-v6* = commit 52821cdad; build variants via FMM_NVCC_DEFS: v6 (none), v6-wpb2 (-DFMM_WPB=2), v6-wpb8 (-DFMM_WPB=8), v6-minb12 (-DFMM_MINBLOCKS=12), v6-lean (-DFMM_LEAN_RNG), v6-compact (-DFMM_COMPACT), v6-compact-lean (both), v6-subsets (-DFMM_GROUP_SUBSETS); runtime flag 16 = lane shuffle"
  },
  "hardware": "RTX 4090 (exclusive; runs one at a time via code/gpu_queue.sh); host CPU shared with another VM",
  "correctness": [
@@ -15,7 +16,14 @@
   "throughput": "code/bench_variants.sh results/throughput.jsonl 30 1 with variants v4 (cargo-v4, flags 1), v5 (flags 1), v5-smem (9), v5-cyc (5), v5-cyc-smem (13); cases 4x4x4, 5x5x5, 6x6x6, 7x7x7 F2 with --probes 4 --plus-denom 4 --plateau 1000 --slack 4; 4x4x5, 4x5x6 ZT with --probes 4 --plus-denom 0 --plateau 50000 --slack 4; 4096 walks, naive start, seed 1",
   "quality_zt444": "code/bench_variants.sh results/quality-zt444-to49.jsonl 120 '1 2 3', variants v4, v5-smem, v5-cyc-smem, case 4x4x4 ZT --target 49 (ZT policy above)",
   "quality_555": "code/bench_variants.sh results/quality-555-300s.jsonl 300 '1 2', variants v4, v5-smem, v5-cyc-smem, case 5x5x5 F2 (F2 policy above)",
-  "cpu_walker": "fmm walk --start {4x4x4,5x5x5,6x6x6} --threads 1 --seconds 15 --seed 1 --probes 16 --plateau 100000 --slack 2, cargo-v4 binary (HashMap index) vs cargo-v5 (results/cpu-before.jsonl, cpu-after.jsonl); 4x4x4 seeds 1-5 rechecked for 8 s each"
+  "cpu_walker": "fmm walk --start {4x4x4,5x5x5,6x6x6} --threads 1 --seconds 15 --seed 1 --probes 16 --plateau 100000 --slack 2, cargo-v4 binary (HashMap index) vs cargo-v5 (results/cpu-before.jsonl, cpu-after.jsonl); 4x4x4 seeds 1-5 rechecked for 8 s each",
+  "throughput2": "code/bench_variants.sh results/throughput2.jsonl 30 1, variants v6, v6-wpb2, v6-wpb8, v6-lean, v6-compact, v6-minb12 (flags 9) and v6-shuffle (flags 25), same 6 cases as throughput",
+  "walks": "code/bench_variants.sh results/walks.jsonl 20 1, v6 flags 9 with --walks 2048..10240 and v6-minb12 with 4096/6144; cases 4x4x4, 5x5x5, 6x6x6 F2, 4x4x5 ZT",
+  "groups": "code/bench_variants.sh results/groups.jsonl 30 1: v6 flags 1 vs v6 flags 3 (Gaussian groups) vs v6-subsets flags 3; 5x5x5, 6x6x6, 7x7x7 F2",
+  "group_identity": "code/ab_identity.sh v6 v6-subsets --launches 5 --launch-steps 50000 --seed 7 on 5 (format, flags) cases (results/group-subsets-identity.jsonl)",
+  "throughput3": "code/bench_variants.sh results/throughput3.jsonl 30 1: v6, v6-compact, v6-compact-lean (flags 9), 6 cases",
+  "quality_zt444_more": "seeds 4-10 for v4 and v6-smem; seeds 1-10 for v6-compact-lean (same file)",
+  "tests_v6": "cargo test in cargo-v6, cargo-v6-lean (16/16 pass) and cargo-v6-compact (15/16: gpu_smem_matches_registers fails by design since compaction remaps slots; gpu_settle_invariant_holds passes); cargo-v6-compact-lean gpu_settle_invariant_holds passes"
  },
  "registers": "cuobjdump --dump-resource-usage of libfmmgpu.a for both builds (results/registers.txt)"
 }

@@ -92,6 +92,102 @@ Measured while a GPU harvest used 8 CPU threads (noisy; old and new runs interle
 | v5 + cyclic + smem | 42.3 s | 51.8 s | 24.1 s | 42.3 s |
 
 * Measured: the faster kernel is not worse in either test; on `<5,5,5>` it is 1-1.5 ranks better
-  on average at 300 s (2 seeds). On `<4,4,4>` ZT the seed spread (24-61 s) exceeds the differences;
-  seeds 4-10 are queued for v4 vs shared memory.
+  on average at 300 s (2 seeds).
+
+`<4,4,4>` ZT time to 49 over seeds 1-10 (same file):
+
+| variant | median | mean | faster than v4 (paired) |
+|---|---|---|---|
+| v4 | 42.0 s | 42.2 s | - |
+| v5/v6 + smem | **31.0 s** | **32.4 s** | **9 of 10** (sign test p = 0.02) |
+| v6 compaction + lean RNG + smem | 36.9 s | 37.1 s | 6 of 10 (3 of 10 against smem alone) |
+
+* Measured: shared memory cuts the median time to 49 by 26% (more than its 20% throughput gain on
+  ZT). Compaction + lean RNG add 14% throughput on top but did not shorten the time to target in
+  these 10 seeds (not significant either way, p = 0.34 against smem alone); a split run (compaction
+  alone, lean RNG alone, 10 seeds each) is queued to see whether one of them changes the walk.
 * Cyclic probe modes: no gain in throughput or in these quality runs.
+
+## Part 2: every remaining item of the review, checked (build v6, commit 52821cdad)
+
+All variants below use shared-memory storage (`--flags 9`) unless stated; one seed, 30 s, naive
+start, 4096 walks, same policies as above. Raw: [`results/throughput2.jsonl`](results/throughput2.jsonl),
+[`results/throughput3.jsonl`](results/throughput3.jsonl), [`results/walks.jsonl`](results/walks.jsonl),
+[`results/groups.jsonl`](results/groups.jsonl), registers in
+[`results/registers-v6-variants.txt`](results/registers-v6-variants.txt).
+
+### Throughput of the variants, flips/s relative to v6 (shared memory)
+
+| variant (review item) | `<4,4,4>` | `<5,5,5>` | `<6,6,6>` | `<7,7,7>` | `<4,4,5>` ZT | `<4,5,6>` ZT |
+|---|---|---|---|---|---|---|
+| v6 (flips/s) | 1.75e9 | 1.83e9 | 1.41e9 | 0.73e9 | 1.02e9 | 0.86e9 |
+| 2 warps/block (2) | 1.01 | 0.99 | 1.00 | 1.00 | 1.00 | 1.00 |
+| 8 warps/block (2) | 1.02 | 1.03 | 1.00 | 0.99 | 1.01 | 1.01 |
+| `__launch_bounds__(128, 12)`, 40 registers (2) | 0.99 | 0.99 | 0.89 | 0.84 | 0.98 | 0.80 |
+| lean RNG (6) | 1.08 | 1.07 | 1.04 | 1.02 | 1.05 | 1.05 |
+| live-slot compaction (3) | 1.23 | 1.15 | 1.08 | 1.08 | 1.08 | 1.08 |
+| **compaction + lean RNG** | **1.30** | **1.26** | **1.13** | **1.12** | **1.14** | **1.14** |
+| lane shuffle every 1024 steps (9) | 1.05 | 1.00 | 0.99 | 1.00 | 1.00 | 1.00 |
+
+Compaction + lean RNG against the original v4 kernel: 1.75x, 2.15x, 2.25x, 1.69x, 1.35x, 1.40x.
+
+### Walks per launch (review item 2: fit `--walks` to SM waves)
+
+Occupancy from `cudaOccupancyMaxActiveBlocksPerMultiprocessor` (now in the summary JSON): u32
+shared-memory kernels hold 10 blocks of 4 warps per SM (48 registers), so one wave is 5,120 walks and
+the default 4,096 fills 80%; u64 S = 7 is limited by shared memory (4 blocks, 2,048 walks per wave);
+ZT S = 3 by registers (6 blocks, 3,072 walks).
+
+| walks | `<4,4,4>` flips/s (rank) | `<5,5,5>` flips/s (rank) | `<6,6,6>` flips/s | `<4,4,5>` ZT flips/s (rank) |
+|---|---|---|---|---|
+| 2048 | 1.28e9 (47) | 1.42e9 (109) | 1.39e9 | 0.96e9 (74) |
+| 4096 | 1.81e9 (47) | 1.84e9 (111) | 1.41e9 | 1.02e9 (74) |
+| 5120 | 2.01e9 (47) | 1.89e9 (112) | 1.30e9 | 1.10e9 (74) |
+| 6144 | 2.00e9 (47) | 1.90e9 (113) | 1.42e9 | 1.13e9 (74) |
+| 8192 | 2.19e9 (47) | 2.04e9 (114) | 1.43e9 | 1.14e9 (75) |
+| 10240 | 2.27e9 (47) | 2.14e9 (115) | 1.44e9 | 1.16e9 (76) |
+
+* Measured: filling the wave (4,096 -> 5,120) gives +11% on `<4,4,4>`; more walks keep adding total
+  flips/s (latency hiding), but each walk gets fewer steps in the same time, and the best rank after
+  30 s gets worse (`<5,5,5>`: 111 -> 115, ZT: 74 -> 76). The walk count is a trade-off between
+  breadth and depth, not a free gain; 4,096 is kept as the default.
+
+### Groups (review item 7)
+
+| `--flags` | `<5,5,5>` flips/s (rank) | `<6,6,6>` | `<7,7,7>` |
+|---|---|---|---|
+| 1 (settle, no groups; registers) | 1.10e9 (112) | 0.72e9 (212) | 0.49e9 (342) |
+| 3, Gaussian elimination | 1.01e9 (114) | 0.66e9 (213) | 0.45e9 (342) |
+| 3, parallel subsets (g <= 5) | 1.01e9 (114) | 0.67e9 (213) | 0.45e9 (342) |
+
+* Measured: the subset test gives the same walk as the Gaussian elimination (identical counters on
+  5 configurations, up to 7.6e5 group reductions; [`results/group-subsets-identity.jsonl`](results/group-subsets-identity.jsonl))
+  and is 0-1.7% faster; groups remain 8-9% slower than settle alone, so they stay off.
+
+### Review checklist
+
+| item | status | evidence |
+|---|---|---|
+| 1 shared-memory SoA + max carveout | done (v5) | 1.2-2.0x; registers 48-64 for all S |
+| 1 hybrid: registers for S <= 3 | refuted | shared memory is faster at S = 3 too (1.35x on `<4,4,4>`, 1.20x ZT) |
+| 1 `switch(c)` in register `getc`, u16 packing | not done | superseded: the register path is no longer used for search |
+| 2 compile-time flags | done (stage A) | |
+| 2 warps per block 2 vs 4, `__launch_bounds__`/maxrreg | measured: no gain | table above; 40 registers spill and lose up to 20% |
+| 2 occupancy report, walks fitted to waves | done, measured | trade-off, table above |
+| 3 live-slot compaction `0..cnt-1` | done (FMM_COMPACT), **+8-23%** | settle invariant test passes; slot moves tracked for pending settles |
+| 4 `st.found` race | fixed (stage A) | |
+| 5 settle fast path | done (stage A) | +10-27% then |
+| 6 redundant ballot, one-shuffle flip, u32 counters | done (stage A) | |
+| 6 pair fast path | done (v5) | within noise alone |
+| 6 lean RNG (one draw for x, o, y; xorshift32 lanes) | done (FMM_LEAN_RNG), **+2-8%** | |
+| 6 cyclic probe modes | done (flags bit 2) | no throughput or quality gain |
+| 6 rare counters in shared memory | not done | registers are 48-64 already; forcing fewer (40) lost throughput |
+| 7 skip g = 2 with settle | done | |
+| 7 parallel subset test | done (FMM_GROUP_SUBSETS) | identical walk, 0-1.7% faster, groups still lose |
+| 8 elite pool | done (stage B) | measured in run 20261128T0245Z |
+| 9 `do_plus` empty draws, avoid L1/L2 | done (stage B) | |
+| 9 lane shuffle for same-lane pairs | done (flags bit 4) | throughput neutral; quality not separated from noise |
+| 9 hybrid plus (ALENEX split on miss) | equivalent to existing moves | the split `(a,b,c) -> (a+a',b,c) + (a',b,c)` is undone at once by full settle (two modes agree); split followed by the flip of `(a',b,c)` with the source `(a',b',c')` is exactly the Kauers-Moosbauer plus `(a+a',b,c) + (a',b+b',c) + (a',b',c+c')`; plus-on-miss (`--plus-denom`) and plus-on-plateau (`--plateau`) combinations were swept in run 20261128T0400Z and the lift-gap F2 sweep |
+| host: per-launch events and `new`/`delete` in `fg_step` | measured: negligible | host overhead 0.02-0.07% of wall time |
+| host: CPU walker without allocation | done (v5) | 1.4-1.9x (CPU is secondary) |
+| host: CPU `find_partner` on the changed mode only | not done | CPU walker is not used for search |
