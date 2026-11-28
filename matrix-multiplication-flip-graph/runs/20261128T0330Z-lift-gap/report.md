@@ -117,6 +117,10 @@ Summary: [`results/plateau60-flips-summary.json`](results/plateau60-flips-summar
   145 schemes/s, were the bottleneck: 4.0e6 offers were deferred because the queue was full).
 * **None** passes the first-order 2-adic test, so none lifts to Z or to Q with odd denominators.
 
+**P2** (same start, seed 12, `--plus-denom 0 --plateau 50000 --slack 2`: walks may go up to rank 62
+through 3.6e7 plus transitions and come back): 162,715 further distinct rank-60 schemes, again **none**
+passes the general mod-4 test; no rank 59. Summary: [`results/plateau60-p50k-summary.json`](results/plateau60-p50k-summary.json).
+
 Interpretation (hypothesis): the flip component of the known F2 rank-60 scheme is a characteristic-2
 island. Since liftability is not invariant under flips in general (H1: liftable rank-61 schemes have
 liftable flip neighbours; the smoke run mixes liftable and non-liftable schemes along one walk), the
@@ -148,3 +152,36 @@ allowed but none occurred), the general and ternary mod-4 tests plus the exact t
   are consistent with "loss is possible, gain is rare or impossible". A liftable rank-60 scheme has to
   be reached from liftable territory through a reduction that keeps liftability, not by flips on a
   non-liftable plateau.
+
+Further starts (32 walks each, seed 3):
+
+| start (F2) | rank | ternary lift after 1 / 16 / 256 / 4096 flips | general mod 4 after 4096 |
+|---|---|---|---|
+| image of Perminov serendipitous ZT `<4,4,5>`:61 (`ee48672c`) | 61 | 32 / 32 / 32 / 32 | 32 |
+| image of AlphaTensor ZT `<4,5,5>`:76 | 76 | 32 / 32 / 32 / 32 | 32 |
+| image of Perminov ZT `<4,5,5>`:76 (`cd15ac58`) | 76 | 32 / 32 / 32 / 32 | 32 |
+| image of Perminov ZT `<4,5,6>`:90 | 90 | 32 / 27 / 17 / 19 | 32 |
+| image of Perminov ZT `<4,5,6>`:90 (`543e7653`) | 90 | 32 / 31 / 16 / 15 | 32 |
+| Arai F2 `<4,5,5>`:73 | 73 | 0 / 0 / 0 / 0 | 0 |
+| Kauers F2 `<4,5,6>`:89 (`k08dcabe`) | 89 | 0 / 0 / 0 / 0 | 0 |
+
+The integer record schemes of `<4,4,5>` and `<4,5,5>` sit in F2 flip components where every sampled
+scheme keeps an exact ternary lift; for `<4,5,6>`:90 about half of the schemes lose the ternary lift
+but all keep the general mod-4 property. All F2-only records sit in components where no sampled
+scheme passes even the general test.
+
+### F2 policy sweep on `<4,4,5>` (from the naive scheme, target 60, 300 s, seed 5)
+
+`--probes 4 --flags 1 --slack 4 --harvest 61 --hensel-rank 61` plus the policy below. Raw:
+[`results/f2sweep-445/`](results/f2sweep-445/).
+
+| policy | best rank | time to 60 | plus transitions |
+|---|---|---|---|
+| `--plus-denom 4 --plateau 1000` | **60** | 232 s | 5.0e8 |
+| `--plus-denom 0 --plateau 3000` | **60** | 213 s | 8.8e7 |
+| `--plus-denom 0 --plateau 10000` | 62 | - | 3.9e7 |
+| `--plus-denom 0 --plateau 50000` | 62 | - | 7.8e6 |
+
+Unlike ZT, F2 on `<4,4,5>` needs frequent plus transitions; the F2 record rank 60 is reached from the
+naive scheme in about 4 minutes on one GPU. (H2's stall at 63 used the elite pool and another seed.)
+The rank-60 and rank-61 schemes found here (1 + 1 and 1 + 2 tested) fail the general mod-4 test too.

@@ -25,6 +25,11 @@ Stage 2 in progress: GPU search over {-1,0,1} and lifting from F2 to Z for the g
   ternary lift (mod-4 linear sign system + exact search). Controls: the F2 images of 8 known ZT
   records lift back; `<4,4,4>`:47 and the F2 records `<4,5,5>`:73 (Arai) and `<4,5,6>`:89 (Kauers)
   fail already mod 4.
+* Lifting gap ([run 20261128T0330Z](runs/20261128T0330Z-lift-gap/report.md)): GPU F2 walks feed CPU
+  lift tests (`fmm gpu --harvest`). No F2 scheme of `<4,4,4>` rank 47-48 (159,720 distinct) and no F2
+  scheme of `<4,4,5>` rank 60 on the plateau of the Kauers-Moosbauer scheme (337,515 distinct) passes the
+  2-adic mod-4 lifting test; at `<4,4,5>` ranks 62-63 rational lifts are frequent (9-29%). Integer
+  records of `<4,4,5>`/`<4,5,5>` sit in F2 flip components that stay liftable along random flips.
 * Supplied survey: [`docs/Matrix Multiplication Flip-Graph SOTA.md`](docs/Matrix%20Multiplication%20Flip-Graph%20SOTA.md)
   (the PDF copy is kept locally only; see `input-manifest.json`).
 
