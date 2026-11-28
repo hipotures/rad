@@ -287,3 +287,40 @@ Raw summaries: [`results/naive60/`](results/naive60/).
 * With P1/P2 (337,515 schemes on the rank-60 plateau of the Kauers-Moosbauer scheme) this gives
   0 of about 347,000 rank-60/61 F2 schemes of `<4,4,5>` with a 2-adic lift, from three unrelated
   starting points.
+
+### F1: exact F2 flip components of the records (`code/flip_orbit.py`, CPU breadth-first search)
+
+Breadth-first search over flips only (both orientations of every pair sharing a factor); a flip that
+creates a zero factor or a reducible pair is counted as an exit, not followed. Cap 300,000 schemes.
+Raw: [`results/flip-orbit/orbits.jsonl`](results/flip-orbit/orbits.jsonl).
+
+| start (F2) | rank | component size | closed | reducing flips |
+|---|---|---|---|---|
+| image of AlphaEvolve ZT `<4,4,5>`:61 | 61 | **9** | yes | 0 |
+| image of Perminov ZT `<4,4,5>`:61 (`ee48672c`) | 61 | **9** | yes | 0 |
+| images of the three ZT `<4,5,5>`:76 | 76 | > 300,000 | no (cap) | 0 |
+| images of the three ZT `<4,5,6>`:90 | 90 | > 300,000 | no (cap) | 0 |
+| Arai F2 `<4,5,5>`:73 | 73 | **81** | yes | 0 |
+| Kauers F2 `<4,5,6>`:89 (two schemes) | 89 | > 300,000 | no (cap) | 0 |
+| Kauers-Moosbauer F2 `<4,4,5>`:60 | 60 | > 300,000 | no (cap) | 0 |
+| our naive descent s31, rank 60 (`b812d1ae`) | 60 | **117,306** | yes | 0 |
+
+**H1b** (GPU, pure flips from the AlphaEvolve image, 900 s, 6.9e11 flips, harvest at 61): 9 distinct
+schemes, all 9 with an exact ternary lift
+([`results/flip-orbit/`](results/flip-orbit/)). The GPU walk saw exactly the BFS component.
+
+* Measured: the F2 images of both integer `<4,4,5>`:61 records lie in **closed 9-scheme flip
+  components**. The two components are disjoint (0 common schemes) but of equal size and edge count,
+  probably images of each other under a symmetry (not checked). Neither has a flip that reduces to
+  rank 60. All 9 schemes lift over Z. This explains D1, where "every scheme within
+  4096 random flips keeps the lift": the walk can only visit these 9 schemes.
+* Measured: the F2 record `<4,5,5>`:73 also sits in a small closed component (81 schemes). The
+  rank-60 scheme found by our own descent sits in a closed component of 117,306 schemes, and none of
+  its flips reduces.
+* Inferred: an F2 descent can enter the 9-scheme `<4,4,5>`:61 component only through a reduction or
+  a plus transition landing on one of 9 specific schemes. A random descent at rank 61 is therefore
+  very unlikely to hit it, which is consistent with 0 liftable schemes among the 9,431 found by N1.
+  A liftable rank-60 F2 scheme, if one exists, needs neither a flip path nor a small component; it
+  may be just as isolated.
+* Related: R1 (from this component with plus transitions, 9.1e10 plus transitions in 1200 s) found
+  no rank 60; leaving the component by plus transitions and reducing again did not reach rank 60.
