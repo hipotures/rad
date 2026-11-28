@@ -185,3 +185,19 @@ scheme passes even the general test.
 Unlike ZT, F2 on `<4,4,5>` needs frequent plus transitions; the F2 record rank 60 is reached from the
 naive scheme in about 4 minutes on one GPU. (H2's stall at 63 used the elite pool and another seed.)
 The rank-60 and rank-61 schemes found here (1 + 1 and 1 + 2 tested) fail the general mod-4 test too.
+
+### R1-R2: F2 walks from the integer records, looking for a liftable reduction
+
+Start: F2 images of the ZT records `<4,5,5>`:76 (AlphaTensor) and `<4,5,6>`:90 (Perminov), which sit
+in stably liftable flip components (D1). Harvest below the record rank with ternary and Hensel tests.
+Summaries: [`results/reduce/`](results/reduce/).
+
+| run | policy | seconds | best F2 rank | flips/s | plus transitions | resets |
+|---|---|---|---|---|---|---|
+| `<4,5,5>` from 76, seed 21 | `--plus-denom 0 --plateau 20000 --slack 2` | 558 (stopped) | 76 | - | - | - |
+| `<4,5,5>` from 76, seed 24 | `--plus-denom 4 --plateau 1000 --slack 4` | 1200 | 76 | 1.18e9 | 3.4e10 | 2.1e7 |
+| `<4,5,6>` from 90, seed 22 | `--plus-denom 4 --plateau 1000 --slack 4` | 1200 | 90 | 1.24e9 | 1.7e10 | 1.6e7 |
+
+* Measured: within rank + 4 of the integer records, 20 minutes of F2 search (about 1.4e12 flips per run)
+  found no F2 scheme of lower rank at all, liftable or not. The F2 records (73, 89) lie elsewhere in
+  the flip graph; the integer records are deep local minima of the F2 flip graph as well.
