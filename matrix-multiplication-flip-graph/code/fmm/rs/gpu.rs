@@ -1,6 +1,6 @@
 //! Safe wrapper over the CUDA warp-per-walk F2 search (cuda/walk.cu).
 
-use crate::scheme::{Scheme, Term};
+use crate::scheme::{Ring, Scheme, Term};
 use crate::walk::Walker;
 use std::ffi::{CStr, c_char, c_void};
 
@@ -18,7 +18,8 @@ pub struct GpuParams {
     pub plus_denom: u32,
     /// Bit 0: full settle (pairwise reduction scan after every move); bit 1: group reductions.
     pub flags: u32,
-    pub pad: u32,
+    /// 0 = F2, 1 = ZT (set from the start scheme by `GpuSearch::new`).
+    pub ring: u32,
     /// Plus transition after this many steps without a reduction (0 = off).
     pub plateau: u64,
     pub seed: u64,
@@ -53,6 +54,7 @@ fn err() -> String {
 pub struct GpuSearch {
     h: *mut c_void,
     fmt: crate::scheme::Format,
+    ring: Ring,
     pub slots: usize,
     pub walks: usize,
 }
@@ -67,15 +69,21 @@ pub struct StepResult {
 impl GpuSearch {
     /// `start` is reduced on the host first (same invariant as the kernel maintains).
     pub fn new(start: &Scheme, mut p: GpuParams) -> Result<Self, String> {
-        p.wide = u32::from(start.fmt.dims().iter().any(|&d| d > 32));
-        let reduced = Walker::new(start, 0).terms;
+        let big = start.fmt.dims().iter().any(|&d| d > 32);
+        p.ring = u32::from(start.ring == Ring::ZT);
+        if start.ring == Ring::ZT && big {
+            return Err(format!("ZT search needs at most 32 entries per matrix ({})", start.fmt));
+        }
+        p.wide = u32::from(big && start.ring == Ring::F2);
+        // The CPU walker reduces F2 schemes; ZT starts are used as given (the naive scheme is reduced).
+        let reduced = if start.ring == Ring::F2 { Walker::new(start, 0).terms } else { start.terms.clone() };
         let flat: Vec<u64> = reduced.iter().flatten().copied().collect();
         let mut h = std::ptr::null_mut();
         if unsafe { fg_create(&p, flat.as_ptr(), reduced.len() as u32, &mut h) } != 0 {
             return Err(err());
         }
         let slots = unsafe { fg_slots(h) } as usize;
-        Ok(GpuSearch { h, fmt: start.fmt, slots, walks: p.walks as usize })
+        Ok(GpuSearch { h, fmt: start.fmt, ring: start.ring, slots, walks: p.walks as usize })
     }
 
     pub fn step(&mut self, steps: u64) -> Result<StepResult, String> {
@@ -111,7 +119,7 @@ impl GpuSearch {
             return Err(err());
         }
         let terms: Vec<Term> = buf[..3 * n as usize].chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
-        Ok(Scheme { fmt: self.fmt, terms })
+        Ok(Scheme { fmt: self.fmt, ring: self.ring, terms })
     }
 }
 
@@ -127,7 +135,7 @@ mod tests {
     use crate::scheme::Format;
 
     fn params(target: u32, plateau: u64, plus_denom: u32) -> GpuParams {
-        GpuParams { walks: 64, wide: 0, probes: 8, slack: 3, target, plus_denom, flags: 3, pad: 0, plateau, seed: 5 }
+        GpuParams { walks: 64, wide: 0, probes: 8, slack: 3, target, plus_denom, flags: 3, ring: 0, plateau, seed: 5 }
     }
 
     /// Every walk's best scheme must verify and have the reported rank, under both plus policies,
@@ -165,6 +173,36 @@ mod tests {
         for w in 0..64 {
             g.best_scheme(w).unwrap().verify().unwrap();
         }
+    }
+
+    /// ZT: every walk's best scheme is valid over Z, for several formats; finds Strassen's 7.
+    #[test]
+    fn gpu_zt_schemes_are_valid() {
+        for (fmt, plateau, denom) in [((2, 2, 2), 200, 4), ((3, 3, 3), 300, 4), ((4, 4, 4), 1000, 4), ((3, 4, 5), 500, 0)] {
+            let f = Format::new(fmt.0, fmt.1, fmt.2).unwrap();
+            let start = Scheme::naive_in(f, Ring::ZT);
+            let mut g = GpuSearch::new(&start, GpuParams { flags: 1, ..params(0, plateau, denom) }).unwrap();
+            for _ in 0..3 {
+                let r = g.step(20_000).unwrap();
+                assert!(r.counters.flips > 0, "{f}: no flips");
+                for w in [0, 31, 63, r.best_walk] {
+                    let s = g.best_scheme(w).unwrap();
+                    assert_eq!(s.ring, Ring::ZT);
+                    s.verify().unwrap_or_else(|e| panic!("{f} walk {w}: {e}"));
+                }
+                assert_eq!(g.best_scheme(r.best_walk).unwrap().rank(), r.best_rank);
+            }
+        }
+        let f = Format::new(2, 2, 2).unwrap();
+        let mut g = GpuSearch::new(&Scheme::naive_in(f, Ring::ZT), GpuParams { flags: 1, ..params(7, 200, 4) }).unwrap();
+        let mut best = 8;
+        for _ in 0..20 {
+            best = g.step(20_000).unwrap().best_rank;
+            if best <= 7 {
+                break;
+            }
+        }
+        assert_eq!(best, 7, "Strassen rank over Z not found");
     }
 
     #[test]

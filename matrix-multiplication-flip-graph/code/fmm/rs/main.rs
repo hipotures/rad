@@ -10,11 +10,12 @@
 //!   --plateau L --slack S --seed X --out DIR (walk/gpu: improvements are written there)
 //! gpu options: --walks W (default 4096) --plus-denom N (0 = off) --launch-steps N (steps per
 //!   walk per kernel launch, default 200000); --plateau 0 disables plateau-triggered plus;
+//!   --ring F2|ZT (naive start in that ring; a start file carries its own field=);
 //!   --flags F: bit 0 full settle after every move (default 1), bit 1 group reductions;
 //!   --pool-delta D (0 = off): every --pool-every launches, walks whose best rank exceeds the
 //!   global best by more than D restart from the best scheme of a random walk at the global best.
 
-use fmm::scheme::{Format, Scheme, Term};
+use fmm::scheme::{Format, Ring, Scheme, Term};
 use fmm::walk::{WalkParams, WalkStats, Walker};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -41,6 +42,7 @@ struct Opts {
     flags: u32,
     pool_delta: usize,
     pool_every: u64,
+    ring: Ring,
 }
 
 fn parse_opts(args: &[String]) -> Opts {
@@ -60,6 +62,7 @@ fn parse_opts(args: &[String]) -> Opts {
         flags: 1,
         pool_delta: 0,
         pool_every: 1,
+        ring: Ring::F2,
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -84,6 +87,7 @@ fn parse_opts(args: &[String]) -> Opts {
             "--flags" => o.flags = num(val()) as u32,
             "--pool-delta" => o.pool_delta = num(val()) as usize,
             "--pool-every" => o.pool_every = num(val()),
+            "--ring" => o.ring = Ring::parse(&val()).unwrap_or_else(|e| die(e)),
             "--out" => o.out = Some(val().into()),
             "--start" => o.start = Some(val()),
             "--format" => o.format = Some(Format::parse(&val()).unwrap_or_else(|e| die(e))),
@@ -93,9 +97,9 @@ fn parse_opts(args: &[String]) -> Opts {
     o
 }
 
-fn load_start(spec: &str) -> Scheme {
+fn load_start(spec: &str, ring: Ring) -> Scheme {
     if let Ok(f) = Format::parse(spec) {
-        return Scheme::naive(f);
+        return Scheme::naive_in(f, ring);
     }
     let text = std::fs::read_to_string(spec).unwrap_or_else(|e| die(format!("{spec}: {e}")));
     let s = Scheme::parse(&text).unwrap_or_else(|e| die(format!("{spec}: {e}")));
@@ -126,7 +130,7 @@ fn search(start: &Scheme, o: &Opts, record: bool) -> (usize, WalkStats, f64) {
                     }
                     let r = terms.len();
                     if gb.fetch_min(r, Ordering::AcqRel) > r {
-                        let s = Scheme { fmt, terms: terms.to_vec() };
+                        let s = Scheme { fmt, ring: start.ring, terms: terms.to_vec() };
                         if let Err(e) = s.verify() {
                             eprintln!("BUG: walker produced invalid scheme: {e}");
                             std::process::exit(3);
@@ -193,10 +197,13 @@ fn main() {
         "walk" | "bench" => {
             let o = parse_opts(&args[2..]);
             let start = match (&o.start, o.format) {
-                (Some(s), _) => load_start(s),
-                (None, Some(f)) => Scheme::naive(f),
+                (Some(s), _) => load_start(s, o.ring),
+                (None, Some(f)) => Scheme::naive_in(f, o.ring),
                 _ => die("need --start FILE|MxNxP or --format MxNxP"),
             };
+            if start.ring != Ring::F2 {
+                die("the CPU walker supports F2 only (use `fmm gpu --ring zt`)");
+            }
             if let Some(d) = &o.out {
                 std::fs::create_dir_all(d).unwrap_or_else(|e| die(e.to_string()));
             }
@@ -225,8 +232,8 @@ fn gpu_main(args: &[String]) {
     use fmm::gpu::{GpuParams, GpuSearch};
     let o = parse_opts(args);
     let start = match (&o.start, o.format) {
-        (Some(s), _) => load_start(s),
-        (None, Some(f)) => Scheme::naive(f),
+        (Some(s), _) => load_start(s, o.ring),
+        (None, Some(f)) => Scheme::naive_in(f, o.ring),
         _ => die("need --start FILE|MxNxP or --format MxNxP"),
     };
     if let Some(d) = &o.out {
@@ -240,14 +247,14 @@ fn gpu_main(args: &[String]) {
         target: o.target as u32,
         plus_denom: o.plus_denom,
         flags: o.flags,
-        pad: 0,
+        ring: 0,
         plateau: o.params.plateau,
         seed: o.seed,
     };
     let mut g = GpuSearch::new(&start, p).unwrap_or_else(|e| die(format!("gpu init: {e}")));
     eprintln!(
-        "gpu: format {} start rank {} walks {} slots {} probes {} plateau {} plus-denom {} slack {} flags {} target {} seed {:#x}",
-        start.fmt, start.rank(), o.walks, g.slots, p.probes, p.plateau, p.plus_denom, p.slack, p.flags, p.target, p.seed
+        "gpu: ring {} format {} start rank {} walks {} slots {} probes {} plateau {} plus-denom {} slack {} flags {} target {} seed {:#x}",
+        start.ring.name(), start.fmt, start.rank(), o.walks, g.slots, p.probes, p.plateau, p.plus_denom, p.slack, p.flags, p.target, p.seed
     );
     let t0 = Instant::now();
     let mut best = start.rank();
@@ -303,10 +310,10 @@ fn gpu_main(args: &[String]) {
     let c = last;
     let ks = kernel_ms / 1e3;
     println!(
-        "{{\"cmd\":\"gpu\",\"format\":\"{}\",\"start_rank\":{},\"best_rank\":{},\"target\":{},\"time_to_target_s\":{},\"seconds\":{:.3},\
+        "{{\"cmd\":\"gpu\",\"ring\":\"{}\",\"format\":\"{}\",\"start_rank\":{},\"best_rank\":{},\"target\":{},\"time_to_target_s\":{},\"seconds\":{:.3},\
 \"kernel_seconds\":{:.3},\"launches\":{},\"walks\":{},\"slots\":{},\"probes\":{},\"plateau\":{},\"plus_denom\":{},\"slack\":{},\"flags\":{},\"pool_delta\":{},\"pool_every\":{},\"pool_copies\":{},\"seed\":{},\
 \"flips\":{},\"misses\":{},\"plus\":{},\"resets\":{},\"reductions\":{},\"groups\":{},\"flips_per_s\":{:.0},\"steps_per_s\":{:.0}}}",
-        start.fmt, start.rank(), best, o.target,
+        start.ring.name(), start.fmt, start.rank(), best, o.target,
         time_to_target.map_or("null".to_string(), |t| format!("{t:.3}")),
         el, ks, launches, o.walks, g.slots, p.probes, p.plateau, p.plus_denom, p.slack, p.flags, o.pool_delta, o.pool_every, pool_copies, o.seed,
         c.flips, c.misses, c.plus, c.resets, c.reductions, c.groups,

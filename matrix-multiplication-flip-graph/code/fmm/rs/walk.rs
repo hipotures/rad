@@ -329,7 +329,7 @@ impl Walker {
     }
 
     pub fn scheme(&self, fmt: crate::scheme::Format) -> Scheme {
-        Scheme { fmt, terms: self.terms.clone() }
+        Scheme { fmt, ring: crate::scheme::Ring::F2, terms: self.terms.clone() }
     }
 
     /// Debug check: index consistency + reduced invariant.
@@ -376,7 +376,7 @@ mod tests {
                 w.run(2_000, &params, &mut best, 0, |_| {});
                 w.check_invariants().unwrap();
                 w.scheme(fmt).verify().unwrap();
-                Scheme { fmt, terms: best.clone() }.verify().unwrap();
+                Scheme { fmt, ring: crate::scheme::Ring::F2, terms: best.clone() }.verify().unwrap();
             }
         }
     }
@@ -389,6 +389,6 @@ mod tests {
         let mut best = start.terms.clone();
         w.run(2_000_000, &WalkParams { probes: 8, plateau: 2_000, slack: 2 }, &mut best, 7, |_| {});
         assert_eq!(best.len(), 7);
-        Scheme { fmt, terms: best }.verify().unwrap();
+        Scheme { fmt, ring: crate::scheme::Ring::F2, terms: best }.verify().unwrap();
     }
 }
