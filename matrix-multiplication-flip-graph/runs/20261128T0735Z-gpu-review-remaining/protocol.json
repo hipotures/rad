@@ -1,0 +1,21 @@
+{
+ "run_id": "20261128T0735Z-gpu-review-remaining",
+ "purpose": "Implement and measure the remaining items of the external kernel review (cyclic probe mode, pair fast path, shared-memory term storage for wide formats and ZT, allocation-free CPU walker)",
+ "started_utc": "2026-11-28T07:35Z",
+ "code": {
+  "baseline": "work/builds/cargo-v4 = commit 84f8b168b (register storage, random probe modes)",
+  "candidate": "work/builds/cargo-v5 = commit e287fd197 (pair fast path always on; flags bit 2 cyclic probe modes; flags bit 3 shared-memory term storage; allocation-free CPU walker)"
+ },
+ "hardware": "RTX 4090 (exclusive; runs one at a time via code/gpu_queue.sh); host CPU shared with another VM",
+ "correctness": [
+  "cargo test (15 tests) incl. gpu_smem_matches_registers: register and shared-memory kernels give identical counters, best ranks and schemes after 3 launches of 20,000 steps (4x4x4, 5x5x5, 6x6x6 F2; 4x4x5 ZT; random and cyclic probes); every scheme verifies",
+  "walk::tests::index_survives_growth_and_resets: index invariants after >1000 plus transitions with capacity growth and after resets"
+ ],
+ "experiments": {
+  "throughput": "code/bench_variants.sh results/throughput.jsonl 30 1 with variants v4 (cargo-v4, flags 1), v5 (flags 1), v5-smem (9), v5-cyc (5), v5-cyc-smem (13); cases 4x4x4, 5x5x5, 6x6x6, 7x7x7 F2 with --probes 4 --plus-denom 4 --plateau 1000 --slack 4; 4x4x5, 4x5x6 ZT with --probes 4 --plus-denom 0 --plateau 50000 --slack 4; 4096 walks, naive start, seed 1",
+  "quality_zt444": "code/bench_variants.sh results/quality-zt444-to49.jsonl 120 '1 2 3', variants v4, v5-smem, v5-cyc-smem, case 4x4x4 ZT --target 49 (ZT policy above)",
+  "quality_555": "code/bench_variants.sh results/quality-555-300s.jsonl 300 '1 2', variants v4, v5-smem, v5-cyc-smem, case 5x5x5 F2 (F2 policy above)",
+  "cpu_walker": "fmm walk --start {4x4x4,5x5x5,6x6x6} --threads 1 --seconds 15 --seed 1 --probes 16 --plateau 100000 --slack 2, cargo-v4 binary (HashMap index) vs cargo-v5 (results/cpu-before.jsonl, cpu-after.jsonl); 4x4x4 seeds 1-5 rechecked for 8 s each"
+ },
+ "registers": "cuobjdump --dump-resource-usage of libfmmgpu.a for both builds (results/registers.txt)"
+}
