@@ -47,12 +47,27 @@
 namespace {
 
 constexpr unsigned kFull = 0xffffffffu;
-constexpr int kWarpsPerBlock = 4;
+// Build-time variants (code/fmm/build.rs passes FMM_NVCC_DEFS): FMM_WPB warps per block,
+// FMM_MINBLOCKS second __launch_bounds__ argument, FMM_LEAN_RNG one warp draw for x, o and y and a
+// 32-bit xorshift for the lane slot choice, FMM_COMPACT live slots of each lane kept packed at
+// 0..cnt-1 in the shared-memory kernels (a removal moves the lane's last term into the hole).
+#ifndef FMM_WPB
+#define FMM_WPB 4
+#endif
+constexpr int kWarpsPerBlock = FMM_WPB;
+#ifdef FMM_MINBLOCKS
+#define FMM_BOUNDS __launch_bounds__(32 * kWarpsPerBlock, FMM_MINBLOCKS)
+#else
+#define FMM_BOUNDS __launch_bounds__(32 * kWarpsPerBlock)
+#endif
 constexpr int kMaxGroup = 8;
 constexpr uint32_t kSettle = 1u, kGroupReduce = 2u;
 // kCyclic: probe modes d, d+1, d+2, ... within a step (one random d per step) instead of a random
 // mode per probe. kSmem: term planes in shared memory instead of registers.
 constexpr uint32_t kCyclic = 4u, kSmem = 8u;
+// kShuffle: every 1024 steps one random slot is exchanged between lanes l and l^m (m random), so
+// terms that share a lane (and therefore never meet in a probe) get separated.
+constexpr uint32_t kShuffle = 16u;
 
 struct Counters {
   unsigned long long flips, misses, plus, resets, reductions, groups;
@@ -96,6 +111,13 @@ __device__ __forceinline__ uint32_t xs(unsigned long long& s) {
   s ^= s << 25;
   s ^= s >> 27;
   return static_cast<uint32_t>((s * 0x2545F4914F6CDD1DULL) >> 32);
+}
+
+__device__ __forceinline__ uint32_t xs32(uint32_t& x) {
+  x ^= x << 13;
+  x ^= x >> 17;
+  x ^= x << 5;
+  return x;
 }
 
 __device__ __forceinline__ uint32_t below(unsigned long long& s, uint32_t n) {
@@ -241,7 +263,7 @@ struct SmemStore {
 };
 
 template <typename F, int S, bool kFullSettle, bool kUseGroups, bool kZT = false, bool kSm = false>
-__global__ void __launch_bounds__(32 * kWarpsPerBlock)
+__global__ void FMM_BOUNDS
 walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
   extern __shared__ __align__(16) unsigned char fg_smem[];
   const int lane = threadIdx.x & 31;
@@ -249,6 +271,11 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
   if (w >= static_cast<int>(p.walks)) return;  // whole warp exits together
 
   const size_t base = static_cast<size_t>(w) * S * 3 * 32;
+#ifdef FMM_COMPACT
+  constexpr bool kCompact = kSm && !kUseGroups;
+#else
+  constexpr bool kCompact = false;
+#endif
   using Store = typename std::conditional<kSm, SmemStore<F, S>, RegStore<F, S>>::type;
   Store t;
   if constexpr (kSm) t.p = reinterpret_cast<F*>(fg_smem) + (threadIdx.x >> 5) * (S * 3 * 32) + lane;
@@ -258,9 +285,22 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
     for (int c = 0; c < 3; ++c) t.put(s, c, st.terms[base + (s * 3 + c) * 32 + lane]);
   // Live-slot mask: probes and plus transitions only sample occupied slots.
   uint32_t live = live_mask<F, S>(t);
+  if constexpr (kCompact) {
+    // pack this lane's terms at 0..cnt-1 (the host layout already is; this only guards it)
+    while (live & (live + 1)) {
+      const int hole = __ffs(~live) - 1, last = 31 - __clz(live);
+      t.put_term(hole, t.term(last));
+      t.put_term(last, Tri<F>{0, 0, 0});
+      live = (live | (1u << hole)) & ~(1u << last);
+    }
+  }
   constexpr uint32_t kAllSlots = (S >= 32) ? 0xffffffffu : ((1u << S) - 1u);
 
   unsigned long long ls = st.lane_rng[w * 32 + lane];
+#ifdef FMM_LEAN_RNG
+  uint32_t ls32 = static_cast<uint32_t>(ls ^ (ls >> 32));
+  if (!ls32) ls32 = 0x9E3779B9u;
+#endif
   unsigned long long ws = st.warp_rng[w];
   int rank = st.rank[w];
   int best = st.best_rank[w];
@@ -270,13 +310,35 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
   const int target = static_cast<int>(p.target);
   const int slack = static_cast<int>(p.slack);
 
+  // Slots of terms still to be settled after the current one; with compaction a removal can move
+  // them, so removals update these watches. Unused (constant) without compaction.
+  int wL0 = -1, wS0 = 0, wL1 = -1, wS1 = 0;
+  // Remove term (L, s) (warp-uniform). With compaction, lane L's last term moves into slot s;
+  // returns the slot it came from (-1 without compaction).
+  auto kill = [&](int L, int s) -> int {
+    if constexpr (kCompact) {
+      const int last = 31 - __clz(__shfl_sync(kFull, live, L));
+      if (lane == L) {
+        if (last != s) t.put_term(s, t.term(last));
+        t.put_term(last, Tri<F>{0, 0, 0});
+        live &= ~(1u << last);
+      }
+      if (wL0 == L && wS0 == last) wS0 = s;
+      if (wL1 == L && wS1 == last) wS1 = s;
+      return last;
+    } else {
+      if (lane == L) { t.put_term(s, Tri<F>{0, 0, 0}); live &= ~(1u << s); }
+      return -1;
+    }
+  };
+
   // Re-establish the reduced invariant starting from term (L, s); follows merge chains.
   auto settle = [&](int L, int s) {
     for (int guard = 0; guard < 4 * S * 32; ++guard) {
       const Tri<F> q = bcast_term<F>(t, s, L);
       if ((q.a | q.b | q.c) == 0) return;  // empty slot
       if (q.a == 0 || q.b == 0 || q.c == 0) {
-        if (lane == L) { t.put_term(s, Tri<F>{0, 0, 0}); live &= ~(1u << s); }
+        kill(L, s);
         --rank;
         ++cnt.reductions;
         return;
@@ -310,9 +372,10 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       const uint32_t hb = __ballot_sync(kFull, h >= 0);
       if (!hb) return;
       const int z = __ffs(hb) - 1;
-      const int hz = __shfl_sync(kFull, h, z);
+      int hz = __shfl_sync(kFull, h, z);
       const int gz = __shfl_sync(kFull, g, z);
-      if (lane == L) { t.put_term(s, Tri<F>{0, 0, 0}); live &= ~(1u << s); }
+      const int moved = kill(L, s);
+      if (kCompact && z == L && hz == moved) hz = s;
       if constexpr (kZT) {
         if (lane == z) t.set(hz, gz, val);
       } else {
@@ -330,7 +393,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
   auto zero_fix = [&](int L, int s) {
     const Tri<F> q = bcast_term<F>(t, s, L);
     if ((q.a | q.b | q.c) != 0 && (q.a == 0 || q.b == 0 || q.c == 0)) {
-      if (lane == L) { t.put_term(s, Tri<F>{0, 0, 0}); live &= ~(1u << s); }
+      kill(L, s);
       --rank;
       ++cnt.reductions;
     }
@@ -352,11 +415,37 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       const int axis = axis0 ^ ax;
       const int e = (d + 1 + axis) % 3, f = (d + 2 - axis) % 3;
       const F mine = t.get(s_own, e);
+      int kdep = -1;
+      uint32_t dep = 0;
+#ifdef FMM_GROUP_SUBSETS
+      if (g <= 5) {
+        // Lane j tests subset j of the members (bit i = i-th member in lane order). The Gaussian
+        // elimination below finds the first member k in the span of the earlier ones and its
+        // unique representation; that is the zero-sum subset with the smallest index.
+        F acc = 0;
+        uint32_t rem2 = G;
+#pragma unroll
+        for (int k = 0; k < 5; ++k) {
+          if (k < g) {
+            const int l = __ffs(rem2) - 1;
+            rem2 &= rem2 - 1;
+            const F v = __shfl_sync(kFull, mine, l);
+            if ((lane >> k) & 1) acc ^= v;
+          }
+        }
+        const uint32_t zb = __ballot_sync(kFull, lane > 0 && lane < (1 << g) && acc == 0);
+        if (zb) {
+          dep = static_cast<uint32_t>(__ffs(zb) - 1);
+          kdep = 31 - __clz(static_cast<int>(dep));
+        }
+      } else
+#endif
+      {
       F bv[kMaxGroup];
       uint32_t bm[kMaxGroup];
       int piv[kMaxGroup];
-      int nb = 0, kdep = -1;
-      uint32_t dep = 0, rem = G;
+      int nb = 0;
+      uint32_t rem = G;
 #pragma unroll
       for (int k = 0; k < kMaxGroup; ++k) {
         if (k < g && kdep < 0) {
@@ -378,6 +467,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
             ++nb;
           }
         }
+      }
       }
       if (kdep >= 0) {
         const int lk = nth_bit(G, kdep);
@@ -433,10 +523,10 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       // two random live terms (only occupied slots are sampled)
       const int L1 = pick(nonempty, ws);
       const uint32_t m1 = __shfl_sync(kFull, live, L1);
-      const int s1 = nth_bit(m1, static_cast<int>(below(ws, __popc(m1))));
+      const int s1 = kCompact ? static_cast<int>(below(ws, __popc(m1))) : nth_bit(m1, static_cast<int>(below(ws, __popc(m1))));
       const int L2 = pick(nonempty, ws);
       const uint32_t m2 = __shfl_sync(kFull, live, L2);
-      const int s2 = nth_bit(m2, static_cast<int>(below(ws, __popc(m2))));
+      const int s2 = kCompact ? static_cast<int>(below(ws, __popc(m2))) : nth_bit(m2, static_cast<int>(below(ws, __popc(m2))));
       if (L1 == L2 && s1 == s2) continue;
       const Tri<F> x = bcast_term<F>(t, s1, L1), y = bcast_term<F>(t, s2, L2);
       const int P = static_cast<int>(below(ws, 3)), Q = (P + 1) % 3, R = (P + 2) % 3;
@@ -480,9 +570,11 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       if (lane == E) { t.put_term(hE, mid); live |= 1u << hE; }
       ++rank;
       ++cnt.plus;
+      wL0 = L2; wS0 = s2; wL1 = E; wS1 = hE;
       touch(L1, s1);
-      touch(L2, s2);
-      touch(E, hE);
+      touch(L2, wS0);
+      touch(E, wS1);
+      wL0 = wL1 = -1;
       return true;
     }
     return false;
@@ -490,6 +582,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
 
   const bool check_found = target > 0;
   const bool cyclic = (p.flags & kCyclic) != 0;
+  const bool shuffle = (p.flags & kShuffle) != 0;
   for (unsigned long long step = 0; step < steps; ++step) {
     if (check_found && (step & 255u) == 0) {
       // one lane reads, the warp agrees (all lanes must leave together before collectives)
@@ -497,13 +590,28 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       if (lane == 0) f = *reinterpret_cast<volatile int*>(st.found);
       if (__shfl_sync(kFull, f, 0)) break;
     }
+    if (!kCompact && shuffle && (step & 1023u) == 1023u) {
+      const uint32_t r = xs(ws);
+      const int ss = static_cast<int>((static_cast<unsigned long long>(r & 0xffffu) * S) >> 16);
+      const int m = 1 + static_cast<int>(((r >> 16) * 31u) >> 16);
+      const Tri<F> v = t.term(ss);
+      const Tri<F> u{__shfl_xor_sync(kFull, v.a, m), __shfl_xor_sync(kFull, v.b, m), __shfl_xor_sync(kFull, v.c, m)};
+      t.put_term(ss, u);
+      live = (live & ~(1u << ss)) | (static_cast<uint32_t>((u.a | u.b | u.c) != 0) << ss);
+    }
     bool flipped = false;
     int dc = cyclic ? static_cast<int>(below(ws, 3)) : 0;
     for (uint32_t k = 0; k < p.probes; ++k) {
       if (cyclic && k) dc = dc == 2 ? 0 : dc + 1;
       const int d = cyclic ? dc : static_cast<int>(below(ws, 3));
       const int nl = __popc(live);
-      const int s = nl ? nth_bit(live, static_cast<int>(below(ls, nl))) : 0;
+#ifdef FMM_LEAN_RNG
+      const int ks = static_cast<int>((static_cast<unsigned long long>(xs32(ls32)) * nl) >> 32);
+      const int s = nl ? (kCompact ? ks : nth_bit(live, ks)) : 0;
+#else
+      const int ks = static_cast<int>(below(ls, nl));
+      const int s = nl ? (kCompact ? ks : nth_bit(live, ks)) : 0;
+#endif
       F v = nl ? t.get(s, d) : F(0);
       int sg = 1;
       if constexpr (kZT) v = zcanon(v, sg);  // match u and -u
@@ -511,7 +619,12 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       const uint32_t m = __match_any_sync(kFull, v);
       const uint32_t cand = __ballot_sync(kFull, v != 0 && (m & (m - 1)) != 0);
       if (!cand) continue;
+#ifdef FMM_LEAN_RNG
+      const uint32_t rr = xs(ws);  // bits 0-15: x, bit 16: orientation, bits 17-31: y
+      const int x = nth_bit(cand, static_cast<int>(((rr & 0xffffu) * static_cast<uint32_t>(__popc(cand))) >> 16));
+#else
       const int x = pick(cand, ws);
+#endif
       if constexpr (kUseGroups) {
         const int before = rank;
         if (group_reduce(__shfl_sync(kFull, m, x), s, d)) {
@@ -522,9 +635,18 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       }
       const uint32_t mx = __shfl_sync(kFull, m, x) & ~(1u << x);
       // pair fast path: a match class of two (the common case) needs no random choice
+#ifdef FMM_LEAN_RNG
+      const int y = (mx & (mx - 1)) == 0 ? __ffs(mx) - 1
+                                         : nth_bit(mx, static_cast<int>(((rr >> 17) * static_cast<uint32_t>(__popc(mx))) >> 15));
+#else
       const int y = (mx & (mx - 1)) == 0 ? __ffs(mx) - 1 : pick(mx, ws);
+#endif
       const int sx = __shfl_sync(kFull, s, x), sy = __shfl_sync(kFull, s, y);
+#ifdef FMM_LEAN_RNG
+      const int o = static_cast<int>((rr >> 16) & 1u);
+#else
       const int o = static_cast<int>(xs(ws) & 1u);
+#endif
       const int e = (d + 1 + o) % 3, f = (d + 2 - o) % 3;
       if constexpr (kZT) {
         const int sigma = __shfl_sync(kFull, sg, x) * __shfl_sync(kFull, sg, y);
@@ -542,8 +664,10 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
         if (lane == y) t.set(s, f, nyf);
         ++cnt.flips;
         const int before = rank;
+        wL0 = y; wS0 = sy;
         settle(x, sx);
-        settle(y, sy);
+        settle(y, wS0);
+        wL0 = -1;
         if (rank < before) since = 0;
         else ++since;
         flipped = true;
@@ -572,8 +696,10 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
           hit |= !self && (te == qx || tf == qy);
         }
         if (qx == 0 || qy == 0 || __ballot_sync(kFull, hit)) {
+          wL0 = y; wS0 = sy;
           settle(x, sx);
-          settle(y, sy);
+          settle(y, wS0);
+          wL0 = -1;
         }
       } else {
         touch(x, sx);
@@ -602,6 +728,9 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
   for (int s = 0; s < S; ++s)
 #pragma unroll
     for (int c = 0; c < 3; ++c) st.terms[base + (s * 3 + c) * 32 + lane] = t.at(s, c);
+#ifdef FMM_LEAN_RNG
+  ls = (ls & 0xFFFFFFFF00000000ULL) | ls32;
+#endif
   st.lane_rng[w * 32 + lane] = ls;
   if (lane == 0) {
     st.warp_rng[w] = ws;
@@ -663,6 +792,8 @@ struct Handle {
   int *rank, *best_rank, *found;
   unsigned long long *since, *lane_rng, *warp_rng;
   Counters* counters;
+  // occupancy of the kernel actually launched (filled on the first launch)
+  mutable int regs, blocks_per_sm, sms, smem_per_block;
 };
 
 unsigned long long splitmix(unsigned long long x) {
@@ -689,33 +820,39 @@ void run(const Handle* h, unsigned long long steps) {
     cudaFuncSetAttribute(walk_kernel<F, S, A, B, Z, M>, cudaFuncAttributePreferredSharedMemoryCarveout,
                          cudaSharedmemCarveoutMaxShared);
   }
+  if (!h->regs) {
+    cudaFuncAttributes a{};
+    cudaFuncGetAttributes(&a, walk_kernel<F, S, A, B, Z, M>);
+    int b = 0, sms = 0;
+    cudaOccupancyMaxActiveBlocksPerMultiprocessor(&b, walk_kernel<F, S, A, B, Z, M>, threads, sm);
+    cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, 0);
+    h->regs = a.numRegs;
+    h->blocks_per_sm = b;
+    h->sms = sms;
+    h->smem_per_block = static_cast<int>(sm);
+  }
   walk_kernel<F, S, A, B, Z, M><<<blocks, threads, sm>>>(h->p, dev_state<F>(h), steps);
 }
 
 template <typename F, int S>
 void launch(const Handle* h, unsigned long long steps) {
-  const int threads = 32 * kWarpsPerBlock;
-  const int blocks = (h->p.walks + kWarpsPerBlock - 1) / kWarpsPerBlock;
-  const auto st = dev_state<F>(h);
-  if ((h->p.flags & 3u) == kSettle && (h->p.flags & kSmem)) return run<F, S, true, false, false, true>(h, steps);
-  switch (h->p.flags & 3u) {
-    case kSettle: walk_kernel<F, S, true, false><<<blocks, threads>>>(h->p, st, steps); break;
-    case kGroupReduce: walk_kernel<F, S, false, true><<<blocks, threads>>>(h->p, st, steps); break;
-    case kSettle | kGroupReduce: walk_kernel<F, S, true, true><<<blocks, threads>>>(h->p, st, steps); break;
-    default: walk_kernel<F, S, false, false><<<blocks, threads>>>(h->p, st, steps); break;
+  const uint32_t f = h->p.flags;
+  if ((f & 3u) == kSettle && (f & kSmem)) return run<F, S, true, false, false, true>(h, steps);
+  switch (f & 3u) {
+    case kSettle: return run<F, S, true, false, false, false>(h, steps);
+    case kGroupReduce: return run<F, S, false, true, false, false>(h, steps);
+    case kSettle | kGroupReduce: return run<F, S, true, true, false, false>(h, steps);
+    default: return run<F, S, false, false, false, false>(h, steps);
   }
 }
 
-// Supported (word, slots) instantiations.
 #define FMM_SLOTS_U32(X) X(1) X(2) X(3) X(4) X(5) X(6) X(7) X(8)
 #define FMM_SLOTS_U64(X) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(9) X(10) X(11) X(12) X(13) X(14) X(15) X(16) X(17)
 
 template <int S>
 void launch_zt(const Handle* h, unsigned long long steps) {
-  const int threads = 32 * kWarpsPerBlock;
-  const int blocks = (h->p.walks + kWarpsPerBlock - 1) / kWarpsPerBlock;
   if (h->p.flags & kSmem) return run<uint64_t, S, true, false, true, true>(h, steps);
-  walk_kernel<uint64_t, S, true, false, true><<<blocks, threads>>>(h->p, dev_state<uint64_t>(h), steps);
+  run<uint64_t, S, true, false, true, false>(h, steps);
 }
 
 bool dispatch(const Handle* h, unsigned long long steps) {
@@ -772,7 +909,7 @@ int fg_create(const FgParams* params, const uint64_t* start, uint32_t start_rank
     delete h;
     return 1;
   }
-  if (h->p.ring) h->p.flags = kSettle | (h->p.flags & (kCyclic | kSmem));  // ZT: full settle only
+  if (h->p.ring) h->p.flags = kSettle | (h->p.flags & (kCyclic | kSmem | kShuffle));  // ZT: full settle only
   const size_t W = h->p.walks, S = h->S, word = word64(h->p) ? 8 : 4;
   h->cells = W * S * 3 * 32;
   CK(cudaMalloc(&h->terms, h->cells * word));
@@ -823,6 +960,17 @@ int fg_create(const FgParams* params, const uint64_t* start, uint32_t start_rank
 }
 
 int fg_slots(void* handle) { return static_cast<Handle*>(handle)->S; }
+
+// out[0..5]: registers per thread, resident blocks per SM, warps per block, SM count,
+// dynamic shared memory per block (bytes). Zero before the first launch.
+void fg_kernel_info(void* handle, int* out) {
+  const Handle* h = static_cast<Handle*>(handle);
+  out[0] = h->regs;
+  out[1] = h->blocks_per_sm;
+  out[2] = kWarpsPerBlock;
+  out[3] = h->sms;
+  out[4] = h->smem_per_block;
+}
 
 // One launch of `steps` steps per walk. Returns the minimum best rank over walks, the walk
 // holding it, summed counters and the kernel time in ms.

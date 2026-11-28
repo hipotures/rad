@@ -1,5 +1,6 @@
 //! Compiles cuda/walk.cu with nvcc into a static library when the `gpu` feature is enabled.
-//! Environment: CUDA_HOME (toolkit root; `source code/env.sh`), FMM_CUDA_ARCH (default sm_89).
+//! Environment: CUDA_HOME (toolkit root; `source code/env.sh`), FMM_CUDA_ARCH (default sm_89),
+//! FMM_NVCC_DEFS (extra whitespace-separated nvcc arguments, e.g. `-DFMM_WPB=2 -DFMM_LEAN_RNG`).
 
 use std::{env, path::PathBuf, process::Command};
 
@@ -7,6 +8,7 @@ fn main() {
     println!("cargo:rerun-if-changed=cuda/walk.cu");
     println!("cargo:rerun-if-env-changed=CUDA_HOME");
     println!("cargo:rerun-if-env-changed=FMM_CUDA_ARCH");
+    println!("cargo:rerun-if-env-changed=FMM_NVCC_DEFS");
     if env::var_os("CARGO_FEATURE_GPU").is_none() {
         return;
     }
@@ -17,6 +19,7 @@ fn main() {
     let lib = out.join("libfmmgpu.a");
     let status = Command::new(format!("{cuda}/bin/nvcc"))
         .args(["-O3", "--std=c++17", &format!("-arch={arch}"), "-lineinfo", "-Xcompiler", "-fPIC"])
+        .args(env::var("FMM_NVCC_DEFS").unwrap_or_default().split_whitespace())
         .args(["-Xptxas", "-warn-spills", "-lib", "cuda/walk.cu", "-o"])
         .arg(&lib)
         .status()

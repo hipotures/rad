@@ -13,6 +13,7 @@
 //! gpu options: --walks W (default 4096) --plus-denom N (0 = off) --launch-steps N (steps per
 //!   walk per kernel launch, default 200000); --plateau 0 disables plateau-triggered plus;
 //!   --ring F2|ZT (naive start in that ring; a start file carries its own field=);
+//!   --launches N: stop after N kernel launches (deterministic runs for A/B identity checks);
 //!   --flags F: bit 0 full settle after every move (default 1), bit 1 group reductions, bit 2
 //!   cyclic probe modes (one random mode per step, then d+1, d+2, ...), bit 3 terms in shared
 //!   memory instead of registers (full-settle kernels only, F2 and ZT);
@@ -224,6 +225,7 @@ struct Opts {
     walks: u32,
     plus_denom: u32,
     launch_steps: u64,
+    max_launches: u64,
     flags: u32,
     pool_delta: usize,
     pool_every: u64,
@@ -249,6 +251,7 @@ fn parse_opts(args: &[String]) -> Opts {
         walks: 4096,
         plus_denom: 0,
         launch_steps: 200_000,
+        max_launches: 0,
         flags: 1,
         pool_delta: 0,
         pool_every: 1,
@@ -279,6 +282,7 @@ fn parse_opts(args: &[String]) -> Opts {
             "--walks" => o.walks = num(val()) as u32,
             "--plus-denom" => o.plus_denom = num(val()) as u32,
             "--launch-steps" => o.launch_steps = num(val()),
+            "--launches" => o.max_launches = num(val()),
             "--flags" => o.flags = num(val()) as u32,
             "--pool-delta" => o.pool_delta = num(val()) as usize,
             "--pool-every" => o.pool_every = num(val()),
@@ -678,7 +682,7 @@ fn gpu_main(args: &[String]) {
                 break;
             }
         }
-        if t0.elapsed().as_secs_f64() >= o.seconds {
+        if t0.elapsed().as_secs_f64() >= o.seconds || (o.max_launches > 0 && launches >= o.max_launches) {
             break;
         }
         if o.out.as_ref().is_some_and(|d| d.join("STOP").exists()) {
@@ -691,14 +695,18 @@ fn gpu_main(args: &[String]) {
     let el = t0.elapsed().as_secs_f64();
     let c = last;
     let ks = kernel_ms / 1e3;
+    let ki = g.kernel_info();
     println!(
         "{{\"cmd\":\"gpu\",\"ring\":\"{}\",\"format\":\"{}\",\"start_rank\":{},\"best_rank\":{},\"target\":{},\"time_to_target_s\":{},\"seconds\":{:.3},\
 \"kernel_seconds\":{:.3},\"launches\":{},\"walks\":{},\"slots\":{},\"probes\":{},\"plateau\":{},\"plus_denom\":{},\"slack\":{},\"flags\":{},\"pool_delta\":{},\"pool_every\":{},\"pool_copies\":{},\"seed\":{},\
-\"flips\":{},\"misses\":{},\"plus\":{},\"resets\":{},\"reductions\":{},\"groups\":{},\"flips_per_s\":{:.0},\"steps_per_s\":{:.0},\"stopped_by_file\":{stopped}{harvest_json}}}",
+\"flips\":{},\"misses\":{},\"plus\":{},\"resets\":{},\"reductions\":{},\"groups\":{},\"flips_per_s\":{:.0},\"steps_per_s\":{:.0},\"stopped_by_file\":{stopped},\
+\"regs\":{},\"blocks_per_sm\":{},\"warps_per_block\":{},\"sms\":{},\"smem_per_block\":{},\"waves\":{:.3}{harvest_json}}}",
         start.ring.name(), start.fmt, start.rank(), best, o.target,
         time_to_target.map_or("null".to_string(), |t| format!("{t:.3}")),
         el, ks, launches, o.walks, g.slots, p.probes, p.plateau, p.plus_denom, p.slack, p.flags, o.pool_delta, o.pool_every, pool_copies, o.seed,
         c.flips, c.misses, c.plus, c.resets, c.reductions, c.groups,
-        c.flips as f64 / ks, (c.flips + c.misses) as f64 / ks
+        c.flips as f64 / ks, (c.flips + c.misses) as f64 / ks,
+        ki[0], ki[1], ki[2], ki[3], ki[4],
+        o.walks as f64 / (ki[1] * ki[2] * ki[3]).max(1) as f64
     );
 }

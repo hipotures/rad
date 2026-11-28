@@ -40,6 +40,7 @@ unsafe extern "C" {
     fn fg_last_error() -> *const c_char;
     fn fg_create(p: *const GpuParams, start: *const u64, rank: u32, out: *mut *mut c_void) -> i32;
     fn fg_slots(h: *mut c_void) -> i32;
+    fn fg_kernel_info(h: *mut c_void, out: *mut i32);
     fn fg_step(h: *mut c_void, steps: u64, best: *mut i32, walk: *mut i32, c: *mut GpuCounters, ms: *mut f32) -> i32;
     fn fg_get_best(h: *mut c_void, walk: i32, out: *mut u64, cap: u32, n: *mut u32) -> i32;
     fn fg_best_ranks(h: *mut c_void, out: *mut i32) -> i32;
@@ -94,6 +95,14 @@ impl GpuSearch {
             return Err(err());
         }
         Ok(StepResult { best_rank: best as usize, best_walk: walk, counters: c, kernel_ms: ms })
+    }
+
+    /// [registers per thread, resident blocks per SM, warps per block, SMs, shared memory per block]
+    /// of the launched kernel; zeros before the first step.
+    pub fn kernel_info(&self) -> [i32; 5] {
+        let mut v = [0i32; 5];
+        unsafe { fg_kernel_info(self.h, v.as_mut_ptr()) };
+        v
     }
 
     pub fn best_ranks(&self) -> Result<Vec<i32>, String> {
@@ -259,12 +268,12 @@ mod tests {
 
     /// Shared-memory term storage (flags bit 3) runs exactly the same walk as register storage:
     /// identical counters, ranks and schemes after several launches, for u32, u64 and ZT, with
-    /// random and cyclic probing. Cyclic probing also keeps every scheme valid.
+    /// random and cyclic probing and with lane shuffles (flags bit 4); all schemes stay valid.
     #[test]
     fn gpu_smem_matches_registers() {
         let cases = [((4, 4, 4), Ring::F2), ((5, 5, 5), Ring::F2), ((6, 6, 6), Ring::F2), ((4, 4, 5), Ring::ZT)];
         for (fmt, ring) in cases {
-            for cyclic in [0u32, 4] {
+            for cyclic in [0u32, 4, 16, 20] {
                 let f = Format::new(fmt.0, fmt.1, fmt.2).unwrap();
                 let start = Scheme::naive_in(f, ring);
                 let run = |flags: u32| {
@@ -285,6 +294,30 @@ mod tests {
                     s.verify().unwrap_or_else(|e| panic!("{f} {ring:?} cyclic={cyclic}: {e}"));
                 }
                 assert!(cr[2].0 > 0);
+            }
+        }
+    }
+
+    /// Full-settle invariant over F2 after many launches, for every storage/probe variant built in
+    /// (and for FMM_COMPACT builds, whose removals move terms between slots): no zero factor and
+    /// no two terms of a walk's current scheme agree in two modes; every scheme verifies.
+    #[test]
+    fn gpu_settle_invariant_holds() {
+        for (fmt, flags) in [((4, 4, 4), 9u32), ((5, 5, 5), 9), ((6, 6, 6), 9), ((4, 4, 4), 13), ((5, 5, 4), 25), ((4, 4, 4), 1)] {
+            let f = Format::new(fmt.0, fmt.1, fmt.2).unwrap();
+            let mut g = GpuSearch::new(&Scheme::naive(f), GpuParams { flags, ..params(0, 500, 4) }).unwrap();
+            for _ in 0..4 {
+                g.step(20_000).unwrap();
+            }
+            for s in g.all_schemes(false).unwrap() {
+                s.verify().unwrap_or_else(|e| panic!("{f} flags {flags}: {e}"));
+                for (i, a) in s.terms.iter().enumerate() {
+                    assert!(a.iter().all(|&x| x != 0), "{f} flags {flags}: zero factor");
+                    for b in &s.terms[i + 1..] {
+                        let same = (0..3).filter(|&d| a[d] == b[d]).count();
+                        assert!(same < 2, "{f} flags {flags}: two terms agree in {same} modes");
+                    }
+                }
             }
         }
     }
