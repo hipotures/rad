@@ -51,6 +51,25 @@ Occupancy: ZT kernels use 80 registers (6 blocks/SM, 1.33 waves at 4096 walks); 
 64 registers, 8 blocks/SM on `<4,4,5>` (1.00 waves) and 7 on `<4,5,6>` (1.14). The 48-56 B
 spill costs more than the occupancy gains on `<4,5,6>`.
 
+### v8 (empty-slot skip off, `yd` shuffle removed), ratio to v6-compact
+
+[`results/throughput-v8.jsonl`](results/throughput-v8.jsonl), same cases:
+
+| variant | `<4,4,4>` | `<5,5,5>` | `<6,6,6>` | `<7,7,7>` | ZT `<4,4,5>` | ZT `<4,5,6>` |
+|---|---|---|---|---|---|---|
+| v6-compact | 2.14e9 | 2.10e9 | 1.52e9 | 0.79e9 | 1.10e9 | 0.93e9 |
+| **v8-compact-ztfast** | 1.00 | 1.00 | 1.00 | 1.00 | **1.39** | **1.39** |
+| v8, 3072 walks (1.00 waves on ZT) | 0.87 | 0.94 | 0.83 | 1.00 | 1.41 | 1.41 |
+| v8, 6144 walks | 1.02 | 1.01 | 1.01 | 1.00 | 1.49 | 1.49 |
+| v8 + `FMM_MINBLOCKS=8` (64 registers) | 1.00 | 1.00 | 1.00 | 1.00 | 1.41 | 1.25 |
+| v8 + `FMM_SPEC_RNG` | 0.97 | 0.99 | 1.00 | 1.01 | 1.40 | 1.39 |
+
+* Measured: with the empty-slot skip off and the `yd` shuffle removed, the ZT fast path gives
+  **1.39x** on both ZT formats, and F2 is back at the v6-compact speed.
+* Measured: the full-wave walk counts change ZT throughput by +1% (3072) and +7% (6144, at the cost
+  of fewer flips per walk; see the earlier walks sweep for the rank trade-off). `minb8` and the
+  speculative draw are within noise or worse; none is adopted.
+
 ## Groups in shared memory
 
 [`results/groups.jsonl`](results/groups.jsonl), 30 s, ratio to v7 flags 9 (settle only, smem):
@@ -97,6 +116,54 @@ Stall columns are cycles per issued instruction.
 * Measured: `<6,6,6>` and `<7,7,7>` F2 are limited by shared memory per block (4 and 2 blocks/SM,
   33% and 17% theoretical occupancy, 31% issue activity on 7x7). The gap formats (`<4,4,5>`,
   `<4,5,5>`, `<4,5,6>`) use u32 factors with S = 2..4 and are not in this regime.
+
+## Exact F2 settle fast path (`FMM_F2_EXACT`)
+
+Bit-identical to v8-compact-ztfast on `<4,4,4>` .. `<7,7,7>` (`--seed 3 --launches 6`,
+[`results/identity.jsonl`](results/identity.jsonl)). Throughput, 30 s, seed 1
+([`results/throughput-f2x.jsonl`](results/throughput-f2x.jsonl)):
+
+| F2 format | `<4,4,4>` | `<5,5,5>` | `<6,6,6>` | `<7,7,7>` | `<4,4,5>` | `<4,5,5>` | `<4,5,6>` |
+|---|---|---|---|---|---|---|---|
+| v8-f2x flips/s | 2.21e9 | 2.31e9 | 1.49e9 | 0.77e9 | 2.59e9 | 2.39e9 | 2.37e9 |
+| ratio to v8-compact-ztfast | 1.03 | **1.10** | 0.99 | 0.98 | **1.12** | **1.13** | **1.09** |
+
+* Measured: running settle only when a pair really agrees in two modes saves 9-13% on the F2 gap
+  formats and on `<5,5,5>`; on the shared-memory-bound `<6,6,6>`, `<7,7,7>` it is neutral.
+
+## Walk quality: lean RNG, RNG order, generator (`<4,4,4>` ZT, flips to 49)
+
+Seeds 1-10, 120 s cap; flips to target measure the walk, independent of kernel speed (fixed
+200,000-step launches). Table: [`results/quality-summary-s1-10.md`](results/quality-summary-s1-10.md)
+(`code/quality_stats.py`, permutation test of the mean against v6-compact); raw lines in
+[`results/quality-zt444-to49.jsonl`](results/quality-zt444-to49.jsonl) and the previous run.
+
+| variant | what changes in the walk | median flips to 49 | mean | p vs v6-compact |
+|---|---|---|---|---|
+| v4 | - (older kernel, pair draw) | 37.3e9 | 37.4e9 | 0.033 |
+| smem (v5/v6) | pair fast path (no draw for y in a pair) | 32.5e9 | 34.2e9 | 0.15 |
+| **v6-compact** (= v8/v9 on ZT) | compaction (slot layout) | **30.9e9** | **28.0e9** | - |
+| v6-lean, v6-compact-lean | lean RNG | 43.2e9, 43.3e9 | 40.7e9, 43.6e9 | 0.004, 0.005 |
+| v7-compact-lean2 | lean RNG with the `xs32` multiply | 45.4e9 | 45.9e9 | < 0.001 |
+| v8-compact-ztfast-spec | x drawn before the match | 45.7e9 | 46.0e9 | < 0.001 |
+| v9-lane | 32-bit lane RNG only | 37.8e9 | 38.0e9 | 0.014 |
+| v9-warp | one warp draw for x, o, y only | 37.3e9 | 36.9e9 | 0.059 |
+| v9-sm | splitmix64 generator, baseline order | 43.0e9 | 40.0e9 | 0.046 |
+| v9-sm-spec | splitmix64, x drawn before the match | 41.5e9 | 40.2e9 | 0.011 |
+
+* Measured: the `xs32` multiply did not remove the gap between lean RNG and v6-compact, and each
+  half of lean RNG alone is also "worse" than v6-compact.
+* Measured: with splitmix64 (a strong generator), the baseline draw order is as "bad" as the
+  reordered one (40.0e9 vs 40.2e9). A generator defect therefore does not explain the gap.
+* Measured: a permutation test of equal means over all 11 independent variants gives p = 0.002,
+  but **without v6-compact p = 0.10**, and without v6-compact, spec and lean2 p = 0.58. The pooled
+  mean of all 110 runs is 39.2e9 (sd 10.3e9 per run, so 3.3e9 per 10-seed mean).
+* Inferred: v6-compact is a low outlier (about -3.4 standard errors from the pooled mean). Using it as
+  the reference, after it had already been picked as the best of several variants, made "lean RNG
+  is worse" look significant. The earlier conclusion (previous run, "lean RNG needs about 33% more
+  flips") and the second review's diagnosis F are not supported once all variants are considered.
+  Decisive check queued: v9 (identical ZT walk to v6-compact), v9-sm and v9-lane on fresh seeds
+  11-30.
 
 ## Status
 

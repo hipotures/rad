@@ -123,6 +123,10 @@ Split run, seeds 1-10 each; flips to target show the walk itself, independent of
   `xs32` (v7); its quality is re-measured below.
 * Consequence: the lift-gap queue was switched to the compaction build without lean RNG
   (`cargo-v6-compact`, `--flags 9`).
+* **Correction (run 20261128T1015Z-gpu-review2):** with 11 independent variants (110 runs) the
+  difference is driven by v6-compact being a low outlier on seeds 1-10; without it the variants do
+  not differ significantly (p = 0.10), and the `xs32` multiply did not change lean RNG. The "Cause"
+  bullet above is withdrawn; see that run's report.
 
 * Cyclic probe modes: no gain in throughput or in these quality runs.
 

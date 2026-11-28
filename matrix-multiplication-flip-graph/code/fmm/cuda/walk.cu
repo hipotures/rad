@@ -54,8 +54,14 @@ constexpr unsigned kFull = 0xffffffffu;
 // FMM_ZT_FAST one-shuffle ZT flip with a settle fast path (bit-identical walk), FMM_SKIP_EMPTY skip
 // empty slots in the settle scans of shared-memory kernels (bit-identical, measured slower),
 // FMM_F2_EXACT exact two-mode test in the F2 settle fast path (bit-identical walk),
+// FMM_SPLITMIX splitmix64 instead of xorshift64* for the warp and lane generators (RNG test),
 // FMM_SPEC_RNG draw x's random number before __match_any_sync, FMM_GROUP_SUBSETS(_ONLY) subset
 // group reduction for g <= 5 (ONLY: no Gaussian elimination, groups of 6..8 skipped).
+// FMM_LEAN_RNG = FMM_LEAN_WARP (x, o, y from one warp draw) + FMM_LEAN_LANE (32-bit lane RNG).
+#ifdef FMM_LEAN_RNG
+#define FMM_LEAN_WARP
+#define FMM_LEAN_LANE
+#endif
 #ifndef FMM_WPB
 #define FMM_WPB 4
 #endif
@@ -116,12 +122,23 @@ struct Tri {
   __device__ __forceinline__ F get(int i) const { return i == 0 ? a : (i == 1 ? b : c); }
 };
 
+#ifdef FMM_SPLITMIX
+// Test generator: splitmix64 (Weyl sequence + strong output mixer), top 32 bits.
+__device__ __forceinline__ uint32_t xs(unsigned long long& s) {
+  s += 0x9E3779B97F4A7C15ULL;
+  unsigned long long z = s;
+  z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+  z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+  return static_cast<uint32_t>((z ^ (z >> 31)) >> 32);
+}
+#else
 __device__ __forceinline__ uint32_t xs(unsigned long long& s) {
   s ^= s >> 12;
   s ^= s << 25;
   s ^= s >> 27;
   return static_cast<uint32_t>((s * 0x2545F4914F6CDD1DULL) >> 32);
 }
+#endif
 
 __device__ __forceinline__ uint32_t xs32(uint32_t& x) {
   x ^= x << 13;
@@ -310,7 +327,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
   constexpr uint32_t kAllSlots = (S >= 32) ? 0xffffffffu : ((1u << S) - 1u);
 
   unsigned long long ls = st.lane_rng[w * 32 + lane];
-#ifdef FMM_LEAN_RNG
+#ifdef FMM_LEAN_LANE
   uint32_t ls32 = static_cast<uint32_t>(ls ^ (ls >> 32));
   if (!ls32) ls32 = 0x9E3779B9u;
 #endif
@@ -626,7 +643,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       if (cyclic && k) dc = dc == 2 ? 0 : dc + 1;
       const int d = cyclic ? dc : static_cast<int>(below(ws, 3));
       const int nl = __popc(live);
-#ifdef FMM_LEAN_RNG
+#ifdef FMM_LEAN_LANE
       const int ks = static_cast<int>((static_cast<unsigned long long>(xs32(ls32)) * nl) >> 32);
       const int s = nl ? (kCompact ? ks : nth_bit(live, ks)) : 0;
 #else
@@ -645,9 +662,9 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       const uint32_t m = __match_any_sync(kFull, v);
       const uint32_t cand = __ballot_sync(kFull, v != 0 && (m & (m - 1)) != 0);
       if (!cand) continue;
-#if defined(FMM_SPEC_RNG) && !defined(FMM_LEAN_RNG)
+#if defined(FMM_SPEC_RNG) && !defined(FMM_LEAN_WARP)
       const int x = nth_bit(cand, static_cast<int>((static_cast<unsigned long long>(rpre) * __popc(cand)) >> 32));
-#elif defined(FMM_LEAN_RNG)
+#elif defined(FMM_LEAN_WARP)
       const uint32_t rr = xs(ws);  // bits 0-15: x, bit 16: orientation, bits 17-31: y
       const int x = nth_bit(cand, static_cast<int>(((rr & 0xffffu) * static_cast<uint32_t>(__popc(cand))) >> 16));
 #else
@@ -663,14 +680,14 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       }
       const uint32_t mx = __shfl_sync(kFull, m, x) & ~(1u << x);
       // pair fast path: a match class of two (the common case) needs no random choice
-#ifdef FMM_LEAN_RNG
+#ifdef FMM_LEAN_WARP
       const int y = (mx & (mx - 1)) == 0 ? __ffs(mx) - 1
                                          : nth_bit(mx, static_cast<int>(((rr >> 17) * static_cast<uint32_t>(__popc(mx))) >> 15));
 #else
       const int y = (mx & (mx - 1)) == 0 ? __ffs(mx) - 1 : pick(mx, ws);
 #endif
       const int sx = __shfl_sync(kFull, s, x), sy = __shfl_sync(kFull, s, y);
-#ifdef FMM_LEAN_RNG
+#ifdef FMM_LEAN_WARP
       const int o = static_cast<int>((rr >> 16) & 1u);
 #else
       const int o = static_cast<int>(xs(ws) & 1u);
@@ -825,7 +842,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
   for (int s = 0; s < S; ++s)
 #pragma unroll
     for (int c = 0; c < 3; ++c) st.terms[base + (s * 3 + c) * 32 + lane] = t.at(s, c);
-#ifdef FMM_LEAN_RNG
+#ifdef FMM_LEAN_LANE
   ls = (ls & 0xFFFFFFFF00000000ULL) | ls32;
 #endif
   st.lane_rng[w * 32 + lane] = ls;
