@@ -216,6 +216,101 @@ fn parse_fmm(text: &str) -> Result<Vec<[Vec<Q>; 3]>, String> {
     Ok(terms)
 }
 
+/// `fmm struct-symmetry OP N`: lists the signed-permutation symmetries of a structured tensor whose three
+/// modes all have the packed pair basis {(x,y): x <= y} (ops st, ut, wt, uu). A candidate is
+/// (sigma, pi, d): sigma permutes the three modes, pi permutes the matrix indices 0..n-1, d in {+-1}^n;
+/// basis pair (x,y) maps to sorted(pi x, pi y) with sign d_x d_y in every mode. The candidate is a
+/// symmetry when the transformed entry set equals the tensor exactly. Exhaustive: 6 * n! * 2^n candidates.
+pub fn symmetry_main(args: &[String]) -> i32 {
+    let [op, n] = args else {
+        eprintln!("usage: fmm struct-symmetry OP N   (OP in st, ut, wt, uu)");
+        return 2;
+    };
+    if !["st", "ut", "wt", "uu"].contains(&op.as_str()) {
+        eprintln!("struct-symmetry: OP must be st, ut, wt or uu (all modes in the packed pair basis)");
+        return 2;
+    }
+    let n: usize = match n.parse() {
+        Ok(v) if (2..=7).contains(&v) => v,
+        _ => {
+            eprintln!("struct-symmetry: N must be 2..7");
+            return 2;
+        }
+    };
+    let t = match build(op, n) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("struct-symmetry: {e}");
+            return 2;
+        }
+    };
+    let sym = |i: usize, j: usize| {
+        let (lo, hi) = (i.min(j), i.max(j));
+        lo * (2 * n - lo - 1) / 2 + hi
+    };
+    let pairs: Vec<(usize, usize)> = (0..n).flat_map(|i| (i..n).map(move |j| (i, j))).collect();
+    let entries: Vec<([usize; 3], i128)> = t.iter().map(|(&(a, b, c), q)| ([a, b, c], q.n)).collect();
+    assert!(t.values().all(|q| q.d == 1), "tensor entries must be integers");
+    let sigmas: [[usize; 3]; 6] = [[0, 1, 2], [1, 2, 0], [2, 0, 1], [1, 0, 2], [0, 2, 1], [2, 1, 0]];
+    let names = ["id", "cyc(012)", "cyc(021)", "swap01", "swap12", "swap02"];
+    // all permutations of 0..n
+    let mut perms: Vec<Vec<usize>> = Vec::new();
+    let mut p: Vec<usize> = (0..n).collect();
+    loop {
+        perms.push(p.clone());
+        let Some(i) = (0..n - 1).rev().find(|&i| p[i] < p[i + 1]) else { break };
+        let j = (i + 1..n).rev().find(|&j| p[j] > p[i]).unwrap();
+        p.swap(i, j);
+        p[i + 1..].reverse();
+    }
+    let mut found: Vec<(usize, Vec<usize>, u32)> = Vec::new();
+    let mut count_by_sigma = [0usize; 6];
+    let mut map = vec![(0usize, 0i128); pairs.len()];
+    for perm in &perms {
+        for dmask in 0u32..(1 << n) {
+            let d = |x: usize| if dmask >> x & 1 == 1 { -1i128 } else { 1 };
+            for (k, &(x, y)) in pairs.iter().enumerate() {
+                map[k] = (sym(perm[x], perm[y]), d(x) * d(y));
+            }
+            for (si, s) in sigmas.iter().enumerate() {
+                let ok = entries.iter().all(|(idx, v)| {
+                    let mut new = [0usize; 3];
+                    let mut sign = *v;
+                    for m in 0..3 {
+                        let (to, sg) = map[idx[m]];
+                        new[s[m]] = to;
+                        sign *= sg;
+                    }
+                    t.get(&(new[0], new[1], new[2])).is_some_and(|q| q.n == sign)
+                });
+                if ok {
+                    count_by_sigma[si] += 1;
+                    found.push((si, perm.clone(), dmask));
+                }
+            }
+        }
+    }
+    let total = found.len();
+    println!(
+        "{op}{n}: nnz={} candidates={} symmetries={total} (as (sigma,pi,d) triples; d and -d act identically, so the acting group has order {})",
+        entries.len(),
+        6 * perms.len() * (1 << n),
+        total / 2
+    );
+    for (si, name) in names.iter().enumerate() {
+        println!("  sigma={name:9} count={}", count_by_sigma[si]);
+    }
+    let mut shown = 0;
+    for (si, perm, dmask) in &found {
+        if *dmask & 1 == 0 && !(perm.iter().enumerate().all(|(i, &v)| i == v) && *si == 0) && shown < 24 {
+            let signs: String = (0..n).map(|x| if dmask >> x & 1 == 1 { '-' } else { '+' }).collect();
+            println!("  example: sigma={} pi={:?} d={signs}", names[*si], perm);
+            shown += 1;
+        }
+    }
+    0
+}
+
 /// Returns 0 when the scheme matches the tensor, 1 otherwise (printed summary line as before).
 pub fn main(args: &[String]) -> i32 {
     let [op, n, path] = args else {

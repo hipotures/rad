@@ -417,6 +417,7 @@ fn main() {
     let cmd = args.get(1).map(String::as_str).unwrap_or("");
     match cmd {
         "verify-struct" => std::process::exit(structcheck::main(&args[2..])),
+        "struct-symmetry" => std::process::exit(structcheck::symmetry_main(&args[2..])),
         "verify" => {
             let mut bad = 0;
             for f in &args[2..] {
