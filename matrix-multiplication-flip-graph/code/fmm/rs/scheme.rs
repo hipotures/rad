@@ -35,6 +35,151 @@ pub enum Format {
     Octonion,
     /// Upper-triangular `n x n` matrix product `U * V -> W` (`2 <= n <= 10`, dims `n(n+1)/2`).
     UpperTri(usize),
+    /// Structured `n x n` product (`ug6`, `ul6`, `us6`, ...) or `X X^T` (`gt6`, `ut6`, ...), see `StructOp`.
+    Struct(StructOp, usize),
+}
+
+/// Matrix structure codes of the ISSAC 2026 structured catalog (`khoruzhii/flip-cpd`, `generators.md`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kind {
+    /// General matrix.
+    G,
+    /// Upper triangular (with diagonal).
+    U,
+    /// Lower triangular (with diagonal).
+    L,
+    /// Symmetric.
+    S,
+    /// Skew-symmetric (zero diagonal).
+    K,
+    /// Skew off the diagonal, independent diagonal.
+    W,
+}
+
+impl Kind {
+    fn from_char(c: char) -> Option<Kind> {
+        Some(match c.to_ascii_lowercase() {
+            'g' => Kind::G,
+            'u' => Kind::U,
+            'l' => Kind::L,
+            's' => Kind::S,
+            'k' => Kind::K,
+            'w' => Kind::W,
+            _ => return None,
+        })
+    }
+    fn to_char(self) -> char {
+        match self {
+            Kind::G => 'g',
+            Kind::U => 'u',
+            Kind::L => 'l',
+            Kind::S => 's',
+            Kind::K => 'k',
+            Kind::W => 'w',
+        }
+    }
+    /// Number of parameters of an `n x n` matrix of this structure.
+    pub fn params(self, n: usize) -> usize {
+        match self {
+            Kind::G => n * n,
+            Kind::K => n * (n - 1) / 2,
+            _ => n * (n + 1) / 2,
+        }
+    }
+    /// Parameter index and sign of matrix entry `(r, c)` (`None` when the entry is structurally zero).
+    fn pol(self, n: usize, r: usize, c: usize) -> Option<(usize, i32)> {
+        let (lo, hi) = (r.min(c), r.max(c));
+        match self {
+            Kind::G => Some((r * n + c, 1)),
+            Kind::U => (c >= r).then(|| (ut_idx(n, r, c), 1)),
+            Kind::L => (c <= r).then(|| (ut_idx(n, lo, hi), 1)),
+            Kind::S => Some((ut_idx(n, lo, hi), 1)),
+            Kind::K => (r != c).then(|| (lo * (2 * n - lo - 1) / 2 + (hi - lo - 1), if r < c { 1 } else { -1 })),
+            Kind::W => Some((ut_idx(n, lo, hi), if r <= c { 1 } else { -1 })),
+        }
+    }
+}
+
+/// Product operation: `Mul(a, b)` is `C = A B` with a general `n x n` result, `T(x)` is the packed
+/// symmetric `C = X X^T` (upper triangle, `n(n+1)/2` outputs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StructOp {
+    Mul(Kind, Kind),
+    T(Kind),
+}
+
+impl StructOp {
+    fn name(self) -> String {
+        match self {
+            StructOp::Mul(a, b) => format!("{}{}", a.to_char(), b.to_char()),
+            StructOp::T(x) => format!("{}t", x.to_char()),
+        }
+    }
+
+    pub fn dims(self, n: usize) -> [usize; 3] {
+        match self {
+            StructOp::Mul(a, b) => [a.params(n), b.params(n), n * n],
+            StructOp::T(x) => [x.params(n), x.params(n), n * (n + 1) / 2],
+        }
+    }
+
+    /// All nonzero tensor entries `(alpha, beta, gamma, sign)`; every entry occurs exactly once.
+    pub fn entries(self, n: usize) -> Vec<(usize, usize, usize, i32)> {
+        let mut v = Vec::new();
+        match self {
+            StructOp::Mul(ka, kb) => {
+                for i in 0..n {
+                    for j in 0..n {
+                        let Some((a, sa)) = ka.pol(n, i, j) else { continue };
+                        for k in 0..n {
+                            if let Some((b, sb)) = kb.pol(n, j, k) {
+                                v.push((a, b, i * n + k, sa * sb));
+                            }
+                        }
+                    }
+                }
+            }
+            StructOp::T(kx) => {
+                for i in 0..n {
+                    for k in i..n {
+                        for j in 0..n {
+                            if let (Some((a, sa)), Some((b, sb))) = (kx.pol(n, i, j), kx.pol(n, k, j)) {
+                                v.push((a, b, ut_idx(n, i, k), sa * sb));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        v
+    }
+
+    fn entry(self, n: usize, a: usize, b: usize, c: usize) -> i32 {
+        let mut tot = 0;
+        match self {
+            StructOp::Mul(ka, kb) => {
+                let (i, k) = (c / n, c % n);
+                for j in 0..n {
+                    if let (Some((x, sx)), Some((y, sy))) = (ka.pol(n, i, j), kb.pol(n, j, k)) {
+                        if x == a && y == b {
+                            tot += sx * sy;
+                        }
+                    }
+                }
+            }
+            StructOp::T(kx) => {
+                let (i, k) = ut_pair(n, c);
+                for j in 0..n {
+                    if let (Some((x, sx)), Some((y, sy))) = (kx.pol(n, i, j), kx.pol(n, k, j)) {
+                        if x == a && y == b {
+                            tot += sx * sy;
+                        }
+                    }
+                }
+            }
+        }
+        tot
+    }
 }
 
 /// Row-major index of `(i, j)` (`0 <= i <= j < n`) in the upper triangle of an `n x n` matrix.
@@ -82,6 +227,9 @@ impl Format {
             }
             return Ok(Format::UpperTri(n));
         }
+        if let Some(f) = Self::parse_struct(t) {
+            return f;
+        }
         let v: Vec<usize> = t
             .split(['x', ','])
             .map(|x| x.trim().parse::<usize>().map_err(|e| format!("bad format {s:?}: {e}")))
@@ -90,6 +238,33 @@ impl Format {
             return Err(format!("bad format {s:?}: expected MxNxP, oct or uuN"));
         }
         Format::new(v[0], v[1], v[2])
+    }
+
+    /// `<op><n>` with a two-letter op (`ug`, `ul`, `us`, `sg`, `ss`, `gt`, `ut`, ...) and `2 <= n <= 8`.
+    /// Returns `None` when the text is not of this form (`uu`/`gg` map to `UpperTri`/`MatMul`).
+    fn parse_struct(t: &str) -> Option<Result<Self, String>> {
+        let mut ch = t.chars();
+        let (c0, c1) = (ch.next()?, ch.next()?);
+        let rest = ch.as_str();
+        let n: usize = rest.parse().ok()?;
+        let k0 = Kind::from_char(c0)?;
+        let op = if c1.eq_ignore_ascii_case(&'t') {
+            StructOp::T(k0)
+        } else {
+            StructOp::Mul(k0, Kind::from_char(c1)?)
+        };
+        if !(2..=8).contains(&n) {
+            return Some(Err(format!("bad format {t:?}: structured formats require 2 <= n <= 8")));
+        }
+        match op {
+            StructOp::Mul(Kind::U, Kind::U) => return Some(Ok(Format::UpperTri(n))),
+            StructOp::Mul(Kind::G, Kind::G) => return Some(Format::new(n, n, n)),
+            _ => {}
+        }
+        if op.dims(n).iter().any(|&d| d > 64) {
+            return Some(Err(format!("bad format {t:?}: a mode has more than 64 entries (u64 masks)")));
+        }
+        Some(Ok(Format::Struct(op, n)))
     }
 
     /// Number of entries in each of the three modes.
@@ -101,6 +276,7 @@ impl Format {
                 let d = n * (n + 1) / 2;
                 [d, d, d]
             }
+            Format::Struct(op, n) => op.dims(n),
         }
     }
 
@@ -113,6 +289,7 @@ impl Format {
             Format::MatMul { m, n, p } => m * n * p,
             Format::Octonion => 64,
             Format::UpperTri(n) => n * (n + 1) * (n + 2) / 6,
+            Format::Struct(op, n) => op.entries(n).len(),
         }
     }
 
@@ -134,6 +311,7 @@ impl Format {
                 let (i2, k2) = ut_pair(n, c);
                 (i == i2 && j == j2 && k == k2) as i32
             }
+            Format::Struct(op, n) => op.entry(n, a, b, c),
         }
     }
 }
@@ -144,6 +322,7 @@ impl fmt::Display for Format {
             Format::MatMul { m, n, p } => write!(f, "{m}x{n}x{p}"),
             Format::Octonion => write!(f, "oct"),
             Format::UpperTri(n) => write!(f, "uu{n}"),
+            Format::Struct(op, n) => write!(f, "{}{n}", op.name()),
         }
     }
 }
@@ -286,6 +465,22 @@ impl Scheme {
                     }
                 }
             }
+            Format::Struct(op, n) => {
+                for (a, b, c, sg) in op.entries(n) {
+                    let cc = match ring {
+                        Ring::F2 => 1u64 << c,
+                        Ring::ZT | Ring::F3 => {
+                            assert!(c < 32 && a < 32 && b < 32, "{fmt}: signed rings need at most 32 entries per mode");
+                            if sg > 0 { zt::pack(1 << c, 0) } else { zt::pack(0, 1 << c) }
+                        }
+                    };
+                    let (ua, ub) = match ring {
+                        Ring::F2 => (1u64 << a, 1u64 << b),
+                        _ => (zt::pack(1 << a, 0), zt::pack(1 << b, 0)),
+                    };
+                    terms.push([ua, ub, cc]);
+                }
+            }
         }
         Scheme { fmt, ring, terms }
     }
@@ -331,6 +526,11 @@ impl Scheme {
                             t[ut_idx(n, i, j) * db + ut_idx(n, j, k)] ^= 1u64 << ut_idx(n, i, k);
                         }
                     }
+                }
+            }
+            Format::Struct(op, n) => {
+                for (ia, ib, ic, _) in op.entries(n) {
+                    t[ia * db + ib] ^= 1u64 << ic;
                 }
             }
         }
@@ -383,6 +583,11 @@ impl Scheme {
                             t[(ut_idx(n, i, j) * db + ut_idx(n, j, k)) * dc + ut_idx(n, i, k)] -= 1;
                         }
                     }
+                }
+            }
+            Format::Struct(op, n) => {
+                for (ia, ib, ic, sg) in op.entries(n) {
+                    t[(ia * db + ib) * dc + ic] -= sg;
                 }
             }
         }
@@ -644,6 +849,55 @@ mod tests {
             for idx in 0..dim {
                 let (i, j) = ut_pair(n, idx);
                 assert_eq!(ut_idx(n, i, j), idx);
+            }
+        }
+    }
+
+    #[test]
+    fn structured_formats() {
+        // uu / gg are routed to the dedicated formats; the rest use Format::Struct.
+        assert_eq!(Format::parse("uu5").unwrap(), Format::UpperTri(5));
+        assert_eq!(Format::parse("gg3").unwrap(), Format::new(3, 3, 3).unwrap());
+        // (name, n, dims, naive rank)
+        let cases: &[(&str, usize, [usize; 3], usize)] = &[
+            ("ug3", 3, [6, 9, 9], 18),
+            ("ul4", 4, [10, 10, 16], 30),
+            ("gt3", 3, [9, 9, 6], 18),
+            ("ut4", 4, [10, 10, 10], 20),
+            ("st4", 4, [10, 10, 10], 40),
+            ("kt4", 4, [6, 6, 10], 24),
+            ("wt4", 4, [10, 10, 10], 40),
+            ("ss3", 3, [6, 6, 9], 27),
+            ("kk3", 3, [3, 3, 9], 12),
+            ("gt6", 6, [36, 36, 21], 126),
+        ];
+        for &(name, n, dims, rank) in cases {
+            let f = Format::parse(name).unwrap();
+            assert_eq!(f.dims(), dims, "{name}");
+            assert_eq!(f.naive_rank(), rank, "{name}");
+            assert_eq!(f.to_string(), format!("{name}"));
+            assert_eq!(Format::parse(&f.to_string()).unwrap(), f);
+            let rings: &[Ring] = if dims.iter().all(|&d| d <= 32) { &[Ring::F2, Ring::ZT, Ring::F3] } else { &[Ring::F2] };
+            for &ring in rings {
+                let s = Scheme::naive_in(f, ring);
+                assert_eq!(s.rank(), rank, "{name}");
+                s.verify().unwrap_or_else(|e| panic!("{name} {ring:?}: {e}"));
+                assert_eq!(Scheme::parse(&s.to_text(name, "test")).unwrap(), s);
+            }
+            // target_entry agrees with the entry list and is zero elsewhere
+            if let Format::Struct(op, _) = f {
+                let ents = op.entries(n);
+                let mut dense = std::collections::HashMap::new();
+                for &(a, b, c, sg) in &ents {
+                    assert!(dense.insert((a, b, c), sg).is_none(), "{name}: duplicate entry");
+                }
+                for a in 0..dims[0] {
+                    for b in 0..dims[1] {
+                        for c in 0..dims[2] {
+                            assert_eq!(f.target_entry(a, b, c), dense.get(&(a, b, c)).copied().unwrap_or(0), "{name} {a} {b} {c}");
+                        }
+                    }
+                }
             }
         }
     }

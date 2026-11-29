@@ -1,0 +1,54 @@
+# Run 20261129T1003Z: Structured matrix products at n = 5, 6 (`Format::Struct`) — `ut6` rank 49 over Z
+
+Protocol: [`protocol.json`](protocol.json). Summaries: [`results/`](results/). Verified scheme: [`results/ut6_r49_zt.scheme.txt`](results/ut6_r49_zt.scheme.txt).
+Independent verifier: [`../../code/verify_struct_zt.py`](../../code/verify_struct_zt.py). Sweep driver: [`../../code/struct_sweep.sh`](../../code/struct_sweep.sh).
+
+## What was added
+
+`Format::Struct(op, n)` in `code/fmm/rs/scheme.rs` (format names `ug5`, `ul6`, `us6`, `ss4`, `gt6`, `ut6`, `st6`, `kt6`, `wt6`, ...; `uu` and `gg` keep their dedicated formats). It generates the tensors of `khoruzhii/flip-cpd` `generator.py` (all entries are +-1 and unique, so the naive scheme has one term per entry). Unit test `structured_formats` checks dims, naive ranks, naive validity over F2/ZT/F3 and that `target_entry` equals the entry list. Full suite: 23/23 pass. Modes with more than 32 entries (`gt6`, `ug6`, `ul6`, `us6`: 36) work for F2 only.
+
+## Calibration at n = 5 (reference = best rank in the published catalog file names)
+
+| format | ring | our best | time | reference | outcome |
+|---|---|---:|---:|---:|---|
+| `gt5` (SYRK) | F2 | **63** | 60 s | 63 | matched |
+| `ut5` | F2 | **32** | 20 s | 32 | matched |
+| `kt5` | ZT | **30** | 30 s | 30 | matched |
+| `ug5` | F2 | 65 | 60 s | 63 | not matched (F2 rank, short run) |
+| `st5` | ZT | 40 | 30 s | 35 | not matched |
+| `wt5` | ZT | 42 | 30 s | 40 | not matched |
+
+(An earlier 15 s pass printed only to the terminal: `gt5` 65, `ug5` 65, `ul5` 48 vs reference 47; not archived.) Unmatched cases are short, untuned runs; `st`/`wt` with ZT lose the F2 shortcut, so the gap is expected to need longer or tuned runs.
+
+## First descents at uncharted n = 6 (45 s F2, 30 s ZT, single run each)
+
+| format | dims | naive | ring | best | note |
+|---|---|---:|---|---:|---|
+| `ut6` | 21,21,21 | 56 | F2 | **49** (see below) | exact over Z |
+| `ul6` | 21,21,36 | 91 | F2 | 82 | F2 rank only |
+| `us6` | 21,21,36 | 126 | F2 | 89 | F2 rank only |
+| `ug6` | 21,36,36 | 126 | F2 | 119 | slow descent (36-entry modes) |
+| `gt6` | 36,36,21 | 126 | F2 | 122 | slow descent |
+| `kt6` | 15,15,21 | 90 | F2 / ZT | 52 / 57 | ZT is valid over Z |
+| `st6` | 21,21,21 | 126 | F2 / ZT | 64 / 67 | ZT valid over Z; F2 loses signs |
+| `wt6` | 21,21,21 | 126 | F2 / ZT | 64 / 69 | ZT valid over Z |
+
+F2 numbers for `s`, `k`, `w` structures are not ranks over Z (signs vanish mod 2); only the ZT rows are. `ul6`, `us6`, `ug6`, `gt6` were not lifted.
+
+## Main result: `ut6` (X X^T, X upper triangular, n = 6) has rank <= 49 over Z
+
+* F2 + ternary lifting (`--harvest 49 --hensel-rank 49`, P2000 PD4 S6, `--seconds 120`, 249 s wall including the lift queue, 1.6e11 flips): best rank 49, 6,813 unique harvested schemes, **4,026 exact Z_T = {-1,0,1} schemes of rank 49** and 4,847 exact rational (`_q`) lifts.
+* A 60 s harvest at P1000 PD4 S4 stayed at 50 (1,769 exact Z_T rank-50 lifts), so rank 49 is not found in every short run (earlier 45 s sweep found F2 49 once).
+* Sparsest Z_T rank-49 scheme (`nnz = 473`): independently verified by `verify_struct_zt.py` (built from the matrix definition, no fmm code): 0 mismatches over all tensor entries; `fmm verify` also OK. The verifier flags a deliberately corrupted copy.
+* Comparison: our `uu6` is 50 (run 20261129T0925Z). `ut` and `uu` coincide at n = 5 (32 in the catalog); at n = 6 we now see 49 for `ut6` against 50 for `uu6`. No published n = 6 value is known to us; we did not search the literature for it.
+
+## Limitations
+
+* Single short runs, one seed per cell; no n = 6 result is a claimed optimum. 36-entry formats need longer runs (or the 4090).
+* Reference ranks come from catalog file names, not from reading the paper's tables; they may be recursion-oriented variants.
+
+## Next steps
+
+1. Longer `ut6`/`uu6` runs on the RTX 4090 (target 48), harvesting with lifts.
+2. Longer ZT runs for `st`/`wt`/`kt` at n = 5 to close the calibration gap, then n = 6.
+3. F2 + lift for `ug6`/`gt6` once the 36-entry lifting path is checked.

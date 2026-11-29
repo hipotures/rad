@@ -1,0 +1,11 @@
+{
+  "run_id": "20261129T1003Z-structured-formats-n6",
+  "purpose": "Add the structured matrix-product tensors of the ISSAC 2026 catalog (Format::Struct: ug/ul/us/ss/... products and gt/ut/st/kt/wt X*X^T) to fmm, calibrate on n=5 against the published catalog, and run first F2/ZT descents on uncharted n=6.",
+  "hardware": {"gpu": "NVIDIA GeForce RTX 4070 Ti (60 SMs, desktop attached)", "cuda": "13.4.3 (work/envs/cuda-13.4.3)"},
+  "binary": "work/builds/cargo-v9-lean/release/fmm (-DFMM_COMPACT -DFMM_ZT_FAST -DFMM_F2_EXACT -DFMM_LEAN_RNG), base commit ca8b0af54 plus the Format::Struct change in this run's commit",
+  "tensor_definition": "Reimplementation of khoruzhii/flip-cpd scripts/generator.py (arXiv:2511.10786): X X^T gives T[alpha(i,j), beta(k,j), gamma_packed_upper(i,k)] for i <= k; products A*B give T[alpha(i,j), beta(j,k), gamma(i*n+k)]; kinds g,u,l,s,k,w.",
+  "reference_ranks_n5": "from file names in khoruzhii/flip-cpd data/schemes_paper (min rank listed per op, n=5): gt 63, ug 63, ul 47, us 52, ss 59, st 35, kt 30, wt 40, ut 32, uu 32",
+  "common_flags": "--flags 9 --walks 2880 --launch-steps 50000 --pool-delta 2 --pool-every 5; F2 policies P2000 PD4 S6 (n=6 sweep, gt5/ug5), P1000 PD4 S4 (ut5, ut6 60 s harvest); ZT sweeps P2000 PD0 S6",
+  "scripts": ["code/struct_sweep.sh", "code/verify_struct_zt.py"],
+  "raw_results_local": "work/raw/struct-n5*, struct-n6-a, struct-ut5, struct-zt, ut6-h, ut6-h49 (not committed; compact summaries in results/)"
+}
