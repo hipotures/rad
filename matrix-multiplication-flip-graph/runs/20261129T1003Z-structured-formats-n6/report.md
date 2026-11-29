@@ -193,3 +193,24 @@ Sanity check (measured): `mm 2` -> 6, `mm 3` -> 15, equal to the known Koszul-fl
 | `st6` | 21 | **35** | 56 |
 
 The `st3` bound is one short of proving rank 10; its 6-dimensional modes allow at most p = 2. Larger p (bigger matrices) were not run for `st5`/`st6` and may raise those bounds slightly; the method's ceiling is about 2 x 21 for `st6`, so it cannot reach 56.
+
+## RTX 4090 `st6` descent-policy screen (6 variants x 10 seeds x 60 s, 2026-11-29)
+
+Question: which `fmm` descent policy descends fastest and most reliably on `st6` (F3, from the ZT rank-67 start)? The earlier local 2-seed screen was dominated by seed-to-seed variance.
+
+Method: `code/descent_screen.sh` on the RTX 4090 (`work/builds/cargo-v10`, `--walks 6144 --flags 9 --launch-steps 50000 --pool-every 5`, no harvest/lift, seeds 1-10, 60 s per run). Data: [`results/summary-st6-descent-screen-4090.jsonl`](results/summary-st6-descent-screen-4090.jsonl) (copied from server `work/raw/st6-screen-4090/screen.jsonl`).
+
+| variant | overrides vs base (`P1000 S4 PD4 pool-d2`) | best | median | stuck at 63 | <= 60 | <= 58 | seeds 1-10 best rank |
+|---|---|---:|---:|---:|---:|---:|---|
+| `base` | (none) | 57 | 63.0 | 7/10 | 3/10 | 1/10 | 59, 63, 60, 63, 63, 63, 57, 63, 63, 63 |
+| `pd16` | `--plus-denom 16` | 57 | 63.0 | 7/10 | 3/10 | 1/10 | 60, 63, 60, 63, 63, 63, 57, 63, 63, 63 |
+| `plat10000` | `--plateau 10000` | 57 | 60.5 | 4/10 | 5/10 | 1/10 | 57, 60, 63, 60, 61, 60, 60, 63, 63, 63 |
+| `plat3000` | `--plateau 3000` | 57 | 60.0 | 4/10 | 6/10 | 3/10 | 58, 57, 63, 63, 60, 60, 57, 63, 63, 60 |
+| `slack8` | `--slack 8` | 57 | 60.5 | 5/10 | 5/10 | **5/10** | 57, 58, 58, 63, 63, 63, 57, 63, 57, 63 |
+| `nopool` | `--pool-delta 0` | 60 | 60.0 | **0/10** | **10/10** | 0/10 | 60, 60, 60, 60, 60, 60, 60, 60, 60, 60 |
+
+Measured findings and interpretation:
+* **Premature pool collapse at rank 63:** with `--pool-delta 2 --pool-every 5`, any walk more than 2 above the global minimum is overwritten by a rank-`gmin` elite every 5 launches (~0.5 s). Once a single walk hits a dead-end rank-63 basin (typically at 3-7 s), cloning wipes out population diversity and traps 40-70% of seeds at 63. Disabling the pool (`nopool`) eliminates this completely (0/10 stuck at 63; 10/10 reach 60).
+* **Pool is still needed below 60:** without pooling, 0/10 seeds break past 60 within 60 s, whereas pooled runs reach 57-58.
+* **`--slack 8` strongly helps deep descent:** every `slack8` seed that escaped 63 reached <= 58 (5/5 escapees: three 57s and two 58s, in 11-43 s), vs 1/3 for `base` and 3/6 for `plat3000`. `--plus-denom 16` gave no benefit over `base`.
+* **Next testable hypothesis:** combine `--slack 8` (and optionally `--plateau 3000`) with gentler/less frequent pooling (larger `--pool-delta` or `--pool-every`) to get both reliable escape from 63 and fast descent to <= 57.
