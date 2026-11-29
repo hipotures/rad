@@ -234,3 +234,10 @@ Measured findings:
 * Every run with `--pool-delta 4` (9/9) escaped rank 63 on the 4070 Ti (0% stuck at 63).
 * Raising `--probes` from 16 to 32 eliminates 99.5% of probe misses on `st6` (23.4M -> 109k) and raises throughput by ~30%; `--flags 13` (`kCyclic`) also cuts misses roughly in half and improves throughput.
 * Pure-plateau plus (`--plus-denom 0`) was the only setting to reach rank 58 on both seeds (21.6 s and 55.5 s on the 4070 Ti), making it a candidate for multi-seed testing on the 4090.
+
+## Local RTX 4070 Ti screen on `wt6` (F3) and `wt5` (Z_T): `wt5` rank 41 over Z (2026-11-29)
+
+Method: same new policy settings on RTX 4070 Ti (`work/builds/cargo-v9-lean`, 2880 walks, 60 s per run, seed 1).
+* **`wt5` over Z_T (from naive rank 75):** `--ring zt --format wt5 --flags 13 --probes 32 --slack 8 --plateau 1000 --plus-denom 0 --pool-delta 4 --pool-every 5 --target 40` reached rank 42 in 1.43 s and **rank 41 in 9.47 s** (786M flips/s, 3 misses in 47.2e9 flips). Data: [`results/summary-wt5-zt-r41-4070ti.json`](results/summary-wt5-zt-r41-4070ti.json).
+* Independent verification (`fmm verify-struct wt 5`): [`results/wt5_r41_zt.scheme.txt`](results/wt5_r41_zt.scheme.txt) (`rank=41`, `nnz=330`, `denominators=[1]`, `mismatches=0`). This improves on the ISSAC '26 published integer rank `wt5 = 44` by 3 (and our earlier `Z_T = 42` by 1), standing 1 above the published rational rank `40`.
+* **`wt6` over F3 (from the ZT rank-69 start):** all three 60 s variants (`s8_pd4`, `pd0`, `combo`) reached rank 68 (`combo`: in 3.8 s at 863M flips/s) and stalled at 68 within 60 s. Data: [`results/summary-wt6-screen-4070ti.jsonl`](results/summary-wt6-screen-4070ti.jsonl).
