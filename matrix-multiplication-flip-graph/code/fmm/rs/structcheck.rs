@@ -849,6 +849,221 @@ pub fn block6_main(args: &[String]) -> i32 {
     }
 }
 
+/// Parses Lille Maple `3x3x6_tensor.mpl` (`Triad([Matrix(3,3,...), Matrix(3,6,...), Matrix(6,3,...)])`)
+/// into rank `r` `<3,3,6>` terms `[A(9), B(18), C(18)]` and verifies exact `<3,3,6>` Brent equations.
+fn parse_lrp_3x3x6(text: &str) -> Result<Vec<[Vec<Q>; 3]>, String> {
+    let Some(tpos) = text.find("TriadSet(") else { return Err("missing TriadSet(".into()); };
+    let mut rest = &text[tpos..];
+    let mut mats: Vec<(usize, usize, Vec<Q>)> = Vec::new();
+    while let Some(pos) = rest.find("Matrix(") {
+        rest = &rest[pos + 7..];
+        let Some(c1) = rest.find(',') else { return Err("bad Matrix header".into()); };
+        let rows: usize = rest[..c1].trim().parse().map_err(|e| format!("rows: {e}"))?;
+        rest = &rest[c1 + 1..];
+        let Some(c2) = rest.find(',') else { return Err("bad Matrix header".into()); };
+        let cols: usize = rest[..c2].trim().parse().map_err(|e| format!("cols: {e}"))?;
+        rest = &rest[c2 + 1..];
+        let Some(s0) = rest.find("[[") else { return Err("missing [[".into()); };
+        let Some(e0) = rest[s0..].find("]]") else { return Err("missing ]]".into()); };
+        let body = &rest[s0 + 2..s0 + e0];
+        let mut flat = Vec::with_capacity(rows * cols);
+        for row_s in body.split("],[") {
+            for tok in row_s.split(',') {
+                flat.push(Q::parse(tok.trim())?);
+            }
+        }
+        if flat.len() != rows * cols {
+            return Err(format!("flat len {} != {}*{}", flat.len(), rows, cols));
+        }
+        mats.push((rows, cols, flat));
+        rest = &rest[s0 + e0 + 2..];
+    }
+    if mats.is_empty() || mats.len() % 3 != 0 {
+        return Err(format!("expected 3*r Matrix(...) entries, got {}", mats.len()));
+    }
+    let mut terms = Vec::with_capacity(mats.len() / 3);
+    for ch in mats.chunks(3) {
+        if (ch[0].0, ch[0].1) != (3, 3) || (ch[1].0, ch[1].1) != (3, 6) || (ch[2].0, ch[2].1) != (6, 3) {
+            return Err("unexpected Triad dimensions for <3,3,6>".into());
+        }
+        let a = ch[0].2.clone();
+        let b = ch[1].2.clone();
+        // M3 is 6x3, and A*B = sum_t tr(M1^T A)*tr(M2^T B)*M3^T, so C[i,k] = M3[k,i].
+        let mut c = vec![Q::ZERO; 18];
+        for k in 0..6 {
+            for i in 0..3 {
+                c[i * 6 + k] = ch[2].2[k * 3 + i];
+            }
+        }
+        terms.push([a, b, c]);
+    }
+    // Verify <3,3,6> exact Brent equations over Q (row-major: A[i*3+j], B[j*6+k], C[i*6+k]).
+    let mut got = vec![Q::ZERO; 9 * 18 * 18];
+    for [a, b, c] in &terms {
+        for (ia, &qa) in a.iter().enumerate() {
+            if qa.n == 0 { continue; }
+            for (ib, &qb) in b.iter().enumerate() {
+                if qb.n == 0 { continue; }
+                let qab = qa * qb;
+                let base = (ia * 18 + ib) * 18;
+                for (ic, &qc) in c.iter().enumerate() {
+                    if qc.n != 0 { got[base + ic] = got[base + ic] + qab * qc; }
+                }
+            }
+        }
+    }
+    for i in 0..3 {
+        for j in 0..3 {
+            for k in 0..6 {
+                let idx = ((i * 3 + j) * 18 + (j * 6 + k)) * 18 + (i * 6 + k);
+                got[idx] = got[idx] + (-Q::ONE);
+            }
+        }
+    }
+    let bad = got.iter().filter(|q| q.n != 0).count();
+    if bad != 0 {
+        return Err(format!("LRP <3,3,6> Brent equations failed at {bad} entries"));
+    }
+    Ok(terms)
+}
+
+/// `fmm block6-s40 (gt|ug) (q|f3) DIAG3.txt SMIRNOV40_LRP.mpl`: builds exact rank-108 (4*17 + 40)
+/// `gt6` (SYRK) or `ug6` (TRMM) scheme over Q (dyadic Z[1/8]) or F3.
+pub fn block6_s40_main(args: &[String]) -> i32 {
+    let [op, mode, diag_p, lrp_p] = args else {
+        eprintln!("usage: fmm block6-s40 (gt|ug) (q|f3) DIAG3.txt SMIRNOV40_LRP.mpl");
+        return 2;
+    };
+    let run = || -> Result<String, String> {
+        let d_terms = load_terms(op, 3, &std::fs::read_to_string(diag_p).map_err(|e| format!("{diag_p}: {e}"))?)?;
+        let s40 = parse_lrp_3x3x6(&std::fs::read_to_string(lrp_p).map_err(|e| format!("{lrp_p}: {e}"))?)?;
+        let dims = mode_dims(op, 6);
+        let g6 = |bi: usize, bj: usize, r: usize, c: usize| (bi * 3 + r) * 6 + (bj * 3 + c);
+        let u6 = |bi: usize, bj: usize, r: usize, c: usize| fmm::scheme::ut_idx(6, bi * 3 + r, bj * 3 + c);
+        let u3_pair = |idx: usize| fmm::scheme::ut_pair(3, idx);
+        let mut out: Vec<[Vec<Q>; 3]> = Vec::new();
+        let mut push_mapped = |src: &[[Vec<Q>; 3]],
+                               fa: &dyn Fn(usize) -> usize,
+                               fb: &dyn Fn(usize) -> usize,
+                               fc: &dyn Fn(usize) -> usize| {
+            for [a, b, c] in src {
+                let (mut va, mut vb, mut vc) = (vec![Q::ZERO; dims[0]], vec![Q::ZERO; dims[1]], vec![Q::ZERO; dims[2]]);
+                for (i, &q) in a.iter().enumerate() { if q.n != 0 { let j = fa(i); va[j] = va[j] + q; } }
+                for (i, &q) in b.iter().enumerate() { if q.n != 0 { let j = fb(i); vb[j] = vb[j] + q; } }
+                for (i, &q) in c.iter().enumerate() { if q.n != 0 { let j = fc(i); vc[j] = vc[j] + q; } }
+                out.push([va, vb, vc]);
+            }
+        };
+        match op.as_str() {
+            "ug" => {
+                for bi in 0..2 {
+                    for bj in 0..2 {
+                        push_mapped(
+                            &d_terms,
+                            &|i| { let (r, c) = u3_pair(i); u6(bi, bi, r, c) },
+                            &|i| g6(bi, bj, i / 3, i % 3),
+                            &|i| g6(bi, bj, i / 3, i % 3),
+                        );
+                    }
+                }
+                // U01 (3x3) * [G10, G11] (3x6) -> [C00, C01] (3x6)
+                push_mapped(
+                    &s40,
+                    &|i| u6(0, 1, i / 3, i % 3),
+                    &|i| { let (r, c) = (i / 6, i % 6); g6(1, c / 3, r, c % 3) },
+                    &|i| { let (r, c) = (i / 6, i % 6); g6(0, c / 3, r, c % 3) },
+                );
+            }
+            "gt" => {
+                for bi in 0..2 {
+                    for b in 0..2 {
+                        push_mapped(
+                            &d_terms,
+                            &|i| g6(bi, b, i / 3, i % 3),
+                            &|i| g6(bi, b, i / 3, i % 3),
+                            &|i| { let (r, c) = u3_pair(i); u6(bi, bi, r, c) },
+                        );
+                    }
+                }
+                // Cyclic trace symmetry: sum_t A_t(x) B_t(y) C_t(z) = sum_{i,j,k} x_{ij} y_{jk} z_{ik}
+                // Swap roles to compute [G00,G01](3x6) * [G10,G11]^T(6x3) -> C01(3x3):
+                // C01[j, i] = sum_k G0[j, k] * G1[i, k], i.e. G0[j,k] is B(3x6), G1[i,k] is C(3x6), C01[j,i] is A^T(3x3)!
+                for [a, b, c] in &s40 {
+                    let (mut va, mut vb, mut vc) = (vec![Q::ZERO; dims[0]], vec![Q::ZERO; dims[1]], vec![Q::ZERO; dims[2]]);
+                    for (idx, &q) in b.iter().enumerate() {
+                        if q.n != 0 { let (j, k) = (idx / 6, idx % 6); let pos = g6(0, k / 3, j, k % 3); va[pos] = va[pos] + q; }
+                    }
+                    for (idx, &q) in c.iter().enumerate() {
+                        if q.n != 0 { let (i, k) = (idx / 6, idx % 6); let pos = g6(1, k / 3, i, k % 3); vb[pos] = vb[pos] + q; }
+                    }
+                    for (idx, &q) in a.iter().enumerate() {
+                        if q.n != 0 { let (i, j) = (idx / 3, idx % 3); let pos = u6(0, 1, j, i); vc[pos] = vc[pos] + q; }
+                    }
+                    out.push([va, vb, vc]);
+                }
+            }
+            _ => return Err(format!("unsupported op {op:?}")),
+        }
+        // Verify exact Q Brent equations against build(op, 6)!
+        let want = build(op, 6)?;
+        let mut got: Tensor = HashMap::new();
+        for [a, b, c] in &out {
+            let nz = |v: &Vec<Q>| v.iter().enumerate().filter(|x| x.1.n != 0).map(|(i, &q)| (i, q)).collect::<Vec<_>>();
+            let (ia, ib, ic) = (nz(a), nz(b), nz(c));
+            for &(x, vx) in &ia {
+                for &(y, vy) in &ib {
+                    let xy = vx * vy;
+                    for &(z, vz) in &ic {
+                        let e = got.entry((x, y, z)).or_insert(Q::ZERO);
+                        *e = *e + xy * vz;
+                    }
+                }
+            }
+        }
+        got.retain(|_, v| v.n != 0);
+        if got != want {
+            return Err(format!("block6-s40 {op}6 exact Q verification failed!"));
+        }
+        if mode == "f3" {
+            let fmt = fmm::scheme::Format::parse(&format!("{op}6"))?;
+            let (mut terms, mut neg) = (Vec::with_capacity(out.len()), Vec::with_capacity(out.len()));
+            for [a, b, c] in &out {
+                let (mut tp, mut tn) = ([0u64; 3], [0u64; 3]);
+                for (d, v) in [a, b, c].iter().enumerate() {
+                    for (i, &q) in v.iter().enumerate() {
+                        if q.n == 0 { continue; }
+                        let dd = q.d.rem_euclid(3);
+                        if dd == 0 { return Err(format!("den {} div by 3", q.d)); }
+                        match (q.n * dd).rem_euclid(3) {
+                            1 => tp[d] |= 1u64 << i,
+                            2 => tn[d] |= 1u64 << i,
+                            _ => {}
+                        }
+                    }
+                }
+                terms.push(tp);
+                neg.push(tn);
+            }
+            let s = fmm::scheme::Scheme { fmt, ring: fmm::scheme::Ring::F3, terms, neg };
+            s.verify()?;
+            return Ok(s.to_text(&format!("{op}6_s40_r{}", s.rank()), "fmm block6-s40"));
+        }
+        // Output exact Q scheme in fmm rational format (same as f3lift / hensel _q.txt)
+        let mut s = format!("# name={op}6_r{}_q\n# rank={}\n# field=Q\n# source=fmm block6-s40 (Smirnov <3,3,6>:40 + 4*{op}3:17)\nshape={op}6\n", out.len(), out.len());
+        let fmt_vec = |v: &Vec<Q>| -> String {
+            v.iter().map(|q| if q.d == 1 { format!("{}", q.n) } else { format!("{}/{}", q.n, q.d) }).collect::<Vec<_>>().join(",")
+        };
+        for (i, [a, b, c]) in out.iter().enumerate() {
+            s.push_str(&format!("{i}: {} | {} | {}\n", fmt_vec(a), fmt_vec(b), fmt_vec(c)));
+        }
+        Ok(s)
+    };
+    match run() {
+        Ok(s) => { print!("{s}"); 0 }
+        Err(e) => { eprintln!("block6-s40: {e}"); 2 }
+    }
+}
+
 /// Returns 0 when the scheme matches the tensor, 1 otherwise (printed summary line as before).
 pub fn main(args: &[String]) -> i32 {
     let [op, n, path] = args else {
