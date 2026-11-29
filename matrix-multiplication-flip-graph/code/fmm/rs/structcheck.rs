@@ -849,9 +849,9 @@ pub fn block6_main(args: &[String]) -> i32 {
     }
 }
 
-/// Parses Lille Maple `3x3x6_tensor.mpl` (`Triad([Matrix(3,3,...), Matrix(3,6,...), Matrix(6,3,...)])`)
-/// into rank `r` `<3,3,6>` terms `[A(9), B(18), C(18)]` and verifies exact `<3,3,6>` Brent equations.
-fn parse_lrp_3x3x6(text: &str) -> Result<Vec<[Vec<Q>; 3]>, String> {
+/// Parses a Lille Maple `MxNxP_tensor.mpl` (`TriadSet([Triad([Matrix(m,n), Matrix(n,p), Matrix(p,m)])...])`)
+/// into rank `r` `<m,n,p>` terms `[A(m*n), B(n*p), C(m*p)]` and verifies exact `<m,n,p>` Brent equations over Q.
+fn parse_triadset_mpl(m: usize, n: usize, p: usize, text: &str) -> Result<Vec<[Vec<Q>; 3]>, String> {
     let Some(tpos) = text.find("TriadSet(") else { return Err("missing TriadSet(".into()); };
     let mut rest = &text[tpos..];
     let mut mats: Vec<(usize, usize, Vec<Q>)> = Vec::new();
@@ -881,50 +881,96 @@ fn parse_lrp_3x3x6(text: &str) -> Result<Vec<[Vec<Q>; 3]>, String> {
     if mats.is_empty() || mats.len() % 3 != 0 {
         return Err(format!("expected 3*r Matrix(...) entries, got {}", mats.len()));
     }
+    let (da, db, dc) = (m * n, n * p, m * p);
     let mut terms = Vec::with_capacity(mats.len() / 3);
     for ch in mats.chunks(3) {
-        if (ch[0].0, ch[0].1) != (3, 3) || (ch[1].0, ch[1].1) != (3, 6) || (ch[2].0, ch[2].1) != (6, 3) {
-            return Err("unexpected Triad dimensions for <3,3,6>".into());
+        if (ch[0].0, ch[0].1) != (m, n) || (ch[1].0, ch[1].1) != (n, p) || (ch[2].0, ch[2].1) != (p, m) {
+            return Err(format!("unexpected Triad dims {:?} {:?} {:?} for <{m},{n},{p}>", (ch[0].0, ch[0].1), (ch[1].0, ch[1].1), (ch[2].0, ch[2].1)));
         }
         let a = ch[0].2.clone();
         let b = ch[1].2.clone();
-        // M3 is 6x3, and A*B = sum_t tr(M1^T A)*tr(M2^T B)*M3^T, so C[i,k] = M3[k,i].
-        let mut c = vec![Q::ZERO; 18];
-        for k in 0..6 {
-            for i in 0..3 {
-                c[i * 6 + k] = ch[2].2[k * 3 + i];
+        let mut c = vec![Q::ZERO; dc];
+        for k in 0..p {
+            for i in 0..m {
+                c[i * p + k] = ch[2].2[k * m + i];
             }
         }
         terms.push([a, b, c]);
     }
-    // Verify <3,3,6> exact Brent equations over Q (row-major: A[i*3+j], B[j*6+k], C[i*6+k]).
-    let mut got = vec![Q::ZERO; 9 * 18 * 18];
+    let mut got = vec![Q::ZERO; da * db * dc];
     for [a, b, c] in &terms {
         for (ia, &qa) in a.iter().enumerate() {
             if qa.n == 0 { continue; }
             for (ib, &qb) in b.iter().enumerate() {
                 if qb.n == 0 { continue; }
                 let qab = qa * qb;
-                let base = (ia * 18 + ib) * 18;
+                let base = (ia * db + ib) * dc;
                 for (ic, &qc) in c.iter().enumerate() {
                     if qc.n != 0 { got[base + ic] = got[base + ic] + qab * qc; }
                 }
             }
         }
     }
-    for i in 0..3 {
-        for j in 0..3 {
-            for k in 0..6 {
-                let idx = ((i * 3 + j) * 18 + (j * 6 + k)) * 18 + (i * 6 + k);
+    for i in 0..m {
+        for j in 0..n {
+            for k in 0..p {
+                let idx = ((i * n + j) * db + (j * p + k)) * dc + (i * p + k);
                 got[idx] = got[idx] + (-Q::ONE);
             }
         }
     }
     let bad = got.iter().filter(|q| q.n != 0).count();
     if bad != 0 {
-        return Err(format!("LRP <3,3,6> Brent equations failed at {bad} entries"));
+        return Err(format!("TriadSet <{m},{n},{p}> Brent equations failed at {bad} entries"));
     }
     Ok(terms)
+}
+
+fn parse_lrp_3x3x6(text: &str) -> Result<Vec<[Vec<Q>; 3]>, String> {
+    parse_triadset_mpl(3, 3, 6, text)
+}
+
+/// `fmm mpl-to-f3 M N P FILE.mpl`: verifies a Lille `TriadSet` `<M,N,P>` scheme over Q,
+/// reduces it mod 3 (scaling any term whose factor has a denominator divisible by 3 if needed is not
+/// attempted; returns an error if 3 divides a denominator), verifies mod 3, and prints F3 scheme text.
+pub fn mpl_to_f3_main(args: &[String]) -> i32 {
+    let [ms, ns, ps, path] = args else {
+        eprintln!("usage: fmm mpl-to-f3 M N P FILE.mpl");
+        return 2;
+    };
+    let run = || -> Result<String, String> {
+        let m: usize = ms.parse().map_err(|e| format!("M: {e}"))?;
+        let n: usize = ns.parse().map_err(|e| format!("N: {e}"))?;
+        let p: usize = ps.parse().map_err(|e| format!("P: {e}"))?;
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+        let raw = parse_triadset_mpl(m, n, p, &text)?;
+        let fmt = fmm::scheme::Format::new(m, n, p)?;
+        let (mut terms, mut neg) = (Vec::with_capacity(raw.len()), Vec::with_capacity(raw.len()));
+        for [a, b, c] in &raw {
+            let (mut tp, mut tn) = ([0u64; 3], [0u64; 3]);
+            for (d, v) in [a, b, c].iter().enumerate() {
+                for (i, &q) in v.iter().enumerate() {
+                    if q.n == 0 { continue; }
+                    let dd = q.d.rem_euclid(3);
+                    if dd == 0 { return Err(format!("denominator {} divisible by 3", q.d)); }
+                    match (q.n * dd).rem_euclid(3) {
+                        1 => tp[d] |= 1u64 << i,
+                        2 => tn[d] |= 1u64 << i,
+                        _ => {}
+                    }
+                }
+            }
+            terms.push(tp);
+            neg.push(tn);
+        }
+        let s = fmm::scheme::Scheme { fmt, ring: fmm::scheme::Ring::F3, terms, neg };
+        s.verify()?;
+        Ok(s.to_text(&format!("{m}x{n}x{p}_lille_r{}", s.rank()), "fmm mpl-to-f3"))
+    };
+    match run() {
+        Ok(s) => { print!("{s}"); 0 }
+        Err(e) => { eprintln!("mpl-to-f3: {e}"); 2 }
+    }
 }
 
 /// `fmm block6-s40 (gt|ug) (q|f3) DIAG3.txt SMIRNOV40_LRP.mpl`: builds exact rank-108 (4*17 + 40)
