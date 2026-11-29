@@ -39,5 +39,29 @@ Five published schemes (`wt` rank 44 over Z, `wt` rank 40 over Q, `st` 35 Q, `ut
 ## Limitations
 
 * Web search only (no database access); the ISSAC proceedings text itself was not read, only the arXiv HTML (partly secondhand).
-* No literature on n = 6 recursions (e.g. block bounds from n = 3 schemes) was checked; a quick check suggests naive block recursion for `st6` gives far more than 63, but this was not worked out.
+* No literature on n = 6 recursions (e.g. block bounds from n = 3 schemes) was checked by us; see the external audit below for derived block/peeling baselines (not verified by us).
 * "Published Z" vs our "Z_T": ours is a subset (ternary) of integer coefficients; both are exact over Z.
+
+## External prior-art audit (second AI, 2026-11-29)
+
+A deeper literature/licensing audit was produced by another AI assistant from the prompt we wrote ("Prior-Art, Literature, Lower-Bound, and Licensing Audit for Size-6 Structured Matrix Multiplication Tensors", 31-page PDF). The PDF is kept outside Git: `work/inputs/structured-mm-prior-art.pdf`, 1,466,745 bytes, sha256 `f8d235b04f0c30868a910907d4e023a1bcd80f9d193f21760acc11c8cbfc18ae` (not regenerable; the prompt is reproducible but the output is not). Its claims are recorded here by verification status.
+
+### Checked by us against primary data
+
+* The flip-cpd scheme file names (repo commit `9eeb17f4`, listed via the GitHub API) agree with the audit's Table 3 values: `st` Q ranks 4 (Z), 10, 20, 35 and Z ranks 4, 11, 22, 39 for n = 2..5; `wt` Z 4, 11, 22, 44 and Q 40 at n = 5; `kt` 1, 6, 15, 30; `ut` 19, 32 (n = 4, 5); `uu` 19, 32 (n = 4, 5; the audit called `uu5 = 32` unverified, the file `uu-555-rank32-*-z.txt` exists).
+* `C(n,3) + n^2 = n(n+1)(n+2)/6 = C(n+2,3)` is an algebraic identity, not a discovered pattern. The observation that the published `st` Q ranks for n = 2..5 equal `C(n+2,3)` (4, 10, 20, 35) is correct.
+
+### Claimed by the audit, not verified by us
+
+* **No n >= 6 base scheme** for `ut`, `uu`, `st`, `wt`, `kt`, `gt` (or `ug`, `ul`, `us`) in any paper, preprint or repository found, including 2026 citing papers (arXiv:2603.02398, 2609.17533, 2606.13408, 2603.07280, khoruzhii/lita). Consistent with our own search.
+* **Meaning of Table 3 columns** (read via a ResearchGate full text of v1 and v2 HTML snippets): `Z` = lowest rank with integer coefficients of arbitrary size, obtained by F2/F3 flip-graph search plus 10 Hensel steps and rational reconstruction; `Q` = rational coefficients, reported only when strictly better than every integer scheme found; all entries are heuristic upper bounds. If correct, our ternary `wt5 = 42` is a strict improvement of the published Z column (44), still above Q (40).
+* **st6 and the Solomonik-Demmel 56.** Three different problems: (1) the unsymmetrized bilinear `st` tensor `(A, B) -> triu(AB)` (ours and the paper's); (2) the symmetrized bilinear Jordan product `AB + BA` (Solomonik-Demmel, CMAM 21(1):211-231, 2021, DOI 10.1515/cmam-2019-0075; the audit's own explicit expansion gives 71 products at n = 6); (3) single-input quadratic squaring `A -> triu(A^2)` with `C(n,3) + 2C(n,2) + n = C(n+2,3)` = 56 products at n = 6. Only (3) gives 56, and it is a different computational model: a quadratic algorithm uses commutativity of the entries, so it does not give a bilinear tensor decomposition and cannot be applied recursively to blocks. Our `st6 = 63` (Q) is therefore not beaten by a known bilinear construction, but 56 is a known count for squaring a scalar symmetric 6x6 matrix. Because the published bilinear Q ranks equal `C(n+2,3)` for n <= 5, bilinear `st6 <= 56` is a natural **hypothesis and search target**, not a known result.
+* **Derived n = 6 baselines** (the audit's own derivations; its footnote for them is an unresolved URL): 5+1 peeling / block recursion from published n <= 5 schemes gives ut6 53, uu6 53 (55 by blocks), st6 71 (Q) / 75 (Z), wt6 76 (Q) / 80 (Z) (78 from our wt5 = 42), kt6 60, gt6 110 (Z). All are above our ranks. The smallest margin is `kt6` (57 vs 60): the audit notes that a 5x5 skew-symmetric matrix-vector algorithm with <= 12 products would bring peeling to <= 57. AlphaTensor's skew-symmetric matrix-vector count at n = 5 was not checked (Supplementary Information not accessed).
+* **Lower bounds:** flattening gives `R > n(n+1)/2` (21 at n = 6) for `ut`, `st`, `wt`, `kt`; Alder-Strassen gives `R(uu_n) >= 2 dim - t = n^2` (36 at n = 6) for the upper-triangular algebra (our `uu` is exactly this algebra multiplication); Bläser's asymptotic improvement could not be evaluated at n = 6. The audit gives self-contained proofs of exact rank 4 for `st2`, `wt2`, `ut2` and rank 6 for `ug2` over any field (not checked by us).
+* **Octonions:** Jain, arXiv:2608.16649 (17 Aug 2026) proves `18 <= R_R(T_O) <= 25` with a certified but explicitly non-rational rank-25 point; the audit found no published exact rational rank-25 scheme and no rank <= 24 bound, so our Z[1/2] rank-25 scheme would be the first explicit rational one.
+* **Licensing** (general information, US/EU): MIT has a single condition (keep the copyright and permission notice with copies of the licensed files) and no share-alike clause, so it imposes nothing on our own code or on schemes we computed; tensor definitions and numerical decompositions are not copyrightable as such (17 U.S.C. 102(b), Feist; EU Directive 2009/24/EC Art. 1(2), CJEU C-406/10 SAS Institute). Suggested hygiene: keep third-party files unmodified with their notice (as in [`published/`](published/)), optionally a REUSE.toml, or replace the copies with a fetch-and-verify script.
+
+### Quality notes on the audit
+
+* Several sources are post-dated relative to our own knowledge and were not opened by us (e.g. Solomonik and Bläser, arXiv:2610.26563; arXiv:2609.11588; arXiv:2609.18722). One cited ResearchGate item (its ref. 70) is an unvetted preprint with an implausible title; the audit itself marks it unverified.
+* The arXiv v2 PDF/HTML and the ISSAC camera-ready text were not accessible to the audit; Table 3 cells for `uu5`, `kt3..5`, `ug`, `gt` came from snippets or file names.
