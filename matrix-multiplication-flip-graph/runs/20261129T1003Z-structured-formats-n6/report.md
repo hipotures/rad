@@ -119,7 +119,16 @@ Prompted by a 4090 run showing ~87% GPU utilisation instead of ~100%. Script: [`
 * Seed 22: F3 rank 57 again.
 * **Seed 23: F3 rank 56.** Lifter: 79,362 schemes tested; of rank 56: 72,255 tested, **345 exact rational lifts**, all 345 verified by `fmm verify-struct st 6` (0 mismatches). Smallest maximum denominator 128: [`results/st6_r56_q.scheme.txt`](results/st6_r56_q.scheme.txt) (nnz = 733, denominators powers of 2), re-verified locally.
 * So **`st6` <= 56 = C(8,3) over Q**. This matches the pattern of the published bilinear Q ranks `st2..st5` = 4, 10, 20, 35 = `C(n+2,3)`. No lower bound beyond flattening (21) is known, so 56 is an upper bound, not a proven rank.
-* Remaining seeds 24-28: see the summary file once the series finishes.
+* Full series (data: [`results/summary-st6-f3-4090.jsonl`](results/summary-st6-f3-4090.jsonl)):
+
+| seed | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 |
+|---|---|---|---|---|---|---|---|---|
+| best F3 rank | 57 | 57 | **56** | 58 | 57 | 59 | **56** | **56** |
+| exact Q lifts of rank 56 | 0 | 0 | 345 | 0 | 0 | 0 | 0 | 166 |
+| exact Q lifts of rank 57 | 903 | 606 | 32 | 0 | 175 | 0 | 1979 | 83 |
+
+  F3 rank 56 in 3 of 8 seeds, exact Q rank 56 in 2 (seed 27 reached 56 over F3 but none of its rank-56 schemes lifted); nothing below 56.
+* **Under-used hardware (configuration error):** the series used 2880 walks and 12 lift threads, settings carried over from the local RTX 4070 Ti. On the 4090 this fills 0.80 of one wave (`waves` 0.804; 128 SMs x 7 blocks x 4 walks = 3584 slots); GPU power was about 220-290 W against a 480 W limit (earlier 4090 series with 6144 walks reached about 420 W), and the lifter used 12 of 16 cores. Next `st6` series should use 6144 walks, `LIFT_THREADS=15` and harvest rank 55.
 
 ## Limitations
 
