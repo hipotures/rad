@@ -38,7 +38,8 @@ F2 numbers for `s`, `k`, `w` structures are not ranks over Z (signs vanish mod 2
 ## Main result: `ut6` (X X^T, X upper triangular, n = 6) has rank <= 49 over Z
 
 * F2 + ternary lifting (`--harvest 49 --hensel-rank 49`, P2000 PD4 S6, `--seconds 120`, 249 s wall including the lift queue, 1.6e11 flips): best rank 49, 6,813 unique harvested schemes, **4,026 exact Z_T = {-1,0,1} schemes of rank 49** and 4,847 exact rational (`_q`) lifts.
-* A 60 s harvest at P1000 PD4 S4 stayed at 50 (1,769 exact Z_T rank-50 lifts), so rank 49 is not found in every short run (earlier 45 s sweep found F2 49 once).
+* **Rank 49 is rare and seed-dependent.** Both local hits (45 s sweep and the 120 s harvest run) used the same configuration and `--seed 1` (2880 walks, P2000 PD4 S6), so they are effectively one sample. With the same configuration and seeds 2-6 (45 s each, [`results/summary-seed-ut6.jsonl`](results/summary-seed-ut6.jsonl), script [`../../code/seed_sweep.sh`](../../code/seed_sweep.sh)) the best rank was 50 every time; a 60 s harvest at P1000 PD4 S4 also stayed at 50 (1,769 exact Z_T rank-50 lifts). Hit rate for 49: 1 of 6 seeds at 45 s (small sample).
+* **RTX 4090, 600 s each** ([`results/summary-4090-ut6-uu6-deep.jsonl`](results/summary-4090-ut6-uu6-deep.jsonl), exact command [`results/run-4090-ut6-uu6-deep.sh`](results/run-4090-ut6-uu6-deep.sh)): `ut6` (`--harvest 48`) and `uu6` (`--harvest 49`), seed 4090, 6144 walks, P2000 PD4 S6, ~1.7e12 flips each: best rank **50** in both; the harvest never saw a scheme of rank <= 48 / <= 49. So no evidence yet for 48 (`ut6`) or 49 (`uu6`); rank 49 for `ut6` has been reached from one seed only.
 * Sparsest Z_T rank-49 scheme (`nnz = 473`): independently verified by `verify_struct_zt.py` (built from the matrix definition, no fmm code): 0 mismatches over all tensor entries; `fmm verify` also OK. The verifier flags a deliberately corrupted copy.
 * Comparison: our `uu6` is 50 (run 20261129T0925Z). `ut` and `uu` coincide at n = 5 (32 in the catalog); at n = 6 we now see 49 for `ut6` against 50 for `uu6`. No published n = 6 value is known to us; we did not search the literature for it.
 
@@ -56,7 +57,8 @@ Prompted by a 4090 run showing ~87% GPU utilisation instead of ~100%. Script: [`
 | 5760 | 2 | 48 | 20 | 0.994 | 1.0 |
 
 * **Measured:** the gap comes from `--harvest` (host-side scan of all walks after every launch, even when no walk reaches the harvest rank; best rank was 50 > 48 in all runs) and grows roughly with the number of walks. The pool is not the cause. `--harvest-every 5` removes most of it.
-* **Not measured:** whether rarer harvest snapshots lower the lift yield (fewer snapshots of walks resting at the harvest rank), and the exact 4090 gap (87% there vs ~95% extrapolated here; the 4090 host/CPU differs).
+* **4090 measurement:** in the 600 s runs above `kernel_seconds / seconds` was 0.868 (`ut6`) and 0.865 (`uu6`), i.e. 14.6-14.9 ms gap per launch at 6144 walks, consistent in magnitude with 10.1 ms at 5760 walks here (the 4090 kernel launch is shorter, ~110 ms vs ~190 ms, so the same gap is a larger fraction).
+* **Not measured:** whether rarer harvest snapshots lower the lift yield (fewer snapshots of walks resting at the harvest rank).
 * Recommendation (to verify on the 4090): use `--harvest-every 5` for long runs; keep default 1 only for short exploratory harvests.
 
 ## Limitations
@@ -66,6 +68,6 @@ Prompted by a 4090 run showing ~87% GPU utilisation instead of ~100%. Script: [`
 
 ## Next steps
 
-1. Longer `ut6`/`uu6` runs on the RTX 4090 (target 48), harvesting with lifts.
+1. Many short seeds (rather than few long runs) for `ut6` 49/48 and `uu6` 49 on the RTX 4090, using `--harvest-every 5`.
 2. Longer ZT runs for `st`/`wt`/`kt` at n = 5 to close the calibration gap, then n = 6.
 3. F2 + lift for `ug6`/`gt6` once the 36-entry lifting path is checked.
