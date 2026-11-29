@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Independent exact check of a scheme for the packed X X^T tensor (op 'ut'/'gt'/'st') or U*V (op 'uu').
 
+Also accepts the published flip-cpd format (`m1 = (a1 - a2)(b3)` ... `c1 = m1 + 2m3`, 1-based indices).
 Accepts ZT text (strings over +,-,0) and exact rational `_q` text (comma-separated fractions, factors split by `|`).
 
 Usage: verify_struct_zt.py OP N SCHEME.txt     (OP in ut, gt, st, kt, wt, uu)
 Tensor (flip-cpd generator.py convention): T[alpha, beta, gamma] = sum over j of
   sign(alpha-entry (i,j)) * sign(beta-entry (k,j)) for i <= k, gamma = packed upper index of (i,k).
 Built here from the matrix definition only (no fmm code)."""
-import sys, itertools
+import re, sys, itertools
 from fractions import Fraction
 
 def build(op, n):
@@ -50,10 +51,44 @@ def build(op, n):
         raise SystemExit("unsupported op")
     return {k: v for k, v in T.items() if v}
 
+def parse_pub(text, dims):
+    """flip-cpd text format -> list of [a_vec, b_vec, c_vec] (Fractions), 0-based."""
+    da, db, dc = dims
+    def lin(expr, var, d):
+        v = [Fraction(0)] * d
+        for sg, co, idx in re.findall(r"([+-]?)\s*(\d+(?:/\d+)?)?" + var + r"(\d+)", expr):
+            c = Fraction(co) if co else Fraction(1)
+            v[int(idx) - 1] += -c if sg == "-" else c
+        return v
+    ms, cs = {}, {}
+    for line in text.splitlines():
+        l = line.strip()
+        m = re.match(r"m(\d+)\s*=\s*\((.*?)\)\s*\((.*)\)\s*$", l)
+        if m:
+            ms[int(m.group(1))] = (lin(m.group(2), "a", da), lin(m.group(3), "b", db))
+            continue
+        m = re.match(r"c(\d+)\s*=\s*(.*)$", l)
+        if m:
+            cs[int(m.group(1))] = {int(k): (-(Fraction(c) if c else Fraction(1)) if sg == "-" else (Fraction(c) if c else Fraction(1)))
+                                  for sg, c, k in re.findall(r"([+-]?)\s*(\d+(?:/\d+)?)?m(\d+)", m.group(2))}
+    terms = []
+    for r, (a, b) in sorted(ms.items()):
+        w = [cs.get(g + 1, {}).get(r, Fraction(0)) for g in range(dc)]
+        terms.append([a, b, w])
+    return terms
+
 def main():
     op, n, path = sys.argv[1], int(sys.argv[2]), sys.argv[3]
     terms = []
-    for line in open(path):
+    text0 = open(path).read()
+    if re.search(r"^m1\s*=", text0, re.M):
+        dims = {"ut": [n*(n+1)//2]*2 + [n*(n+1)//2], "st": [n*(n+1)//2]*3, "wt": [n*(n+1)//2]*3,
+                "kt": [n*(n-1)//2]*2 + [n*(n+1)//2], "gt": [n*n]*2 + [n*(n+1)//2], "uu": [n*(n+1)//2]*3}[op]
+        terms = parse_pub(text0, dims)
+        src = "published"
+    else:
+        src = "fmm"
+    for line in ([] if terms else open(path)):
         l = line.strip()
         if not l or l.startswith("#") or l.startswith("shape=") or ":" not in l:
             continue
