@@ -241,3 +241,22 @@ Method: same new policy settings on RTX 4070 Ti (`work/builds/cargo-v9-lean`, 28
 * **`wt5` over Z_T (from naive rank 75):** `--ring zt --format wt5 --flags 13 --probes 32 --slack 8 --plateau 1000 --plus-denom 0 --pool-delta 4 --pool-every 5 --target 40` reached rank 42 in 1.43 s and **rank 41 in 9.47 s** (786M flips/s, 3 misses in 47.2e9 flips). Data: [`results/summary-wt5-zt-r41-4070ti.json`](results/summary-wt5-zt-r41-4070ti.json).
 * Independent verification (`fmm verify-struct wt 5`): [`results/wt5_r41_zt.scheme.txt`](results/wt5_r41_zt.scheme.txt) (`rank=41`, `nnz=330`, `denominators=[1]`, `mismatches=0`). This improves on the ISSAC '26 published integer rank `wt5 = 44` by 3 (and our earlier `Z_T = 42` by 1), standing 1 above the published rational rank `40`.
 * **`wt6` over F3 (from the ZT rank-69 start):** all three 60 s variants (`s8_pd4`, `pd0`, `combo`) reached rank 68 (`combo`: in 3.8 s at 863M flips/s) and stalled at 68 within 60 s. Data: [`results/summary-wt6-screen-4070ti.jsonl`](results/summary-wt6-screen-4070ti.jsonl).
+
+## RTX 4090 `st6` descent-policy screen 2: pool-frequency vs pool-delta (3 variants x 10 seeds x <=60 s, 2026-11-29)
+
+Question: testing the pool-collapse hypothesis from screen 1 — does widening `--pool-delta` (2 -> 4) or reducing sync frequency (`--pool-every` 5 -> 30) prevent the rank-63 trap while keeping deep descent to <= 57?
+
+Method: `code/descent_screen.sh` on the RTX 4090 (`work/builds/cargo-v10`, same ZT-67 F3 start, `--walks 6144 --plus-denom 4 --slack 8 --target 57`, 60 s cap, same seeds 1-10). Data: [`results/summary-st6-descent-screen2-4090.jsonl`](results/summary-st6-descent-screen2-4090.jsonl).
+
+| variant | settings (`--slack 8`) | median | stuck at 63 | <= 60 | <= 58 | <= 57 | times to 57 (s) |
+|---|---|---:|---:|---:|---:|---:|---|
+| `base` (screen 1, `S4`) | `P1000 pool-d2 pe5` | 63.0 | 7/10 | 3/10 | 1/10 | 1/10 | 38.0 |
+| `slack8` (screen 1) | `P1000 pool-d2 pe5` | 60.5 | 5/10 | 5/10 | 5/10 | 3/10 | 24.8, 31.0, 43.2 |
+| `s8_pd4` | `P1000 pool-d4 pe5` | 60.0 | **0/10** | **10/10** | 3/10 | 1/10 | 23.1 |
+| **`s8_pe30`** | **`P1000 pool-d2 pe30`** | **57.0** | **0/10** | 9/10 | **7/10** | **6/10** | **16.4, 33.7, 39.1, 39.8, 45.0, 46.0** |
+| `s8_p3000_pd4_pe30` | `P3000 pool-d4 pe30` | 60.0 | **0/10** | **10/10** | 3/10 | 2/10 | 28.7, 47.4 |
+
+Measured findings and interpretation:
+* Both fixes eliminate rank-63 collapse completely (**0/10 stuck at 63** in all three variants vs 7/10 `base` and 5/10 `slack8`).
+* Widening `--pool-delta` to 4 is too loose below rank 60 (walks stay spread at 60-64 instead of concentrating on 60), dropping `<= 57` to 1-2/10.
+* Keeping tight `--pool-delta 2` while reducing sync frequency to **`--pool-every 30`** (~6-9 s between syncs) is the clear winner: **6/10 seeds reach rank 57 within 16-46 s (median rank 57.0 vs 63.0 for `base`, a 6x jump in rank-57 hit rate)**.
