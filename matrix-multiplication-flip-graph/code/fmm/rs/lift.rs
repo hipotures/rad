@@ -112,6 +112,8 @@ pub struct LiftReport {
     pub best_violations: usize,
     pub exhaustive: bool,
     pub lifted: Option<Scheme>,
+    /// Exact ternary `0/+/-` scheme text when any mode has > 32 entries (too wide for packed `Ring::ZT`).
+    pub lifted_text: Option<String>,
 }
 
 /// Search for a ternary lift of an F2 scheme. `budget` bounds the work: exhaustive enumeration is
@@ -260,22 +262,61 @@ pub fn ternary_lift(s: &Scheme, budget: u64, seed: u64) -> LiftReport {
     }
     if rep.best_violations == 0 {
         let x = best.expect("solution recorded");
-        let mut terms = Vec::with_capacity(s.rank());
-        for (t, term) in s.terms.iter().enumerate() {
-            let mut out = [0u64; 3];
-            for d in 0..3 {
-                let (mut p, mut q) = (0u32, 0u32);
-                for e in bits(term[d]) {
-                    let neg = var.get(&(t, d, e)).is_some_and(|&v| x[v]);
-                    if neg { q |= 1 << e } else { p |= 1 << e }
+        if dims.iter().all(|&d| d <= 32) {
+            let mut terms = Vec::with_capacity(s.rank());
+            for (t, term) in s.terms.iter().enumerate() {
+                let mut out = [0u64; 3];
+                for d in 0..3 {
+                    let (mut p, mut q) = (0u32, 0u32);
+                    for e in bits(term[d]) {
+                        let neg = var.get(&(t, d, e)).is_some_and(|&v| x[v]);
+                        if neg { q |= 1 << e } else { p |= 1 << e }
+                    }
+                    out[d] = zt::pack(p, q);
                 }
-                out[d] = zt::pack(p, q);
+                terms.push(out);
             }
-            terms.push(out);
+            let z = Scheme { fmt, ring: Ring::ZT, terms };
+            assert!(z.verify().is_ok(), "ternary lift failed exact verification");
+            rep.lifted = Some(z);
+        } else {
+            let mut txt = format!("# name={}_r{}_zt\n# rank={}\n# field=ZT\nshape={}\n", fmt, s.rank(), s.rank(), fmt);
+            let mut sum: HashMap<(usize, usize, usize), i32> = HashMap::new();
+            for (t, term) in s.terms.iter().enumerate() {
+                let mut fac: [Vec<(usize, i32)>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+                let mut strs: [String; 3] = [String::new(), String::new(), String::new()];
+                for d in 0..3 {
+                    let mut st = String::with_capacity(dims[d]);
+                    for e in 0..dims[d] {
+                        if term[d] >> e & 1 == 1 {
+                            let neg = var.get(&(t, d, e)).is_some_and(|&v| x[v]);
+                            st.push(if neg { '-' } else { '+' });
+                            fac[d].push((e, if neg { -1 } else { 1 }));
+                        } else {
+                            st.push('0');
+                        }
+                    }
+                    strs[d] = st;
+                }
+                for &(a, sa) in &fac[0] {
+                    for &(b, sb) in &fac[1] {
+                        for &(c, sc) in &fac[2] {
+                            *sum.entry((a, b, c)).or_default() += sa * sb * sc;
+                        }
+                    }
+                }
+                txt.push_str(&format!("{t}: {} {} {}\n", strs[0], strs[1], strs[2]));
+            }
+            let [da, db, dc] = dims;
+            for a in 0..da {
+                for b in 0..db {
+                    for c in 0..dc {
+                        assert_eq!(sum.get(&(a, b, c)).copied().unwrap_or(0), target(fmt, a, b, c), "wide ternary lift failed exact verification");
+                    }
+                }
+            }
+            rep.lifted_text = Some(txt);
         }
-        let z = Scheme { fmt, ring: Ring::ZT, terms };
-        assert!(z.verify().is_ok(), "ternary lift failed exact verification");
-        rep.lifted = Some(z);
     }
     rep
 }
