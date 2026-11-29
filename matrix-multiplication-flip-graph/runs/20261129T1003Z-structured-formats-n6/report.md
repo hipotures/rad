@@ -278,3 +278,16 @@ Method: RTX 4070 Ti (`work/builds/cargo-v11`, `st6` F3 from ZT-67, 2880 walks, `
 | `isl8_shuf` | `29` (`+kShuffle`) / 8 / 5 | 60 | **783** | **5,441** | **4.0** |
 
 Measured finding: enabling compact `kShuffle` (`--flags 29`) cuts probe misses from 261k down to 0-5k and raises F3 throughput by **+40%** (559M -> 783-790M flips/s on 4070 Ti), reaching rank 63 ~2x faster (4.0-5.6 s vs 10.8 s). On seed 1, `--islands 8` kept `isl8_shuf` from getting trapped at 63 (60 vs 63 for `shuf_pe30`). Multi-seed comparison belongs on the 4090.
+
+## Warp-parallel F3 group reductions (`flags 31`) + `--islands 8` on RTX 4070 Ti (2026-11-29)
+
+Code change (commit `ae8b5bd87`, 23/23 tests pass): implemented warp-parallel F3 group reductions in `code/fmm/cuda/walk.cu` (`kGroupReduce` for `F3` + `kSmem`). For any probe group of size `g >= 3` (taking up to 4 members), lanes 0-23 evaluate all 24 weight-3 and weight-4 F3 linear combinations of sign-normalized mode-e/f factors in parallel in a single warp ballot, eliminating one term immediately on any dependency. Uses 64 registers (vs 66 without groups; `waves` 1.50 on 4070 Ti).
+
+Method: RTX 4070 Ti (`work/builds/cargo-v11`, 2880 walks, `--slack 8 --plateau 1000 --plus-denom 0 --pool-delta 2 --probes 32 --flags 31`, 60 s per run). Data: [`results/summary-st6-f3grp-4070ti.jsonl`](results/summary-st6-f3grp-4070ti.jsonl).
+
+| run | islands / pe | seed 1 (best / t_58 / t_57) | seed 2 (best / t_58) | F3 group reductions / 60 s |
+|---|---|---|---|---:|
+| `st6_f3grp_pe30` | 1 / 30 | 60 / - / - | **58** / 56.0 s | 2.48-3.22M |
+| **`st6_f3grp_isl8`** | **8 / 5** | **57** / **17.9 s** / **41.1 s** | **58** / **24.3 s** | 2.54-3.35M |
+
+Measured finding: `st6_f3grp_isl8` (`flags 31 --islands 8`) is the **first configuration to reach `st6` rank 57 within 60 s on the RTX 4070 Ti** (41.1 s on seed 1; rank 58 in 17.9 s and 24.3 s on seeds 1 and 2), firing 2.5-3.3M F3 group reductions per minute. On `wt6` (ZT-69 start) and `kt6` (ZT-57 start) it fired 3.58M and 4.89M F3 group reductions per minute (`best_rank` 68 and 57 in 60 s). Candidate promoted for multi-seed 4090 benchmark once `st6-screen3` completes.
