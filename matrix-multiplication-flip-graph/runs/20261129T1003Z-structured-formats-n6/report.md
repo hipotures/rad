@@ -73,6 +73,14 @@ Script [`../../code/seed_harvest.sh`](../../code/seed_harvest.sh); data [`result
 * This replaces the earlier "1 of 6 seeds" estimate: with a 6144-walk 60 s budget, rank 49 for `ut6` is reproducible at roughly 20% per seed, and 48 was not reached in 40 seeds (2,400 s of 4090 time). Not evidence that 48 is impossible.
 * With `--harvest-every 5` the GPU stayed near 100% utilisation (the post-run lift queue is what makes wall exceed kernel time).
 
+## RTX 4090: 20 short seeds on `uu6` (no rank 49)
+
+Same script/policy as the `ut6` series (`seed_harvest.sh work/raw/uu6-seeds uu6 60 "2000 4 6" 6144 49 $(seq 201 220)`); data [`results/summary-4090-uu6-seeds.jsonl`](results/summary-4090-uu6-seeds.jsonl). **All 20 seeds ended at rank 50; no rank <= 49 scheme was seen** (no harvest, no lifts). Together with the 600 s `uu6` run above (also 50), `uu6` looks harder to push than `ut6` (rank 49 in 8 of 40 seeds under the same policy). The two tensors differ (`uu`: U*V with both upper triangular; `ut`: U*U^T), so equal ranks at n = 5 do not imply equal ranks at n = 6. Absence of 49 is not proof that it does not exist.
+
+## Probe: lifting F2 schemes with 36-entry modes (`gt6`), inconclusive
+
+A 20 s F2 `gt6` run with `--harvest 123 --hensel-rank 123` (killed by a 150 s timeout while the lift queue was still draining; output not archived) tested 34 rank-123 schemes: all passed `general_mod4`, none lifted (33 stuck at Hensel step 2, 1 at step 3). The lifter does not crash on 36-entry modes, but signed (`ZT`/`F3`) schemes are limited to 32 entries per mode (`pos | neg << 32`), so a ternary/F3 lift of `gt6`/`ug6`/`ul6`/`us6` is not representable in the current code. Whether the Hensel failure is genuine non-liftability or a limitation is not established.
+
 ## Operational note: GPU idle gap with `--harvest` (RTX 4070 Ti, `ut6` F2, 30 s each)
 
 Prompted by a 4090 run showing ~87% GPU utilisation instead of ~100%. Script: [`../../code/gap_ab.sh`](../../code/gap_ab.sh); data: [`results/summary-gap-ab.jsonl`](results/summary-gap-ab.jsonl). Gap = (`seconds` - `kernel_seconds`) per launch (`--launch-steps 50000`).
@@ -100,4 +108,4 @@ Prompted by a 4090 run showing ~87% GPU utilisation instead of ~100%. Script: [`
 
 1. Many short seeds (rather than few long runs) for `ut6` 49/48 and `uu6` 49 on the RTX 4090, using `--harvest-every 5`.
 2. F3 + lift for `wt6`/`kt6` and a longer, multi-seed `st6` attack (target < 63); F3 for `ut6` and `uu6` is also untried.
-3. F2 + lift for `ug6`/`gt6` once the 36-entry lifting path is checked.
+3. F2 + lift for `ug6`/`gt6` needs a wider signed representation (> 32 entries per mode); see the lifting probe above.
