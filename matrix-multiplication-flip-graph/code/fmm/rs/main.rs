@@ -430,6 +430,7 @@ fn main() {
         "koszul-bound" => std::process::exit(structcheck::koszul_main(&args[2..])),
         "emit-lean" => std::process::exit(structcheck::lean_main(&args[2..])),
         "showcase-struct" => std::process::exit(structcheck::showcase_main(&args[2..])),
+        "showcase-oct" => std::process::exit(structcheck::showcase_oct_main(&args[2..])),
         "verify" => {
             let mut bad = 0;
             for f in &args[2..] {

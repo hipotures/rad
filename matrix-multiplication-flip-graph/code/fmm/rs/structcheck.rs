@@ -5,6 +5,9 @@
 //! OP in ut, gt, st, kt, wt (packed X X^T, flip-cpd generator.py convention) or uu (U*V, both upper
 //! triangular): T[alpha, beta, gamma] = sum over j of sign(alpha-entry (i,j)) * sign(beta-entry (k,j))
 //! for i <= k, gamma = packed upper index of (i,k).
+//! OP = oct (N ignored, use 8): octonion multiplication, T[i, j, k] = coordinate k of e_i e_j, with the
+//! product built by Cayley-Dickson doubling (a, b)(c, d) = (ac - conj(d) b, da + b conj(c)) from the reals
+//! (`cd_mul`), not from the sign table that the search uses.
 //! Accepts fmm ZT text (+,-,0 strings), fmm rational `_q` text (comma-separated fractions, factors
 //! split by `|`) and the published flip-cpd format (`m1 = (a1 - a2)(b3)`, `c1 = m1 + 2m3`, 1-based).
 
@@ -96,10 +99,38 @@ fn pol(kind: u8, n: usize, r: usize, c: usize) -> Option<(usize, i128)> {
     }
 }
 
+/// Cayley-Dickson product of two vectors of length 2^k over the integers:
+/// (a, b)(c, d) = (ac - conj(d) b, da + b conj(c)), conj negating every coordinate but the first.
+fn cd_mul(x: &[i128], y: &[i128]) -> Vec<i128> {
+    let n = x.len();
+    if n == 1 {
+        return vec![x[0] * y[0]];
+    }
+    let h = n / 2;
+    let (a, b) = x.split_at(h);
+    let (c, d) = y.split_at(h);
+    let conj = |v: &[i128]| -> Vec<i128> { v.iter().enumerate().map(|(i, &t)| if i == 0 { t } else { -t }).collect() };
+    let (ac, db) = (cd_mul(a, c), cd_mul(&conj(d), b));
+    let (da, bc) = (cd_mul(d, a), cd_mul(b, &conj(c)));
+    ac.iter().zip(&db).map(|(p, q)| p - q).chain(da.iter().zip(&bc).map(|(p, q)| p + q)).collect()
+}
+
 fn build(op: &str, n: usize) -> Result<Tensor, String> {
     let sym = |i: usize, j: usize| sym_idx(n, i, j);
     let mut t: HashMap<(usize, usize, usize), i128> = HashMap::new();
     match op {
+        "oct" => {
+            let e = |i: usize| -> Vec<i128> { (0..8).map(|k| (k == i) as i128).collect() };
+            for i in 0..8 {
+                for j in 0..8 {
+                    for (k, &v) in cd_mul(&e(i), &e(j)).iter().enumerate() {
+                        if v != 0 {
+                            t.insert((i, j, k), v);
+                        }
+                    }
+                }
+            }
+        }
         "ut" | "gt" | "st" | "kt" | "wt" => {
             let kind = op.as_bytes()[0];
             let pol = |r: usize, c: usize| pol(kind, n, r, c);
@@ -343,7 +374,7 @@ pub fn symmetry_main(args: &[String]) -> i32 {
 /// modulo the prime 4294967291; a rank mod p never exceeds the rank over Q, so the bound stays valid.
 pub fn koszul_main(args: &[String]) -> i32 {
     if args.len() < 2 {
-        eprintln!("usage: fmm koszul-bound OP N [MAXDIM]   (OP in ut, gt, st, kt, wt, uu, mm)");
+        eprintln!("usage: fmm koszul-bound OP N [MAXDIM]   (OP in ut, gt, st, kt, wt, uu, oct, mm)");
         return 2;
     }
     let op = args[0].as_str();
@@ -482,7 +513,9 @@ fn kind_dim(k: u8, n: usize) -> usize {
 fn mode_dims(op: &str, n: usize) -> [usize; 3] {
     let s = n * (n + 1) / 2;
     let b = op.as_bytes();
-    if op == "uu" {
+    if op == "oct" {
+        [8, 8, 8]
+    } else if op == "uu" {
         [s, s, s]
     } else if b.len() == 2 && b[1] == b't' {
         let d = kind_dim(b[0], n);
@@ -515,7 +548,7 @@ fn lcm(a: i128, b: i128) -> i128 {
 /// the matrix definition alone. Nothing from this program enters the statement except the term list.
 pub fn lean_main(args: &[String]) -> i32 {
     let [op, n, path, name] = args else {
-        eprintln!("usage: fmm emit-lean OP N SCHEME.txt LEAN_NAME   (OP in st, ut, wt, kt, gt, uu)");
+        eprintln!("usage: fmm emit-lean OP N SCHEME.txt LEAN_NAME   (OP in st, ut, wt, kt, gt, uu, oct)");
         return 2;
     };
     let run = || -> Result<String, String> {
@@ -528,7 +561,9 @@ pub fn lean_main(args: &[String]) -> i32 {
                 return Err(format!("factor lengths {}/{}/{} do not match modes {da}/{db}/{dc}", t[0].len(), t[1].len(), t[2].len()));
             }
         }
+        let oct = op == "oct";
         let (kind, tr) = match op.as_str() {
+            "oct" => ("", false),
             "st" => (".symm", true),
             "ut" => (".upper", true),
             "uu" => (".upper", false),
@@ -552,8 +587,22 @@ pub fn lean_main(args: &[String]) -> i32 {
         let rank = terms.len();
         let file = std::path::Path::new(path).file_name().map_or(path.clone(), |f| f.to_string_lossy().into_owned());
         let ring = if d_all == 1 { "ℤ".to_string() } else { format!("ℤ[1/{d_all}]") };
+        let lib = if oct { "OctonionMM" } else { "StructuredMM" };
+        let label = if oct { op.to_string() } else { format!("{op}{n}") };
+        // An F3 scheme (`# field=F3`, entries 0, 1, -1) is certified modulo 3 (`IsSchemeMod`).
+        let f3 = oct && text.lines().any(|l| l.trim() == "# field=F3");
+        if f3 && d_all != 1 {
+            return Err("F3 scheme with denominators".into());
+        }
+        let what = if f3 {
+            format!("# `{label}`: rank {rank} over 𝔽₃\n\nGenerated by `fmm emit-lean {op} {n} {file} {name}`.\nThe {rank} terms `c • u ⊗ v ⊗ w` below (entries 0, ±1) sum to `T` modulo 3 in every entry,\nso over 𝔽₃ the tensor `T` has rank at most {rank}. The kernel checks every entry.\n-/")
+        } else {
+            format!("# `{label}`: rank {rank} over {ring}\n\nGenerated by `fmm emit-lean {op} {n} {file} {name}`.\nThe sum of the {rank} integer terms `c • u ⊗ v ⊗ w` below equals `{d_all} • T`, so over ℚ\n`T = ∑ (c / {d_all}) • u ⊗ v ⊗ w` has rank at most {rank}. The kernel checks every entry.\n-/")
+        };
+        let targs = if oct { String::new() } else { format!("{n} {kind} {tr} ") };
+        let (pred, suffix) = if f3 { (format!("IsSchemeMod {da} {db} {dc} 3"), "_mod3") } else { (format!("IsScheme {targs}{da} {db} {dc} {d_all}"), "") };
         let mut o = format!(
-            "import StructuredMM.Basic\n\n/-!\n# `{op}{n}`: rank {rank} over {ring}\n\nGenerated by `fmm emit-lean {op} {n} {file} {name}`.\nThe sum of the {rank} integer terms `c • u ⊗ v ⊗ w` below equals `{d_all} • T`, so over ℚ\n`T = ∑ (c / {d_all}) • u ⊗ v ⊗ w` has rank at most {rank}. The kernel checks every entry.\n-/\n\nnamespace StructuredMM\n\n/-- The {rank} terms `⟨c, u, v, w⟩` (sparse factors: `(index, coefficient)`). -/\ndef {name} : List Term := [\n"
+            "import {lib}.Basic\n\n/-!\n{what}\n\nnamespace {lib}\n\n/-- The {rank} terms `⟨c, u, v, w⟩` (sparse factors: `(index, coefficient)`). -/\ndef {name} : List Term := [\n"
         );
         let rows: Vec<String> = terms
             .iter()
@@ -568,15 +617,16 @@ pub fn lean_main(args: &[String]) -> i32 {
         o += "]\n\n";
         for g in 0..dc {
             o += &format!(
-                "theorem {name}_out{g} : ∀ α, α < {da} → ∀ β, β < {db} →\n    eval {name} α β {g} = {d_all} * T {n} {kind} {tr} α β {g} := by decide +kernel\n\n"
+                "theorem {name}_out{g} : ∀ α, α < {da} → ∀ β, β < {db} →\n    {} := by decide +kernel\n\n",
+                if f3 { format!("(eval {name} α β {g} - T α β {g}) % 3 = 0") } else { format!("eval {name} α β {g} = {d_all} * T {targs}α β {g}") }
             );
         }
         let cases: String = (0..dc).map(|g| format!("  | {g}, _ => exact {name}_out{g}\n")).collect();
         o += &format!(
-            "theorem {name}_isScheme : IsScheme {n} {kind} {tr} {da} {db} {dc} {d_all} {name} := by\n  refine ⟨by decide +kernel, ?_⟩\n  intro γ hγ\n  match γ, hγ with\n{cases}  | _ + {dc}, h => exact absurd h (by omega)\n\ntheorem"
+            "theorem {name}_isScheme : {pred} {name} := by\n  refine ⟨by decide +kernel, ?_⟩\n  intro γ hγ\n  match γ, hγ with\n{cases}  | _ + {dc}, h => exact absurd h (by omega)\n\ntheorem"
         );
         o += &format!(
-            " {op}{n}_rank_le_{rank} :\n    ∃ s : List Term, s.length = {rank} ∧ IsScheme {n} {kind} {tr} {da} {db} {dc} {d_all} s :=\n  ⟨{name}, rfl, {name}_isScheme⟩\n\nend StructuredMM\n"
+            " {label}_rank_le_{rank}{suffix} :\n    ∃ s : List Term, s.length = {rank} ∧ {pred} s :=\n  ⟨{name}, rfl, {name}_isScheme⟩\n\nend {lib}\n"
         );
         Ok(o)
     };
@@ -644,7 +694,7 @@ pub fn to_f3_main(args: &[String]) -> i32 {
 /// Returns 0 when the scheme matches the tensor, 1 otherwise (printed summary line as before).
 pub fn main(args: &[String]) -> i32 {
     let [op, n, path] = args else {
-        eprintln!("usage: fmm verify-struct OP N SCHEME.txt   (OP in ut, gt, st, kt, wt, uu)");
+        eprintln!("usage: fmm verify-struct OP N SCHEME.txt   (OP in ut, gt, st, kt, wt, uu, oct)");
         return 2;
     };
     let run = || -> Result<i32, String> {
@@ -668,17 +718,21 @@ pub fn main(args: &[String]) -> i32 {
         }
         got.retain(|_, v| v.n != 0);
         let keys: std::collections::HashSet<_> = got.keys().chain(want.keys()).collect();
-        let bad = keys.iter().filter(|k| got.get(k).copied().unwrap_or(Q::ZERO) != want.get(k).copied().unwrap_or(Q::ZERO)).count();
+        // `# field=F3` files are schemes over F3 (entries 0, 1, -1 read as integers): compare modulo 3.
+        let f3 = text.lines().any(|l| l.trim() == "# field=F3");
+        let differs = |a: Q, b: Q| if f3 { a.d != 1 || b.d != 1 || (a.n - b.n).rem_euclid(3) != 0 } else { a != b };
+        let bad = keys.iter().filter(|k| differs(got.get(k).copied().unwrap_or(Q::ZERO), want.get(k).copied().unwrap_or(Q::ZERO))).count();
         let nnz: usize = terms.iter().flat_map(|t| t.iter()).map(|f| f.iter().filter(|q| q.n != 0).count()).sum();
         let mut dens: Vec<i128> = terms.iter().flat_map(|t| t.iter()).flat_map(|f| f.iter().map(|q| q.d)).collect();
         dens.sort_unstable();
         dens.dedup();
         let shown: Vec<String> = dens.iter().take(8).map(|d| d.to_string()).collect();
         println!(
-            "{path}: op={op} n={n} rank={} nnz={nnz} denominators=[{}]{} mismatches={bad}",
+            "{path}: op={op} n={n} rank={} nnz={nnz} denominators=[{}]{}{} mismatches={bad}",
             terms.len(),
             shown.join(", "),
-            if dens.len() > 8 { "..." } else { "" }
+            if dens.len() > 8 { "..." } else { "" },
+            if f3 { " (compared modulo 3)" } else { "" }
         );
         Ok(if bad > 0 { 1 } else { 0 })
     };
@@ -918,5 +972,192 @@ pub fn showcase_main(args: &[String]) -> i32 {
             eprintln!("showcase-struct: {e}");
             2
         }
+    }
+}
+
+// ------------------------------------------------------------------------------------------------
+// `fmm showcase-oct DATA_DIR OUT_DIR`: the README images of the octonion paper in
+// github.com/hipotures/conjectures (results/octonion-multiplication-rank-25). Ranks and the term map
+// are read from the scheme files in DATA_DIR, the multiplication table from `cd_mul`; previous
+// bounds are those cited in the paper.
+
+const OCT25: &str = "oct_r25_z12.scheme.txt";
+const OCT30: &str = "oct_r30_zt.scheme.txt";
+
+fn chart_oct_bounds(dir: &str) -> Result<String, String> {
+    let r25 = scheme_file(dir, OCT25, "oct", 8)?.len() as u32;
+    let r30 = scheme_file(dir, OCT30, "oct", 8)?.len() as u32;
+    let naive = build("oct", 8)?.len() as u32;
+    // (label, note, rank, this work, explicit)
+    let rows: [(&str, &str, u32, bool, bool); 5] = [
+        ("naive", "8 × 8 products", naive, false, true),
+        ("Cariow–Cariowa", "2015, explicit", 30, false, true),
+        ("this work", "explicit over ℤ, coefficients 0, ±1", r30, true, true),
+        ("Jain", "2026, exists over ℝ, not explicit", 25, false, false),
+        ("this work", "explicit over ℤ[1/2]", r25, true, true),
+    ];
+    let (w, h) = (504.0, 272.0);
+    let (x0, x1, vmax) = (196.0, 474.0, 70.0);
+    let sx = |v: f64| x0 + v / vmax * (x1 - x0);
+    let (top, rh) = (62.0, 30.0);
+    let mut o = svg_open(w, h, "Upper and lower bounds for the rank of octonion multiplication");
+    o += &txt(12.0, 20.0, 12.0, INK, "start", "Real multiplications for one octonion product");
+    o += &hbar(12.0, 31.0, 14.0, 8.0, ORANGE);
+    o += &txt(30.0, 38.5, 9.5, INK2, "start", "previous");
+    o += &hbar(92.0, 31.0, 14.0, 8.0, BLUE);
+    o += &txt(110.0, 38.5, 9.5, INK2, "start", "this work");
+    o += &format!("<line x1=\"176\" y1=\"29\" x2=\"176\" y2=\"41\" stroke=\"{INK}\" stroke-width=\"1.5\" stroke-dasharray=\"3 2\"/>\n");
+    o += &txt(182.0, 38.5, 9.5, INK2, "start", "lower bound 18 over ℝ (Jain 2026)");
+    let bottom = top + rh * rows.len() as f64;
+    for t in (0..=70).step_by(10) {
+        let x = sx(t as f64);
+        o += &format!("<line x1=\"{x:.1}\" y1=\"{:.1}\" x2=\"{x:.1}\" y2=\"{bottom:.1}\" stroke=\"{GRID}\" stroke-width=\"1\"/>\n", top - 4.0);
+        o += &txt(x, bottom + 12.0, 9.0, INK2, "middle", &t.to_string());
+    }
+    o += &txt((x0 + x1) / 2.0, bottom + 25.0, 9.0, INK2, "middle", "tensor rank upper bound");
+    for (k, (label, note, r, ours, explicit)) in rows.iter().enumerate() {
+        let y = top + rh * k as f64;
+        o += &txt(x0 - 8.0, y + 12.0, 11.0, INK, "end", label);
+        o += &txt(x0 - 8.0, y + 23.0, 8.0, INK2, "end", note);
+        let fill = if *ours { BLUE } else if *label == "naive" { INK2 } else { ORANGE };
+        let bw = sx(*r as f64) - x0;
+        if *explicit {
+            o += &hbar(x0, y + 7.0, bw, 13.0, fill);
+        } else {
+            // Existence only: outlined bar.
+            o += &format!(
+                "<rect x=\"{x0:.1}\" y=\"{:.1}\" width=\"{bw:.1}\" height=\"12\" rx=\"3\" fill=\"none\" stroke=\"{fill}\" stroke-width=\"1.5\" stroke-dasharray=\"4 2\"/>\n",
+                y + 7.5
+            );
+        }
+        o += &txt(sx(*r as f64) + 5.0, y + 17.5, 10.0, if *ours { INK } else { INK2 }, "start", &r.to_string());
+    }
+    let xl = sx(18.0);
+    o += &format!("<line x1=\"{xl:.1}\" y1=\"{:.1}\" x2=\"{xl:.1}\" y2=\"{bottom:.1}\" stroke=\"{INK}\" stroke-width=\"1.5\" stroke-dasharray=\"3 2\"/>\n", top - 4.0);
+    o += "</svg>\n";
+    Ok(o)
+}
+
+fn chart_oct_table() -> String {
+    let e = |i: usize| -> Vec<i128> { (0..8).map(|k| (k == i) as i128).collect() };
+    let (w, h) = (504.0, 300.0);
+    let (left, top, c) = (60.0, 62.0, 26.0);
+    let mut o = svg_open(w, h, "Octonion multiplication table");
+    o += &txt(12.0, 20.0, 12.0, INK, "start", "The tensor: e_i · e_j = ± e_k (Cayley–Dickson doubling)");
+    o += &format!("<rect x=\"12\" y=\"30\" width=\"9\" height=\"9\" fill=\"{BLUE}\"/>\n");
+    o += &txt(25.0, 38.5, 9.5, INK2, "start", "+ e_k");
+    o += &format!("<rect x=\"66\" y=\"30\" width=\"9\" height=\"9\" fill=\"{ORANGE}\"/>\n");
+    o += &txt(79.0, 38.5, 9.5, INK2, "start", "− e_k (cell shows k)");
+    for i in 0..8 {
+        o += &txt(left - 8.0, top + c * i as f64 + c / 2.0 + 3.5, 10.0, INK2, "end", &format!("e{i}"));
+        o += &txt(left + c * i as f64 + c / 2.0, top - 6.0, 10.0, INK2, "middle", &format!("e{i}"));
+        for j in 0..8 {
+            let p = cd_mul(&e(i), &e(j));
+            let (k, v) = p.iter().enumerate().find(|x| *x.1 != 0).map(|(k, &v)| (k, v)).unwrap();
+            let (x, y) = (left + c * j as f64, top + c * i as f64);
+            let fill = if v > 0 { BLUE } else { ORANGE };
+            o += &format!("<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" rx=\"2\" fill=\"{fill}\"/>\n", x + 1.0, y + 1.0, c - 2.0, c - 2.0);
+            o += &txt(x + c / 2.0, y + c / 2.0 + 3.5, 10.0, BG, "middle", &k.to_string());
+        }
+    }
+    o += &txt(left - 8.0, top + 8.0 * c + 16.0, 9.0, INK2, "end", "row · column");
+    o += &txt(left + 8.0 * c + 14.0, top + 12.0, 9.0, INK2, "start", "e0 = 1; every other");
+    o += &txt(left + 8.0 * c + 14.0, top + 24.0, 9.0, INK2, "start", "e_i squares to −1;");
+    o += &txt(left + 8.0 * c + 14.0, top + 36.0, 9.0, INK2, "start", "k = i XOR j");
+    o += "</svg>\n";
+    o
+}
+
+fn chart_oct_terms(dir: &str) -> Result<String, String> {
+    let terms = scheme_file(dir, OCT25, "oct", 8)?;
+    let (w, h) = (504.0, 300.0);
+    let (left, top, px, py, gap) = (96.0, 58.0, 15.0, 8.5, 10.0);
+    let mut o = svg_open(w, h, "The 25 products of the rank-25 octonion scheme");
+    o += &txt(12.0, 20.0, 12.0, INK, "start", &format!("{} products m = (u·x)(v·y); coordinate k of xy is Σ w[k]·m", terms.len()));
+    let mut lx = 12.0;
+    for (label, fill, op) in [("2", BLUE, 1.0), ("1", BLUE, 0.7), ("½", BLUE, 0.4), ("−½", ORANGE, 0.4), ("−1", ORANGE, 0.7), ("−2", ORANGE, 1.0)] {
+        o += &format!("<rect x=\"{lx}\" y=\"30\" width=\"9\" height=\"9\" fill=\"{fill}\" fill-opacity=\"{op}\"/>\n");
+        o += &txt(lx + 13.0, 38.5, 9.5, INK2, "start", label);
+        lx += 40.0;
+    }
+    let names = ["u", "v", "w"];
+    let notes = ["factor x", "factor y", "product xy"];
+    let ncols = terms.len() as f64;
+    for b in 0..3 {
+        let by = top + b as f64 * (8.0 * py + gap);
+        o += &format!("<rect x=\"{left}\" y=\"{by:.1}\" width=\"{:.1}\" height=\"{:.1}\" fill=\"{WELL}\"/>\n", ncols * px, 8.0 * py);
+        o += &txt(left - 6.0, by + 4.0 * py - 1.0, 11.0, INK, "end", names[b]);
+        o += &txt(left - 6.0, by + 4.0 * py + 10.0, 7.5, INK2, "end", notes[b]);
+        for (r, t) in terms.iter().enumerate() {
+            for (i, q) in t[b].iter().enumerate() {
+                if q.n == 0 {
+                    continue;
+                }
+                // Opacity by magnitude (Q is in lowest terms): 1/2, 1, 2 and more.
+                let op = match (q.n.abs(), q.d) {
+                    (1, 2) => 0.4,
+                    (1, 1) => 0.7,
+                    _ => 1.0,
+                };
+                let fill = if q.n > 0 { BLUE } else { ORANGE };
+                o += &format!(
+                    "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" fill=\"{fill}\" fill-opacity=\"{op}\"/>\n",
+                    left + r as f64 * px + 0.5,
+                    by + i as f64 * py + 0.5,
+                    px - 1.0,
+                    py - 1.0
+                );
+            }
+        }
+    }
+    let bottom = top + 3.0 * 8.0 * py + 2.0 * gap;
+    o += &txt(left + ncols * px / 2.0, bottom + 14.0, 9.0, INK2, "middle", &format!("product r = 1, …, {}", terms.len()));
+    o += "</svg>\n";
+    Ok(o)
+}
+
+pub fn showcase_oct_main(args: &[String]) -> i32 {
+    let [dir, out] = args else {
+        eprintln!("usage: fmm showcase-oct DATA_DIR OUT_DIR");
+        return 2;
+    };
+    let run = || -> Result<(), String> {
+        std::fs::create_dir_all(out).map_err(|e| format!("{out}: {e}"))?;
+        for (name, svg) in [("bounds.svg", chart_oct_bounds(dir)?), ("table.svg", chart_oct_table()), ("terms.svg", chart_oct_terms(dir)?)] {
+            let p = format!("{out}/{name}");
+            std::fs::write(&p, svg).map_err(|e| format!("{p}: {e}"))?;
+            println!("wrote {p}");
+        }
+        Ok(())
+    };
+    match run() {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("showcase-oct: {e}");
+            2
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The Cayley-Dickson tensor equals the sign table used by the search (`fmm::scheme::OCTO_SIGN`).
+    #[test]
+    fn octonion_doubling_matches_sign_table() {
+        let t = build("oct", 8).unwrap();
+        assert_eq!(t.len(), 64);
+        for i in 0..8 {
+            for j in 0..8 {
+                assert_eq!(t[&(i, j, i ^ j)], Q::new(fmm::scheme::OCTO_SIGN[i][j] as i128, 1), "e{i} e{j}");
+            }
+        }
+        // Composition: N(xy) = N(x) N(y) on integer witnesses.
+        let x: Vec<i128> = vec![2, 3, 5, 7, -11, 13, -17, 19];
+        let y: Vec<i128> = vec![-23, 29, 31, -37, 41, -43, 47, 53];
+        let n = |v: &[i128]| v.iter().map(|a| a * a).sum::<i128>();
+        assert_eq!(n(&cd_mul(&x, &y)), n(&x) * n(&y));
+        assert_ne!(cd_mul(&x, &y), cd_mul(&y, &x));
     }
 }
