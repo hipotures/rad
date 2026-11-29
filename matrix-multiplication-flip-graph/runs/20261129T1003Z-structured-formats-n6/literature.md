@@ -32,7 +32,7 @@ Five published schemes (`wt` rank 44 over Z, `wt` rank 40 over Q, `st` 35 Q, `ut
 |---|---:|---|---:|
 | `ut6` | 49 | Z_T (ternary) | 56 |
 | `uu6` | 50 | Z_T | 56 |
-| `st6` | 63 | Q (F3 + 3-adic lift) | 126 |
+| `st6` | 57 (was 63) | Q (F3 + 3-adic lift) | 126 |
 | `wt6` | 68 | Q | 126 |
 | `kt6` | 57 | Z (integers) | 90 |
 
@@ -50,14 +50,14 @@ Neither our search nor the external audit below found this; it was found by list
 |---|---|
 | `ut-666` rank 50 over Z | **49** (Z_T) |
 | `uu-666` rank 51 over Z | **50** (Z_T) |
-| `st-666` rank 63 over Q (max denominator 8) | 63 over Q (same rank) |
+| `st-666` rank 63 over Q (max denominator 8) | **57** over Q (63 before the 300 s F3 seeds) |
 | `wt-666` rank 77 over Q (k = 22 lifting) | **68** over Q |
 | `wt-555` rank 40 over Q, recursion triple (0,2,2) | not compared |
 | `sw-555` 61 Q, `ww-555` 67 Q, `ss-555` 58 F3 (59 Z in the catalog) | formats not attacked |
 
 Status: claims only. No scheme files are published (the author offers them in a follow-up commit); the fork has no commits ahead of upstream on `main` (the PR branch carries the code changes). Verification is stated as exact rational arithmetic against textbook matrix multiplication; we have not checked it. The PR does not say whether their `ut`/`st`/`wt` follow the same packed-output tensor definition, but it frames them as extensions of Table 3, so presumably yes.
 
-Consequences for our claims: **our n = 6 values are not the first reported n = 6 values**. `st6 = 63` over Q equals a rank claimed four days earlier. `ut6 = 49`, `uu6 = 50` and `wt6 = 68` are below the PR's claimed values (by 1, 1 and 9). `kt6` and `gt6` are not mentioned there. This PR is the only n = 6 prior art known to us; it is unreviewed and unmerged.
+Consequences for our claims: **our n = 6 values are not the first reported n = 6 values**. `st6` is now 57 over Q, below the claimed 63 (our earlier 63 equalled it). `ut6 = 49`, `uu6 = 50` and `wt6 = 68` are below the PR's claimed values (by 1, 1 and 9). `kt6` and `gt6` are not mentioned there. This PR is the only n = 6 prior art known to us; it is unreviewed and unmerged.
 
 ## External prior-art audit (second AI, 2026-11-29)
 

@@ -110,6 +110,14 @@ Prompted by a 4090 run showing ~87% GPU utilisation instead of ~100%. Script: [`
 * **Not measured:** whether rarer harvest snapshots lower the lift yield (fewer snapshots of walks resting at the harvest rank).
 * Recommendation (to verify on the 4090): use `--harvest-every 5` for long runs; keep default 1 only for short exploratory harvests.
 
+## Longer F3 `st6` seeds on the RTX 4090: rank 57 over Q (2026-11-29)
+
+* Setup: `code/seed_harvest.sh` with `RING=F3`, `START` = the ZT rank-67 `st6` scheme with header `field=F3` (same start as above), 300 s per seed, P1000 PD4 S4, 2880 walks, `--harvest 62 --harvest-every 5`, seeds 21-28, binary `work/builds/cargo-v10` (commit `0ce868cd0`, `FMM_NVCC_DEFS="-DFMM_COMPACT -DFMM_ZT_FAST -DFMM_F2_EXACT -DFMM_LEAN_RNG"`, sm_89). Raw output on the server: `work/raw/st6-f3-long/run/`.
+* **Seed 21: F3 rank 57** (from 67; previous best 63 after 4 x 60 s). Lifter: 48,999 schemes tested, of rank 57: 47,856 tested, **903 exact rational lifts**; also 100 lifts of rank 60 and 15 of rank 61.
+* **All 903 rank-57 schemes verified exactly** by `fmm verify-struct st 6` (tensor built from the matrix definition, independent of the search code): 0 mismatches each. Smallest maximum denominator among them is 128 (free factor scaling); one such scheme: [`results/st6_r57_q.scheme.txt`](results/st6_r57_q.scheme.txt) (nnz = 736), re-verified on the local machine too.
+* So **`st6` <= 57 over Q** (naive 126; previous 63; flip-cpd PR #1 claims 63). The hypothesis that the bilinear `st6` rank could be `C(8,3) = 56` (published Q ranks for n <= 5 equal `C(n+2,3)`) is one step away; 56 is not reached in this seed.
+* Remaining seeds 22-28: see the summary file once the series finishes.
+
 ## Limitations
 
 * Single short runs, one seed per cell; no n = 6 result is a claimed optimum. 36-entry formats need longer runs (or the 4090).
