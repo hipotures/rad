@@ -159,6 +159,9 @@ fn linear(expr: &str, var: char, dim: usize) -> Result<Vec<Q>, String> {
                 b'+' => (1, &term[1..]),
                 _ => (1, term),
             };
+            if body == "0" {
+                continue;
+            }
             let at = body.find(var).ok_or_else(|| format!("term {term:?} has no {var}"))?;
             let coef = if at == 0 { Q::ONE } else { Q::parse(&body[..at])? };
             let idx: usize = body[at + 1..].parse().map_err(|e| format!("term {term:?}: {e}"))?;
