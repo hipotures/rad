@@ -374,6 +374,10 @@ Measured results on RTX 4070 Ti (60 s screens) and RTX 4090 (`wide6x6-4090`, `v1
   * **`kk6` (`15x15x36`, naive 150, block 124):** **rank 102 `Z_T`** ([`results/kk6_r102_zt.scheme.txt`](results/kk6_r102_zt.scheme.txt), `nnz=1172`, `320M` flips/s) — 22 below block.
   * **`sk6` (`21x15x36`, naive 180, block 134):** **rank 101 `Z_T`** ([`results/sk6_r101_zt.scheme.txt`](results/sk6_r101_zt.scheme.txt), `nnz=1031`, `271M` flips/s; first pure ternary Z scheme alongside our rank-89 Q scheme) — 33 below block.
   * **`sw6` (`21x21x36`, naive 216, block 148):** **rank 118 `Z_T`** ([`results/sw6_r118_zt.scheme.txt`](results/sw6_r118_zt.scheme.txt), `nnz=1387`, `227M` flips/s) — 30 below block.
+  * **`ww6` (`21x21x36`, naive 216, block 148):** **rank 119 `Z_T`** ([`results/ww6_r119_zt.scheme.txt`](results/ww6_r119_zt.scheme.txt), `nnz=1329`, `224M` flips/s) — 29 below block.
+  * **`sg6` (6x6 SYMM, `21x36x36`, naive 216, block 2x(3x3) 164 / `<3,3,6>` block 152):** **rank 126 `Z_T`** ([`results/sg6_r126_zt.scheme.txt`](results/sg6_r126_zt.scheme.txt), `nnz=1506`, `200M` flips/s) — 26 below `<3,3,6>` block and 90 below naive.
+  * **`wg6` (`21x36x36`, naive 216, block 164 / 152):** **rank 126 `Z_T`** ([`results/wg6_r126_zt.scheme.txt`](results/wg6_r126_zt.scheme.txt), `nnz=1468`, `199M` flips/s) — 26 below `<3,3,6>` block and 90 below naive.
+  * **`kg6` (`15x36x36`, naive 180, block 152 / 140):** reached `165` in 60 s (`5.3M` misses with `plus-denom 0`, retesting with `plus-denom 4`).
 * **`gt6` (SYRK, naive 126) / `ug6` (TRMM, naive 126):** naive F2 starts crawled slowly (`121` / `122` in 60 s; lowering `plateau` to 100-200 or `slack` to 16 worsened `gt6` to `123-124` in 30 s). Block `2x(3x3)` warm starts (exact `Z_T` rank 108) are the next planned test.
 
 ## Lean 4 kernel certificates for the upper bounds (`fmm emit-lean`)
