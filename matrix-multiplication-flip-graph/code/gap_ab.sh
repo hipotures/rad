@@ -12,7 +12,7 @@ run() { # tag walks pooldelta harvest
   [[ "$h" != 0 ]] && extra=(--harvest "$h" --lift-threads 12 --hensel-rank "$h")
   "$B" gpu --start ut6 --ring F2 --flags 9 --walks "$w" --launch-steps 50000 --plateau 2000 --plus-denom 4 --slack 6 \
     --pool-delta "$pd" --pool-every 5 --seconds "$secs" --out "$out/$tag" "${extra[@]}" 2>"$out/$tag.err" \
-    | tail -1 | python3 -c "import sys,json; d=json.loads(sys.stdin.read()); d['tag']='$tag'; print(json.dumps(d))" >>"$out/summary.jsonl"
+    | tail -1 | sed "s/}\$/, \"tag\": \"$tag\"}/" >>"$out/summary.jsonl"
 }
 run w2880-pool-h48 2880 2 48
 run w5760-pool-h48 5760 2 48

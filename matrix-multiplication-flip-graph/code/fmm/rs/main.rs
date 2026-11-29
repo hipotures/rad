@@ -34,6 +34,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+mod structcheck;
+
 /// Background ternary-lift testing of harvested F2 schemes. Lower ranks are tested first; each rank
 /// holds at most `PER_RANK` queued schemes (the rest are counted as skipped and may be offered again).
 struct Harvester {
@@ -414,6 +416,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let cmd = args.get(1).map(String::as_str).unwrap_or("");
     match cmd {
+        "verify-struct" => std::process::exit(structcheck::main(&args[2..])),
         "verify" => {
             let mut bad = 0;
             for f in &args[2..] {

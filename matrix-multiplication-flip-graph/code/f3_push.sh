@@ -10,7 +10,7 @@ run() { # tag format hr seed seconds
   mkdir -p "$out/$tag"
   "$B" gpu --start "$out/starts/$f.scheme.txt" --flags 9 --walks 2880 --launch-steps 50000 --plateau 1000 --plus-denom 4 --slack 4 \
     --pool-delta 2 --pool-every 5 --seconds "$secs" --seed "$sd" --harvest "$hr" --harvest-every 5 --lift-threads 12 \
-    --out "$out/$tag" 2>"$out/$tag.err" | tail -1 | python3 -c "import sys,json; d=json.loads(sys.stdin.read()); d['tag']='$tag'; print(json.dumps(d))" >>"$out/summary.jsonl"
+    --out "$out/$tag" 2>"$out/$tag.err" | tail -1 | sed "s/}\$/, \"tag\": \"$tag\"}/" >>"$out/summary.jsonl"
 }
 run wt6-h68 wt6 68 1 60
 run kt6-h57 kt6 57 1 60

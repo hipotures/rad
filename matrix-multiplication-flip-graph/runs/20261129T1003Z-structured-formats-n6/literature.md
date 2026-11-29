@@ -15,7 +15,7 @@ Date of search: 2026-11-29. Question: is any rank known for the n = 6 formats we
 
 ## Cross-check of our tensor definitions (verified, primary data)
 
-Five published schemes (`wt` rank 44 over Z, `wt` rank 40 over Q, `st` 35 Q, `ut` 32 Z, `kt` 30 Z; copies in [`published/`](published/)) verify with 0 mismatches under our independently built tensors (`code/verify_struct_zt.py`, parser for the flip-cpd text format added); the same `wt` file checked as `st` fails with 20 mismatches. So `ut`, `st`, `wt`, `kt` mean the same tensors as in the paper, and the n = 5 comparisons below are like for like.
+Five published schemes (`wt` rank 44 over Z, `wt` rank 40 over Q, `st` 35 Q, `ut` 32 Z, `kt` 30 Z; copies in [`published/`](published/)) verify with 0 mismatches under our independently built tensors (`fmm verify-struct`, parser for the flip-cpd text format added); the same `wt` file checked as `st` fails with 20 mismatches. So `ut`, `st`, `wt`, `kt` mean the same tensors as in the paper, and the n = 5 comparisons below are like for like.
 
 ## n = 5 comparison (published ranks read from the scheme file names, which agree with the secondhand Table 3)
 
