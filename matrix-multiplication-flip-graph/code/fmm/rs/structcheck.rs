@@ -89,6 +89,7 @@ fn pol(kind: u8, n: usize, r: usize, c: usize) -> Option<(usize, i128)> {
     match kind {
         b'g' => Some((r * n + c, 1)),
         b'u' => (c >= r).then(|| (sym_idx(n, r, c), 1)),
+        b'l' => (c <= r).then(|| (sym_idx(n, lo, hi), 1)),
         b's' => Some((sym_idx(n, lo, hi), 1)),
         b'w' => Some((sym_idx(n, lo, hi), if r <= c { 1 } else { -1 })),
         _ => (r != c).then(|| (lo * (2 * n - lo - 1) / 2 + (hi - lo - 1), if r < c { 1 } else { -1 })),
@@ -121,7 +122,21 @@ fn build(op: &str, n: usize) -> Result<Tensor, String> {
                 }
             }
         }
-        _ => return Err(format!("unsupported op {op:?} (ut, gt, st, kt, wt, uu)")),
+        s if s.len() == 2 && s.bytes().all(|b| matches!(b, b'g' | b'u' | b'l' | b's' | b'k' | b'w')) => {
+            let (ka, kb) = (s.as_bytes()[0], s.as_bytes()[1]);
+            for i in 0..n {
+                for j in 0..n {
+                    if let Some((a, sa)) = pol(ka, n, i, j) {
+                        for k in 0..n {
+                            if let Some((b, sb)) = pol(kb, n, j, k) {
+                                *t.entry((a, b, i * n + k)).or_default() += sa * sb;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        _ => return Err(format!("unsupported op {op:?}")),
     }
     Ok(t.into_iter().filter(|e| e.1 != 0).map(|(k, v)| (k, Q::new(v, 1))).collect())
 }
@@ -453,12 +468,26 @@ fn rank_mod(mut m: Vec<Vec<u64>>, p: u64) -> usize {
     r
 }
 
+fn kind_dim(k: u8, n: usize) -> usize {
+    match k {
+        b'g' => n * n,
+        b'k' => n * (n - 1) / 2,
+        _ => n * (n + 1) / 2,
+    }
+}
+
 fn mode_dims(op: &str, n: usize) -> [usize; 3] {
     let s = n * (n + 1) / 2;
-    match op {
-        "kt" => [n * (n - 1) / 2, n * (n - 1) / 2, s],
-        "gt" => [n * n, n * n, s],
-        _ => [s, s, s],
+    let b = op.as_bytes();
+    if op == "uu" {
+        [s, s, s]
+    } else if b.len() == 2 && b[1] == b't' {
+        let d = kind_dim(b[0], n);
+        [d, d, s]
+    } else if b.len() == 2 {
+        [kind_dim(b[0], n), kind_dim(b[1], n), n * n]
+    } else {
+        [s, s, s]
     }
 }
 

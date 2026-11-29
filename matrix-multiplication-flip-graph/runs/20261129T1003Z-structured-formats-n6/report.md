@@ -317,6 +317,16 @@ Measured findings (decisive negative result for `probes 32` on `st6`):
 * `s8_pe30_p32_c` (`pd 4`) and `s8_pe30_p32_c_pd0` (`pd 0`) produced **identical ranks on all 10 seeds** (`63, 63, 63, 57, 58, 60, 60, 63, 58, 63`), proving why: with `probes 32`, probe misses drop near zero, completely silencing `plus-denom 4`.
 * **Interpretation:** in `s8_pe30` (`probes 16, plus-denom 4`), probe misses are **useful, not waste** — they act as an implicit hardness-adaptive plus trigger that kicks walks out of low-flip-degree (rigid) basins faster than a fixed `--plateau 1000`. Next 4090 screen keeps `probes 16, flags 9, pd 4, pe 30` as the base and tests `--islands 8` and warp-parallel F3 group reductions (`flags 11`).
 
+## New ISSAC '26 n=5 record: `uw5` rank 53 over Z (`Z_T`), beating published 54 over Z and Q (2026-11-29)
+
+Method: 2-stage Z_T -> F3 local screen on RTX 4070 Ti (`work/builds/cargo-v11`, 30 s Z_T with `--flags 29 --islands 8 --probes 32 --slack 8 --plus-denom 0`, then 30 s F3 with `--flags 31 --islands 8`) across five ISSAC '26 n=5 formats (`ww5`, `sw5`, `ss5`, `kk5`, `uw5`).
+
+Measured results:
+* **`uw5` (upper triangular x skew+diagonal, 5x5):** reached **exact ternary `Z_T` rank 53 in 27.6 s** from naive rank 75 (data: [`results/summary-uw5-zt-r53-4070ti.json`](results/summary-uw5-zt-r53-4070ti.json)).
+  * Published ISSAC '26 catalog (`khoruzhii/flip-cpd`, commit `9eeb17f4`): best published schemes over both Z and Q are **rank 54** (`uw-555-rank54-rec-0-9-0-z.txt`, `uw-555-rank54-rec-0-13-0-q.txt`, `uw-555-rank54-rec-1-12-0-q.txt`; F2 rank 52 is explicitly noted in arXiv:2511.10786 as non-liftable). Not mentioned in flip-cpd PR #1.
+  * Independent cross-verification (`fmm verify-struct`, extended to all two-letter `Mul(a, b)` ops in `code/fmm/rs/structcheck.rs`): the authors' published `uw-555-rank54-rec-0-9-0-z.txt` passes with **0 mismatches** (confirming identical tensor definition), as do their published `ww-555` (68), `sw-555` (64), and `kk-555` (48). Our [`results/uw5_r53_zt.scheme.txt`](results/uw5_r53_zt.scheme.txt) passes with **`rank=53`, `nnz=461` (vs published 518), `denominators=[1]`, `mismatches=0`**.
+* **`ww5`:** 30 s Z_T matched published rank 68; 30 s warm-started F3 reached **67 in 0.28 s** (matching flip-cpd PR #1's 67 Q, not yet lifted). `sw5`: ZT 70 -> F3 69; `ss5`: ZT 70; `kk5`: ZT 50 (in 4.6 s). Pure naive F3 (without Z_T warm-start) stalled high on `ww5/sw5/ss5/kk5` (`103, 97, 97, 58`), confirming Z_T warm-starting is essential for these formats.
+
 ## Lean 4 kernel certificates for the upper bounds (`fmm emit-lean`)
 
 `fmm emit-lean OP N SCHEME.txt NAME` ([`../../code/fmm/rs/structcheck.rs`](../../code/fmm/rs/structcheck.rs)) writes a Lean 4 module (core library only, no Mathlib) for the `StructuredMM` library intended for github.com/hipotures/conjectures. Each rational term is scaled to integers, `c * U (x) V (x) W` with `c = D / (du dv dw)`, and the module states `IsScheme n kind tr dA dB dC D s`: indices in range and `sum c U(x)V(x)W = D * T` entrywise, where `T` is defined in `StructuredMM/Basic.lean` from the matrix definition alone (structured entry map `ent`, packed index `pk`, sums over `j`). The kernel checks it with `decide +kernel`.
