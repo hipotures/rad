@@ -292,6 +292,13 @@ Method: RTX 4070 Ti (`work/builds/cargo-v11`, 2880 walks, `--slack 8 --plateau 1
 
 Measured finding: `st6_f3grp_isl8` (`flags 31 --islands 8`) is the **first configuration to reach `st6` rank 57 within 60 s on the RTX 4070 Ti** (41.1 s on seed 1; rank 58 in 17.9 s and 24.3 s on seeds 1 and 2), firing 2.5-3.3M F3 group reductions per minute. On `wt6` (ZT-69 start) and `kt6` (ZT-57 start) it fired 3.58M and 4.89M F3 group reductions per minute (`best_rank` 68 and 57 in 60 s). Candidate promoted for multi-seed 4090 benchmark once `st6-screen3` completes.
 
+## `kt6` rank 55 over Z (`Z_T`) via `v11` ZT search and F2-from-ZT 2-adic lifting (2026-11-29)
+
+Method: two independent paths on RTX 4070 Ti (`work/builds/cargo-v11`):
+1. **Direct `Z_T` search** (`--ring zt --format kt6 --flags 29 --probes 32 --slack 8 --plateau 1000 --plus-denom 0 --pool-delta 2 --pool-every 5 --islands 8 --target 55`): reached **rank 55 in 9.93 s** from naive rank 90 (previous best: 57; AlphaTensor peeling baseline: 59).
+2. **`F2` + 2-adic lifting from the F2 image of our liftable `kt6` ZT-57 scheme** (`--flags 31 --pool-delta 0 --harvest 56 --hensel-rank 56`, 60 s): staying in the liftable component (unlike naive F2, which plunged to unliftable rank 51 in 4.7 s) yielded **384 exact ternary `Z_T` lifts of rank 55** (out of 828 tested, 46% lift rate) and 1,724 of rank 56.
+* Independent verification (`fmm verify-struct kt 6`): sparsest rank-55 ternary scheme [`results/kt6_r55_zt.scheme.txt`](results/kt6_r55_zt.scheme.txt) (`rank=55`, `nnz=469`, `denominators=[1]`, `mismatches=0`). Direct ZT rank-55 scheme also verified (`nnz=491`, `mismatches=0`).
+
 ## Lean 4 kernel certificates for the upper bounds (`fmm emit-lean`)
 
 `fmm emit-lean OP N SCHEME.txt NAME` ([`../../code/fmm/rs/structcheck.rs`](../../code/fmm/rs/structcheck.rs)) writes a Lean 4 module (core library only, no Mathlib) for the `StructuredMM` library intended for github.com/hipotures/conjectures. Each rational term is scaled to integers, `c * U (x) V (x) W` with `c = D / (du dv dw)`, and the module states `IsScheme n kind tr dA dB dC D s`: indices in range and `sum c U(x)V(x)W = D * T` entrywise, where `T` is defined in `StructuredMM/Basic.lean` from the matrix definition alone (structured entry map `ent`, packed index `pk`, sums over `j`). The kernel checks it with `decide +kernel`.
