@@ -114,4 +114,5 @@ def main():
     print(f"{path}: op={op} n={n} rank={len(terms)} nnz={nnz} denominators={dens[:8]}{'...' if len(dens) > 8 else ''} mismatches={bad}")
     sys.exit(1 if bad else 0)
 
-main()
+if __name__ == "__main__":
+    main()
