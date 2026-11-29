@@ -32,7 +32,7 @@ Five published schemes (`wt` rank 44 over Z, `wt` rank 40 over Q, `st` 35 Q, `ut
 |---|---:|---|---:|
 | `ut6` | 49 | Z_T (ternary) | 56 |
 | `uu6` | 50 | Z_T | 56 |
-| `st6` | 57 (was 63) | Q (F3 + 3-adic lift) | 126 |
+| `st6` | 56 (was 63) | Q (F3 + 3-adic lift) | 126 |
 | `wt6` | 68 | Q | 126 |
 | `kt6` | 57 | Z (integers) | 90 |
 
@@ -50,14 +50,14 @@ Neither our search nor the external audit below found this; it was found by list
 |---|---|
 | `ut-666` rank 50 over Z | **49** (Z_T) |
 | `uu-666` rank 51 over Z | **50** (Z_T) |
-| `st-666` rank 63 over Q (max denominator 8) | **57** over Q (63 before the 300 s F3 seeds) |
+| `st-666` rank 63 over Q (max denominator 8) | **56** over Q (63 before the 300 s F3 seeds) |
 | `wt-666` rank 77 over Q (k = 22 lifting) | **68** over Q |
 | `wt-555` rank 40 over Q, recursion triple (0,2,2) | not compared |
 | `sw-555` 61 Q, `ww-555` 67 Q, `ss-555` 58 F3 (59 Z in the catalog) | formats not attacked |
 
 Status: claims only. No scheme files are published (the author offers them in a follow-up commit); the fork has no commits ahead of upstream on `main` (the PR branch carries the code changes). Verification is stated as exact rational arithmetic against textbook matrix multiplication; we have not checked it. The PR does not say whether their `ut`/`st`/`wt` follow the same packed-output tensor definition, but it frames them as extensions of Table 3, so presumably yes.
 
-Consequences for our claims: **our n = 6 values are not the first reported n = 6 values**. `st6` is now 57 over Q, below the claimed 63 (our earlier 63 equalled it). `ut6 = 49`, `uu6 = 50` and `wt6 = 68` are below the PR's claimed values (by 1, 1 and 9). `kt6` and `gt6` are not mentioned there. This PR is the only n = 6 prior art known to us; it is unreviewed and unmerged.
+Consequences for our claims: **our n = 6 values are not the first reported n = 6 values**. `st6` is now 56 over Q, below the claimed 63 (our earlier 63 equalled it). `ut6 = 49`, `uu6 = 50` and `wt6 = 68` are below the PR's claimed values (by 1, 1 and 9). `kt6` and `gt6` are not mentioned there. This PR is the only n = 6 prior art known to us; it is unreviewed and unmerged.
 
 ## External prior-art audit (second AI, 2026-11-29)
 
@@ -90,6 +90,6 @@ Answers to a follow-up prompt (pasted into the session; no file). Status labels 
 * **Other n = 6 structured results:** none found besides flip-cpd PR #1 (string searches for `ut-666`, `st-666`, `wt-666`, `kt-666`, `uu-666`, `sw-555`, `ww-555`, `ss-555` gave no mathematical hits; Khoruzhii's 2026 publications/repos, Pokutta's blog, Hugging Face page, Pullagurla's 2026-11-26 integer-rank paper and matmulcatalog references contain no structured n >= 6 schemes). The audit could read only the PR index entry, not the body; the PR body was read by us with `gh` (see above).
 * **AlphaTensor skew-symmetric matrix-vector product** (Fawzi et al., Nature 610:47-53, 2022, Fig. 4b; snippet only, Supplementary Information inaccessible): `(n-1)(n+2)/2` multiplications, i.e. **14 at n = 5**. 5+1 peeling from `kt5 = 30` therefore gives `30 + 15 + 14 = 59` for `kt6`; our `kt6 = 57` (Z) is 2 below that.
 * **Table 3 of arXiv:2511.10786** (caption and Section 5 quoted from the ResearchGate full text and v2 HTML snippets): Z and Q schemes are obtained by Hensel lifting from F2/F3 schemes; Q is listed only when it dominates all integer schemes; no restriction on integer coefficient size is stated. `wt` n = 5 row is `75, 39, 40, 44, 40` (nnz, F2, F3, Z, Q) in both v1 and v2, so **our ternary `wt5 = 42` is below the published Z value 44**. Additional rows reported (n = 2..5, `nnz, F2, F3, Z, Q`): `uu` 4,-,-,-,- / 10,-,-,-,- / 20,19,19,19,19 / 35,32,32,32,-; `kt` 2,1,1,1,- / 9,6,6,6,- / 24,15,15,15,15 / 50,29,30,30,-; `ug` 6,-,-,-,- / 18,17,17,17,- / 40,34,34,34,- / 75,63,70,63,-; `gt` same as `ug` except n = 5 F3 74. The ISSAC '26 camera-ready table was not accessible. With `ug3 = 17` the 2x2-of-3x3 block baseline for `ut6`/`uu6` is 54 (peeling 53 is still the tighter baseline).
-* **Bilinear `C(n+2,3)` for unsymmetrized `st`:** no paper gives such a construction, and the flip-cpd paper does not comment on the 4, 10, 20, 35 pattern. arXiv:2610.26563 (Solomonik and Bläser, "Simultaneous Matrix Multiplication by Tensor Contraction Aggregation", v1 2026-10-19, v2 2026-10-22) exists; it states `n^3/6 + O(n^2)` for `AB + BA` and `C(n+1,2)` for the symmetric matrix-vector product, gives no small-n counts for `AB + BA`, and does not treat `A^2`. The counts 71 (`AB + BA`) and 56 (quadratic `A^2`) at n = 6 in round 1 were the audit's own expansions, not published values. Consequence: **our `st6 = 57` over Q (2026-11-29) is the best value known to us for the bilinear `st6` tensor**; 56 remains a hypothesis.
+* **Bilinear `C(n+2,3)` for unsymmetrized `st`:** no paper gives such a construction, and the flip-cpd paper does not comment on the 4, 10, 20, 35 pattern. arXiv:2610.26563 (Solomonik and Bläser, "Simultaneous Matrix Multiplication by Tensor Contraction Aggregation", v1 2026-10-19, v2 2026-10-22) exists; it states `n^3/6 + O(n^2)` for `AB + BA` and `C(n+1,2)` for the symmetric matrix-vector product, gives no small-n counts for `AB + BA`, and does not treat `A^2`. The counts 71 (`AB + BA`) and 56 (quadratic `A^2`) at n = 6 in round 1 were the audit's own expansions, not published values. Consequence: **our `st6` = 56 = C(8,3) over Q (2026-11-29) is the best value known to us for the bilinear `st6` tensor** and realizes the C(n+2,3) pattern at n = 6 (upper bound only).
 * **Octonions:** Jain, arXiv:2608.16649 v1 (2026-08-17), Theorem 1 `R_R(T_O) >= 18` (Lean 4 formalization at github.com/hxrdxkxvxd/octonion-rank) and a certified non-rational rank-25 point; no later explicit rational rank-25 or rank <= 24 decomposition found (arXiv:2609.11588 v5 cites Jain, no such scheme).
 * Not accessible to the audit: PR #1 body, the ISSAC camera-ready PDF and ACM DL, the AlphaTensor Supplementary Information, the full Solomonik-Demmel CMAM paper.

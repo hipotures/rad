@@ -115,8 +115,11 @@ Prompted by a 4090 run showing ~87% GPU utilisation instead of ~100%. Script: [`
 * Setup: `code/seed_harvest.sh` with `RING=F3`, `START` = the ZT rank-67 `st6` scheme with header `field=F3` (same start as above), 300 s per seed, P1000 PD4 S4, 2880 walks, `--harvest 62 --harvest-every 5`, seeds 21-28, binary `work/builds/cargo-v10` (commit `0ce868cd0`, `FMM_NVCC_DEFS="-DFMM_COMPACT -DFMM_ZT_FAST -DFMM_F2_EXACT -DFMM_LEAN_RNG"`, sm_89). Raw output on the server: `work/raw/st6-f3-long/run/`.
 * **Seed 21: F3 rank 57** (from 67; previous best 63 after 4 x 60 s). Lifter: 48,999 schemes tested, of rank 57: 47,856 tested, **903 exact rational lifts**; also 100 lifts of rank 60 and 15 of rank 61.
 * **All 903 rank-57 schemes verified exactly** by `fmm verify-struct st 6` (tensor built from the matrix definition, independent of the search code): 0 mismatches each. Smallest maximum denominator among them is 128 (free factor scaling); one such scheme: [`results/st6_r57_q.scheme.txt`](results/st6_r57_q.scheme.txt) (nnz = 736), re-verified on the local machine too.
-* So **`st6` <= 57 over Q** (naive 126; previous 63; flip-cpd PR #1 claims 63). The hypothesis that the bilinear `st6` rank could be `C(8,3) = 56` (published Q ranks for n <= 5 equal `C(n+2,3)`) is one step away; 56 is not reached in this seed.
-* Remaining seeds 22-28: see the summary file once the series finishes.
+* So **`st6` <= 57 over Q** (naive 126; previous 63; flip-cpd PR #1 claims 63).
+* Seed 22: F3 rank 57 again.
+* **Seed 23: F3 rank 56.** Lifter: 79,362 schemes tested; of rank 56: 72,255 tested, **345 exact rational lifts**, all 345 verified by `fmm verify-struct st 6` (0 mismatches). Smallest maximum denominator 128: [`results/st6_r56_q.scheme.txt`](results/st6_r56_q.scheme.txt) (nnz = 733, denominators powers of 2), re-verified locally.
+* So **`st6` <= 56 = C(8,3) over Q**. This matches the pattern of the published bilinear Q ranks `st2..st5` = 4, 10, 20, 35 = `C(n+2,3)`. No lower bound beyond flattening (21) is known, so 56 is an upper bound, not a proven rank.
+* Remaining seeds 24-28: see the summary file once the series finishes.
 
 ## Limitations
 
