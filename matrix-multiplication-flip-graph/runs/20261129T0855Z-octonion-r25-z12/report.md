@@ -31,3 +31,16 @@ After normalizing the `A` and `B` factors of each rank-1 term to primitive integ
 
 * **Why stepping down the liftable ladder worked:** Starting `F3` directly from rank 30 with aggressive elite pooling (`H2`) fell into the non-liftable characteristic-3 split-octonion basin (`r = 21..25`, 0/3,691 lifted). Instead, stepping down one or two ranks at a time **from a verified liftable scheme without pooling** kept the walks inside liftable territory, where support-preserving 3-adic Hensel lifting succeeded on up to **98.7%** (`454/460`) of mod-9-consistent rank-25 schemes.
 * **Rank 24 barrier:** Across 91.7e9 `F3` flips (`1.40e8` plus moves, `slack` 4 and 6) starting from one liftable rank-25 scheme (`0151f7ee`), no walk reached rank 24. This is a single-seed/single-start negative result (2 minutes on RTX 4070 Ti), not a proof that `R_Q(T_O) = 25`; wider `slack`, starting from other rank-25 orbits among the 472 found, or continuous optimization over `R` remain open.
+
+## Follow-up control: does plain `F3` + 3-adic lift transfer to matrix-multiplication dyadic gaps?
+
+Three 45 s tests on RTX 4070 Ti (`v9-lean`, `--flags 9 --walks 2880 --plateau 500 --slack 4`):
+
+| format | mode dims | start | best F3 rank | flips | misses | verdict |
+|---|---|---|---:|---:|---:|---|
+| `<4,4,4>` | `[16, 16, 16]` | Strassen² (49, as F3) | 49 | 5.83e9 | 9.73e9 (62%) | stalled; no 48 |
+| `<4,4,5>` | `[16, 20, 20]` | ZT r62 (`804dc0eb`, as F3) | 62 | 2.80e10 | 1.23e9 (4%) | stalled; no 61 |
+| `<2,4,5>` | `[8, 20, 10]` | naive (40) | 36 | 3.94e10 | 3.17e8 (0.8%) | stalls above ZT 33 / dyadic 32 |
+
+* **Conclusion:** Plain `F3` flip-graph search has a sharp mode-dimension sweet spot (`d <= ~8–10`, such as octonions `[8, 8, 8]` where `(3^8 - 1)/2 = 3,280`). At `d = 16–20`, `(3^d - 1)/2` reaches `2.15e7–1.74e9`, so dense `F3` vectors rarely collide in two modes for `settle`. Do **not** spend RTX 4090 time on plain `F3` walks for `<4,4,4>` or `<4,4,5>`; use `F3` + 3-adic lifting for small-mode tensors (octonions, small polynomial multiplication, etc.).
+
