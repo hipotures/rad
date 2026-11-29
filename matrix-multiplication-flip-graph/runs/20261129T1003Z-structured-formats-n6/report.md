@@ -81,6 +81,17 @@ Same script/policy as the `ut6` series (`seed_harvest.sh work/raw/uu6-seeds uu6 
 
 A 20 s F2 `gt6` run with `--harvest 123 --hensel-rank 123` (killed by a 150 s timeout while the lift queue was still draining; output not archived) tested 34 rank-123 schemes: all passed `general_mod4`, none lifted (33 stuck at Hensel step 2, 1 at step 3). The lifter does not crash on 36-entry modes, but signed (`ZT`/`F3`) schemes are limited to 32 entries per mode (`pos | neg << 32`), so a ternary/F3 lift of `gt6`/`ug6`/`ul6`/`us6` is not representable in the current code. Whether the Hensel failure is genuine non-liftability or a limitation is not established.
 
+## F3 + lift from ZT starts on `ut6` / `uu6` (negative, local)
+
+[`../../code/seed_harvest.sh`](../../code/seed_harvest.sh) with `RING=F3 START=<ZT scheme, field= rewritten to F3>`; 2880 walks, P1000 PD4 S4, seeds 1 and 2, 60 s each ([`results/summary-f3-ut6-uu6.jsonl`](results/summary-f3-ut6-uu6.jsonl)). Starts: `ut6` rank-49 and `uu6` rank-50 ZT schemes; harvest ranks 48 and 49.
+
+| format | start | seeds | best F3 rank | harvested |
+|---|---:|---:|---:|---|
+| `ut6` | 49 | 1, 2 | 49 | none (<= 48 never seen) |
+| `uu6` | 50 | 1, 2 | 50 | none (<= 49 never seen) |
+
+Unlike `st6` (67 -> 63) the F3 walk did not descend at all from these starts within 4 x 60 s. Small sample (2 seeds per format, one policy); it does not show that F3 cannot do better. Not sent to the 4090 because there was no sign of progress locally.
+
 ## Operational note: GPU idle gap with `--harvest` (RTX 4070 Ti, `ut6` F2, 30 s each)
 
 Prompted by a 4090 run showing ~87% GPU utilisation instead of ~100%. Script: [`../../code/gap_ab.sh`](../../code/gap_ab.sh); data: [`results/summary-gap-ab.jsonl`](results/summary-gap-ab.jsonl). Gap = (`seconds` - `kernel_seconds`) per launch (`--launch-steps 50000`).
