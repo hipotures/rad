@@ -589,6 +589,55 @@ pub fn lean_main(args: &[String]) -> i32 {
     }
 }
 
+/// `fmm to-f3 OP N SCHEME.txt`: converts a verified integer/3-adic-integral scheme (e.g. a published
+/// flip-cpd file) into an `fmm` F3 scheme text (`0/+/-` mod 3) printed to stdout.
+pub fn to_f3_main(args: &[String]) -> i32 {
+    let [op, n, path] = args else {
+        eprintln!("usage: fmm to-f3 OP N SCHEME.txt");
+        return 2;
+    };
+    let run = || -> Result<String, String> {
+        let n: usize = n.parse().map_err(|e| format!("N: {e}"))?;
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+        let terms = load_terms(op, n, &text)?;
+        let mut o = format!("# name={op}{n}_pub_f3\n# rank={}\n# field=F3\nshape={op}{n}\n", terms.len());
+        let mod3 = |q: Q| -> Result<char, String> {
+            let d = q.d.rem_euclid(3);
+            if d == 0 {
+                return Err(format!("denominator {} divisible by 3", q.d));
+            }
+            let r = (q.n * d).rem_euclid(3); // d^-1 == d mod 3 for d in {1, 2}
+            Ok(match r {
+                0 => '0',
+                1 => '+',
+                _ => '-',
+            })
+        };
+        for (i, t) in terms.iter().enumerate() {
+            let mut parts = Vec::with_capacity(3);
+            for f in t {
+                let mut s = String::with_capacity(f.len());
+                for &q in f {
+                    s.push(mod3(q)?);
+                }
+                parts.push(s);
+            }
+            o.push_str(&format!("{i}: {} {} {}\n", parts[0], parts[1], parts[2]));
+        }
+        Ok(o)
+    };
+    match run() {
+        Ok(s) => {
+            print!("{s}");
+            0
+        }
+        Err(e) => {
+            eprintln!("to-f3: {e}");
+            2
+        }
+    }
+}
+
 /// Returns 0 when the scheme matches the tensor, 1 otherwise (printed summary line as before).
 pub fn main(args: &[String]) -> i32 {
     let [op, n, path] = args else {
