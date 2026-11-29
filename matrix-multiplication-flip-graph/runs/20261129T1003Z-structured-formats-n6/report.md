@@ -260,3 +260,21 @@ Measured findings and interpretation:
 * Both fixes eliminate rank-63 collapse completely (**0/10 stuck at 63** in all three variants vs 7/10 `base` and 5/10 `slack8`).
 * Widening `--pool-delta` to 4 is too loose below rank 60 (walks stay spread at 60-64 instead of concentrating on 60), dropping `<= 57` to 1-2/10.
 * Keeping tight `--pool-delta 2` while reducing sync frequency to **`--pool-every 30`** (~6-9 s between syncs) is the clear winner: **6/10 seeds reach rank 57 within 16-46 s (median rank 57.0 vs 63.0 for `base`, a 6x jump in rank-57 hit rate)**.
+
+## Local RTX 4070 Ti screen of `--islands` and compact `kShuffle` (`fmm v11`, 2026-11-29)
+
+Code changes (commit `d006b6e98`, 23/23 GPU+CPU tests pass):
+* `--islands K` in `code/fmm/rs/main.rs`: partitions walks into `K` disjoint elite-pooling islands (local `lmin` per island, zero extra GPU syncs).
+* Compact-compatible `kShuffle` (`--flags` bit 4) in `code/fmm/cuda/walk.cu`: every 1024 steps, lane pairs `(l, l^m)` swap a random live slot `< min(nl, nl_p)`, preserving `FMM_COMPACT` packing (`0..nl-1`) with zero holes so terms in the same lane do not stay permanently blind to each other in `__match_any_sync`.
+
+Method: RTX 4070 Ti (`work/builds/cargo-v11`, `st6` F3 from ZT-67, 2880 walks, `--slack 8 --plateau 1000 --plus-denom 0 --pool-delta 2 --probes 32`, seed 1, 60 s). Data: [`results/summary-st6-islands-shuf-4070ti.jsonl`](results/summary-st6-islands-shuf-4070ti.jsonl).
+
+| variant | flags / islands / pe | best | Mflips/s | misses | time to 63 (s) |
+|---|---|---:|---:|---:|---:|
+| `base_pe30` | `13` / 1 / 30 | 60 | 559 | 261,206 | 10.8 |
+| `isl8_pe5` | `13` / 8 / 5 | 60 | 643 | 103,885 | 9.0 |
+| `isl8_pe30` | `13` / 8 / 30 | 60 | 647 | 93,684 | 10.8 |
+| `shuf_pe30` | `29` (`+kShuffle`) / 1 / 30 | 63 | **790** | **0** | 5.6 |
+| `isl8_shuf` | `29` (`+kShuffle`) / 8 / 5 | 60 | **783** | **5,441** | **4.0** |
+
+Measured finding: enabling compact `kShuffle` (`--flags 29`) cuts probe misses from 261k down to 0-5k and raises F3 throughput by **+40%** (559M -> 783-790M flips/s on 4070 Ti), reaching rank 63 ~2x faster (4.0-5.6 s vs 10.8 s). On seed 1, `--islands 8` kept `isl8_shuf` from getting trapped at 63 (60 vs 63 for `shuf_pe30`). Multi-seed comparison belongs on the 4090.
