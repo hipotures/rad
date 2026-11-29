@@ -116,6 +116,8 @@ pub enum Ring {
     F2,
     /// Coefficients in {-1,0,1}, validity over Z (packed `pos | neg << 32`).
     ZT,
+    /// Coefficients mod 3 (`{-1,0,1} mod 3`, packed `pos | neg << 32`).
+    F3,
 }
 
 impl Ring {
@@ -123,14 +125,19 @@ impl Ring {
         match s.to_ascii_uppercase().as_str() {
             "F2" | "GF2" | "Z2" => Ok(Ring::F2),
             "ZT" | "Z_T" | "TERNARY" => Ok(Ring::ZT),
-            _ => Err(format!("unknown ring {s:?} (F2 or ZT)")),
+            "F3" | "GF3" | "Z3" => Ok(Ring::F3),
+            _ => Err(format!("unknown ring {s:?} (F2, ZT or F3)")),
         }
     }
     pub fn name(self) -> &'static str {
         match self {
             Ring::F2 => "F2",
             Ring::ZT => "ZT",
+            Ring::F3 => "F3",
         }
+    }
+    pub fn is_signed(self) -> bool {
+        matches!(self, Ring::ZT | Ring::F3)
     }
 }
 
@@ -217,7 +224,7 @@ impl Scheme {
                         let k = i ^ j;
                         let c = match ring {
                             Ring::F2 => 1u64 << k,
-                            Ring::ZT => {
+                            Ring::ZT | Ring::F3 => {
                                 if OCTO_SIGN[i][j] > 0 {
                                     zt::pack(1 << k, 0)
                                 } else {
@@ -271,8 +278,9 @@ impl Scheme {
         t.iter().map(|x| x.count_ones() as usize).sum()
     }
 
-    /// Number of tensor entries where the ZT scheme differs from the target tensor over Z.
-    pub fn residual_z(&self) -> usize {
+    /// Number of tensor entries where a signed (ZT or F3) scheme differs from the target tensor
+    /// over Z (`mod3 = false`) or mod 3 (`mod3 = true`).
+    pub fn residual_signed(&self, mod3: bool) -> usize {
         let [da, db, dc] = self.fmt.dims();
         let mut t = vec![0i32; da * db * dc];
         for &[a, b, c] in &self.terms {
@@ -310,15 +318,24 @@ impl Scheme {
                 }
             }
         }
-        t.iter().filter(|&&x| x != 0).count()
+        if mod3 {
+            t.iter().filter(|&&x| x.rem_euclid(3) != 0).count()
+        } else {
+            t.iter().filter(|&&x| x != 0).count()
+        }
     }
 
-    /// Full structural and Brent-equation check (over F2, or exactly over Z for ZT).
+    /// Number of tensor entries where the ZT scheme differs from the target tensor over Z.
+    pub fn residual_z(&self) -> usize {
+        self.residual_signed(false)
+    }
+
+    /// Full structural and Brent-equation check (over F2, mod 3 for F3, or exact Z for ZT).
     pub fn verify(&self) -> Result<(), String> {
-        if self.ring == Ring::ZT {
+        if self.ring.is_signed() {
             let dims = self.fmt.dims();
             if dims.iter().any(|&d| d > 32) {
-                return Err(format!("ZT schemes need at most 32 entries per matrix ({})", self.fmt));
+                return Err(format!("{} schemes need at most 32 entries per mode ({})", self.ring.name(), self.fmt));
             }
             for (t, term) in self.terms.iter().enumerate() {
                 for d in 0..3 {
@@ -328,13 +345,14 @@ impl Scheme {
                         return Err(format!("term {t} has a zero factor"));
                     }
                     if p & n != 0 || (p | n) & !mask != 0 {
-                        return Err(format!("term {t} mode {d}: malformed ternary factor"));
+                        return Err(format!("term {t} mode {d}: malformed signed factor"));
                     }
                 }
             }
-            let r = self.residual_z();
+            let r = self.residual_signed(self.ring == Ring::F3);
             if r != 0 {
-                return Err(format!("Brent equations fail over Z at {r} tensor entries"));
+                let dom = if self.ring == Ring::F3 { "mod 3" } else { "over Z" };
+                return Err(format!("Brent equations fail {dom} at {r} tensor entries"));
             }
             return Ok(());
         }
@@ -382,7 +400,7 @@ impl Scheme {
                 .split_whitespace()
                 .map(|h| match ring {
                     Ring::F2 => u64::from_str_radix(h, 16).map_err(|e| format!("line {}: {e}", ln + 1)),
-                    Ring::ZT => zt::from_str(h).ok_or(format!("line {}: bad ternary factor {h:?}", ln + 1)),
+                    Ring::ZT | Ring::F3 => zt::from_str(h).ok_or(format!("line {}: bad signed factor {h:?}", ln + 1)),
                 })
                 .collect::<Result<_, _>>()?;
             if v.len() != 3 {
@@ -405,7 +423,7 @@ impl Scheme {
         for (i, [a, b, c]) in self.terms.iter().enumerate() {
             match self.ring {
                 Ring::F2 => s.push_str(&format!("{i}: {a:x} {b:x} {c:x}\n")),
-                Ring::ZT => s.push_str(&format!(
+                Ring::ZT | Ring::F3 => s.push_str(&format!(
                     "{i}: {} {} {}\n",
                     zt::to_string(*a, dims[0]),
                     zt::to_string(*b, dims[1]),

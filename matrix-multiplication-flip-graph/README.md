@@ -34,6 +34,11 @@ Stage 2 in progress: GPU search over {-1,0,1} and lifting from F2 to Z for the g
   `Format::Octonion` (`oct`, matching `hxrdxkxvxd/octonion-rank` / `arXiv:2608.16649`) added to `fmm`.
   On RTX 4070 Ti (`v9-lean`), direct `Z_T` search reaches exact integer rank **30** (matching Cariow–Cariowa)
   from naive rank 64 in 2.3–3.1 s (`--plateau 1000 --slack 8 --pool-delta 2`), then stalls at 30 across ~1.45e11 flips.
+* GPU `F3` kernel (`--ring f3`) and octonion `F3` + 3-adic lift check ([run 20261129T0840Z](runs/20261129T0840Z-gpu-f3-octonion/report.md)):
+  branchless `f3add` in `walk.cu` runs at `0.87–0.89e9` flips/s on RTX 4070 Ti (`66` regs, ~1.5x `ZT`).
+  Started from the rank-30 `ZT` octonion scheme, `F3` reaches verified **rank 21 over `F_3`** in 4.8 s;
+  ranks 21–27 fail 3-adic lifting mod 9/81, while ranks 28–29 have full Jacobian rank (`512`) and lift into `Z_3`
+  (algebraic branch with zero free vars).
 * Supplied survey: [`docs/Matrix Multiplication Flip-Graph SOTA.md`](docs/Matrix%20Multiplication%20Flip-Graph%20SOTA.md)
   (the PDF copy is kept locally only; see `input-manifest.json`).
 

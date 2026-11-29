@@ -93,7 +93,7 @@ struct Counters {
 
 extern "C" {
 struct FgParams {
-  uint32_t walks, wide, probes, slack, target, plus_denom, flags, ring;  // ring: 0 = F2, 1 = ZT
+  uint32_t walks, wide, probes, slack, target, plus_denom, flags, ring;  // ring: 0 = F2, 1 = ZT, 2 = F3
   uint64_t plateau, seed;
 };
 struct FgCounters {
@@ -227,6 +227,27 @@ __device__ __forceinline__ bool zadd(uint64_t u, uint64_t v, uint64_t& r) {
   return true;
 }
 
+// r = u + v mod 3 (1+1 = -1, (-1)+(-1) = +1); always valid.
+__device__ __forceinline__ uint64_t f3add(uint64_t u, uint64_t v) {
+  const uint32_t up = static_cast<uint32_t>(u), un = static_cast<uint32_t>(u >> 32);
+  const uint32_t vp = static_cast<uint32_t>(v), vn = static_cast<uint32_t>(v >> 32);
+  const uint32_t cancel = (up & vn) | (un & vp);
+  const uint32_t pp = up & vp, nn = un & vn;
+  const uint32_t rp = ((up | vp) & ~(cancel | pp)) | nn;
+  const uint32_t rn = ((un | vn) & ~(cancel | nn)) | pp;
+  return static_cast<uint64_t>(rp) | (static_cast<uint64_t>(rn) << 32);
+}
+
+template <bool kF3>
+__device__ __forceinline__ bool sadd(uint64_t u, uint64_t v, uint64_t& r) {
+  if constexpr (kF3) {
+    r = f3add(u, v);
+    return true;
+  } else {
+    return zadd(u, v, r);
+  }
+}
+
 // Sign-canonical form (lowest non-zero coefficient +1); sgn = +1/-1 with u = sgn * key.
 __device__ __forceinline__ uint64_t zcanon(uint64_t u, int& sgn) {
   const uint32_t pp = static_cast<uint32_t>(u), nn = static_cast<uint32_t>(u >> 32);
@@ -292,7 +313,7 @@ struct SmemStore {
   __device__ __forceinline__ void put_term(int s, Tri<F> v) { r(s, 0) = v.a; r(s, 1) = v.b; r(s, 2) = v.c; }
 };
 
-template <typename F, int S, bool kFullSettle, bool kUseGroups, bool kZT = false, bool kSm = false>
+template <typename F, int S, bool kFullSettle, bool kUseGroups, bool kZT = false, bool kSm = false, bool kF3 = false>
 __global__ void FMM_BOUNDS
 walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
   extern __shared__ __align__(16) unsigned char fg_smem[];
@@ -391,7 +412,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
               const int sig = k == 0 ? s1 * s2 : (k == 1 ? s0 * s2 : s0 * s1);
               const F uk = col3(t.at(i, 0), t.at(i, 1), t.at(i, 2), k), qk = q.get(k);
               F r;
-              if (zadd(uk, sig > 0 ? qk : zneg(qk), r)) { h = i; g = k; val = r; }
+              if (sadd<kF3>(uk, sig > 0 ? qk : zneg(qk), r)) { h = i; g = k; val = r; }
             }
           }
         } else {
@@ -577,7 +598,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
         const F yP = nP ? zneg(y.get(P)) : y.get(P), yQ = nQ ? zneg(y.get(Q)) : y.get(Q);
         const F yR = (nP != nQ) ? zneg(y.get(R)) : y.get(R);
         F mQ, yRn;
-        if (!zadd(x.get(P), zneg(yP), xP) || !zadd(x.get(Q), zneg(yQ), mQ) || !zadd(x.get(R), yR, yRn)) continue;
+        if (!sadd<kF3>(x.get(P), zneg(yP), xP) || !sadd<kF3>(x.get(Q), zneg(yQ), mQ) || !sadd<kF3>(x.get(R), yR, yRn)) continue;
         mid = Tri<F>{col3(yP, mQ, x.get(R), P == 0 ? 0 : (Q == 0 ? 1 : 2)),
                      col3(yP, mQ, x.get(R), P == 1 ? 0 : (Q == 1 ? 1 : 2)),
                      col3(yP, mQ, x.get(R), P == 2 ? 0 : (Q == 2 ? 1 : 2))};
@@ -705,11 +726,11 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
         F c0 = 0, c1 = 0;
         bool o0 = false, o1 = false;
         if (is_x) {  // x[e] += lam*sigma*y[e]
-          o0 = zadd(me, sigma * lam > 0 ? got : zneg(got), c0);
-          o1 = zadd(me, sigma * lam > 0 ? zneg(got) : got, c1);
+          o0 = sadd<kF3>(me, sigma * lam > 0 ? got : zneg(got), c0);
+          o1 = sadd<kF3>(me, sigma * lam > 0 ? zneg(got) : got, c1);
         } else if (is_y) {  // y[f] -= lam*x[f]
-          o0 = zadd(mf, lam > 0 ? zneg(got) : got, c0);
-          o1 = zadd(mf, lam > 0 ? got : zneg(got), c1);
+          o0 = sadd<kF3>(mf, lam > 0 ? zneg(got) : got, c0);
+          o1 = sadd<kF3>(mf, lam > 0 ? got : zneg(got), c1);
         }
         const uint32_t both = (1u << x) | (1u << y);
         const bool ok0 = (__ballot_sync(kFull, o0) & both) == both;
@@ -754,8 +775,8 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
         F nxe = 0, nyf = 0;
         for (int tl = 0; tl < 2 && !ok; ++tl, lam = -lam) {
           // x[e] += lam*sigma*y[e];  y[f] -= lam*x[f]
-          ok = zadd(tx.get(e), sigma * lam > 0 ? ty.get(e) : zneg(ty.get(e)), nxe) &&
-               zadd(ty.get(f), lam > 0 ? zneg(tx.get(f)) : tx.get(f), nyf);
+          ok = sadd<kF3>(tx.get(e), sigma * lam > 0 ? ty.get(e) : zneg(ty.get(e)), nxe) &&
+               sadd<kF3>(ty.get(f), lam > 0 ? zneg(tx.get(f)) : tx.get(f), nyf);
         }
         if (!ok) continue;  // not ternary for either lambda: probe again
         if (lane == x) t.set(s, e, nxe);
@@ -924,28 +945,28 @@ DevState<F> dev_state(const Handle* h) {
                      h->since, h->lane_rng, h->warp_rng, h->counters, h->found};
 }
 
-template <typename F, int S, bool A, bool B, bool Z, bool M>
+template <typename F, int S, bool A, bool B, bool Z, bool M, bool F3 = false>
 void run(const Handle* h, unsigned long long steps) {
   const int threads = 32 * kWarpsPerBlock;
   const int blocks = (h->p.walks + kWarpsPerBlock - 1) / kWarpsPerBlock;
   const size_t sm = M ? size_t(kWarpsPerBlock) * S * 3 * 32 * sizeof(F) : 0;
   if (M) {
-    cudaFuncSetAttribute(walk_kernel<F, S, A, B, Z, M>, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sm));
-    cudaFuncSetAttribute(walk_kernel<F, S, A, B, Z, M>, cudaFuncAttributePreferredSharedMemoryCarveout,
+    cudaFuncSetAttribute(walk_kernel<F, S, A, B, Z, M, F3>, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sm));
+    cudaFuncSetAttribute(walk_kernel<F, S, A, B, Z, M, F3>, cudaFuncAttributePreferredSharedMemoryCarveout,
                          cudaSharedmemCarveoutMaxShared);
   }
   if (!h->regs) {
     cudaFuncAttributes a{};
-    cudaFuncGetAttributes(&a, walk_kernel<F, S, A, B, Z, M>);
+    cudaFuncGetAttributes(&a, walk_kernel<F, S, A, B, Z, M, F3>);
     int b = 0, sms = 0;
-    cudaOccupancyMaxActiveBlocksPerMultiprocessor(&b, walk_kernel<F, S, A, B, Z, M>, threads, sm);
+    cudaOccupancyMaxActiveBlocksPerMultiprocessor(&b, walk_kernel<F, S, A, B, Z, M, F3>, threads, sm);
     cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, 0);
     h->regs = a.numRegs;
     h->blocks_per_sm = b;
     h->sms = sms;
     h->smem_per_block = static_cast<int>(sm);
   }
-  walk_kernel<F, S, A, B, Z, M><<<blocks, threads, sm>>>(h->p, dev_state<F>(h), steps);
+  walk_kernel<F, S, A, B, Z, M, F3><<<blocks, threads, sm>>>(h->p, dev_state<F>(h), steps);
 }
 
 template <typename F, int S>
@@ -972,14 +993,28 @@ void launch(const Handle* h, unsigned long long steps) {
 
 template <int S>
 void launch_zt(const Handle* h, unsigned long long steps) {
-  if (h->p.flags & kSmem) return run<uint64_t, S, true, false, true, true>(h, steps);
-  run<uint64_t, S, true, false, true, false>(h, steps);
+  if (h->p.flags & kSmem) return run<uint64_t, S, true, false, true, true, false>(h, steps);
+  run<uint64_t, S, true, false, true, false, false>(h, steps);
+}
+
+template <int S>
+void launch_f3(const Handle* h, unsigned long long steps) {
+  if (h->p.flags & kSmem) return run<uint64_t, S, true, false, true, true, true>(h, steps);
+  run<uint64_t, S, true, false, true, false, true>(h, steps);
 }
 
 bool dispatch(const Handle* h, unsigned long long steps) {
-  if (h->p.ring) {
+  if (h->p.ring == 1) {
     switch (h->S) {
 #define CASE(n) case n: launch_zt<n>(h, steps); return true;
+      FMM_SLOTS_U32(CASE)
+#undef CASE
+    }
+    return false;
+  }
+  if (h->p.ring == 2) {
+    switch (h->S) {
+#define CASE(n) case n: launch_f3<n>(h, steps); return true;
       FMM_SLOTS_U32(CASE)
 #undef CASE
     }

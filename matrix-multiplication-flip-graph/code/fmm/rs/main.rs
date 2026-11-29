@@ -12,7 +12,7 @@
 //!   --plateau L --slack S --seed X --out DIR (walk/gpu: improvements are written there)
 //! gpu options: --walks W (default 4096) --plus-denom N (0 = off) --launch-steps N (steps per
 //!   walk per kernel launch, default 200000); --plateau 0 disables plateau-triggered plus;
-//!   --ring F2|ZT (naive start in that ring; a start file carries its own field=);
+//!   --ring F2|ZT|F3 (naive start in that ring; a start file carries its own field=);
 //!   --launches N: stop after N kernel launches (deterministic runs for A/B identity checks);
 //!   --flags F: bit 0 full settle after every move (default 1), bit 1 group reductions, bit 2
 //!   cyclic probe modes (one random mode per step, then d+1, d+2, ...), bit 3 terms in shared
@@ -382,7 +382,16 @@ fn main() {
             for f in &args[2..] {
                 let text = std::fs::read_to_string(f).unwrap_or_else(|e| die(format!("{f}: {e}")));
                 match Scheme::parse(&text).and_then(|s| s.verify().map(|_| s)) {
-                    Ok(s) => println!("OK   {f}: rank {} {} over {}", s.rank(), s.fmt, if s.ring == Ring::ZT { "Z (ternary)" } else { "F2" }),
+                    Ok(s) => println!(
+                        "OK   {f}: rank {} {} over {}",
+                        s.rank(),
+                        s.fmt,
+                        match s.ring {
+                            Ring::F2 => "F2",
+                            Ring::ZT => "Z (ternary)",
+                            Ring::F3 => "F3",
+                        }
+                    ),
                     Err(e) => {
                         println!("FAIL {f}: {e}");
                         bad += 1;

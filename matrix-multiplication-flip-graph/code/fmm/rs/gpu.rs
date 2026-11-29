@@ -18,7 +18,7 @@ pub struct GpuParams {
     pub plus_denom: u32,
     /// Bit 0: full settle (pairwise reduction scan after every move); bit 1: group reductions.
     pub flags: u32,
-    /// 0 = F2, 1 = ZT (set from the start scheme by `GpuSearch::new`).
+    /// 0 = F2, 1 = ZT, 2 = F3 (set from the start scheme by `GpuSearch::new`).
     pub ring: u32,
     /// Plus transition after this many steps without a reduction (0 = off).
     pub plateau: u64,
@@ -74,9 +74,13 @@ impl GpuSearch {
     /// `start` is reduced on the host first (same invariant as the kernel maintains).
     pub fn new(start: &Scheme, mut p: GpuParams) -> Result<Self, String> {
         let big = start.fmt.dims().iter().any(|&d| d > 32);
-        p.ring = u32::from(start.ring == Ring::ZT);
-        if start.ring == Ring::ZT && big {
-            return Err(format!("ZT search needs at most 32 entries per matrix ({})", start.fmt));
+        p.ring = match start.ring {
+            Ring::F2 => 0,
+            Ring::ZT => 1,
+            Ring::F3 => 2,
+        };
+        if start.ring.is_signed() && big {
+            return Err(format!("{} search needs at most 32 entries per mode ({})", start.ring.name(), start.fmt));
         }
         p.wide = u32::from(big && start.ring == Ring::F2);
         // The CPU walker reduces F2 schemes; ZT starts are used as given (the naive scheme is reduced).
@@ -384,5 +388,20 @@ mod tests {
             }
         }
         assert_eq!(best, 23);
+    }
+
+    #[test]
+    fn gpu_f3_schemes_are_valid() {
+        for fmt in [Format::new(3, 3, 3).unwrap(), Format::Octonion] {
+            let start = Scheme::naive_in(fmt, Ring::F3);
+            let mut g = GpuSearch::new(&start, GpuParams { flags: 9, ..params(0, 200, 4) }).unwrap();
+            let r = g.step(2000).unwrap();
+            assert!(r.counters.flips > 0);
+            for w in 0..8 {
+                let s = g.best_scheme(w).unwrap();
+                assert_eq!(s.ring, Ring::F3);
+                s.verify().unwrap();
+            }
+        }
     }
 }
