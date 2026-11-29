@@ -39,6 +39,14 @@ Stage 2 in progress: GPU search over {-1,0,1} and lifting from F2 to Z for the g
   Started from the rank-30 `ZT` octonion scheme, `F3` reaches verified **rank 21 over `F_3`** in 4.8 s;
   ranks 21–27 fail 3-adic lifting mod 9/81, while ranks 28–29 have full Jacobian rank (`512`) and lift into `Z_3`
   (algebraic branch with zero free vars).
+* **Explicit exact rank-25 octonion multiplication over `Z[1/2]`** ([run 20261129T0855Z](runs/20261129T0855Z-octonion-r25-z12/report.md)):
+  Stepping down liftable `F3` schemes (`30 -> 28 -> 27 -> 26 -> 25`) with GPU `F3` harvesting and
+  support-preserving 3-adic Hensel lifting (`code/fmm/rs/f3lift.rs`) on RTX 4070 Ti produced **472**
+  exact rational rank-25 schemes in under 5 minutes. The cleanest normalized scheme
+  ([`octonion_r25_z12.txt`](runs/20261129T0855Z-octonion-r25-z12/results/octonion_r25_z12.txt),
+  independently verified by `code/verify_octonion_q.py`) uses only the 7 values `{-2, -1, -1/2, 0, 1/2, 1, 2}`
+  and 295 nonzeros — closing the gap from Cariow–Cariowa's explicit 30 down to Jain's certified real 25.
+  No rank 24 appeared in 91.7e9 `F3` flips from one liftable rank-25 start.
 * Supplied survey: [`docs/Matrix Multiplication Flip-Graph SOTA.md`](docs/Matrix%20Multiplication%20Flip-Graph%20SOTA.md)
   (the PDF copy is kept locally only; see `input-manifest.json`).
 

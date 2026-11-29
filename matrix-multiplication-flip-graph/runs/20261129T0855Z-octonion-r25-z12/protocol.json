@@ -1,0 +1,17 @@
+{
+  "run_id": "20261129T0855Z-octonion-r25-z12",
+  "purpose": "Harvest F3 octonion schemes from the liftable ZT rank-30 / lifted F3 ladder (30 -> 28 -> 27 -> 26 -> 25 -> 24) and apply fast support-preserving 3-adic Hensel lifting to Q to find explicit exact rational/dyadic octonion multiplication schemes beating the classical explicit bound of 30 (Cariow-Cariowa) and matching or beating Jain's numerically certified real bound of 25 (arXiv:2608.16649).",
+  "hardware": {
+    "gpu": "NVIDIA GeForce RTX 4070 Ti (sm_89, 60 SMs, 12 GiB VRAM, desktop attached)",
+    "cpu": "AMD Ryzen 9 5950X (16 cores, 12 lift worker threads)",
+    "cuda": "13.4.3 (local work/envs/cuda-13.4.3)"
+  },
+  "binary": "work/builds/cargo-v9-lean/release/fmm (-DFMM_COMPACT -DFMM_ZT_FAST -DFMM_F2_EXACT -DFMM_LEAN_RNG)",
+  "stages": [
+    "H1/H2: start=ZT r30 (as F3), 2x45s, harvest<=29 -> 185 exact Q lifts at rank 28 (plus 52,237 at rank 29)",
+    "U1/U2: start=liftable F3 r28 (oct_r28_47584253269619ef), 2x45s, harvest<=27 -> 6 exact Q lifts at rank 27",
+    "V1/V2: start=liftable F3 r27 (oct_r27_c79e71742aaa1650), 2x60s, harvest<=26 -> 472 exact Q lifts at rank 25 (plus >522 at rank 26)",
+    "W1/W2: start=liftable F3 r25 (oct_r25_0151f7ee25ea5fe4), 2x60s, harvest<=24 -> 0 schemes at rank <=24 across 91.7e9 F3 flips"
+  ],
+  "independent_verification": "python3 code/verify_octonion_q.py runs/20261129T0855Z-octonion-r25-z12/results/octonion_r25_z12.txt"
+}

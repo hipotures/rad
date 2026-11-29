@@ -6,6 +6,7 @@
 //! * `gpu` (feature `gpu`): CUDA warp-per-walk search (cuda/walk.cu) behind a safe wrapper.
 //! * [`rng`]: small deterministic PRNG (xoshiro256**), no external crates.
 
+pub mod f3lift;
 #[cfg(feature = "gpu")]
 pub mod gpu;
 pub mod lift;

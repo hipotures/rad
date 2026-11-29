@@ -86,12 +86,49 @@ impl Harvester {
                             }
                         };
                         let t1 = Instant::now();
-                        let gen4 = fmm::lift::general_mod4(&s);
                         let fp = s.fingerprint();
+                        let name = format!("{}_r{}_{fp:016x}", s.fmt, s.rank());
+                        if s.ring == Ring::F3 {
+                            let r = fmm::f3lift::f3_support_lift(&s);
+                            if r.supp_mod9 {
+                                std::fs::write(dir.join("mod4").join(format!("{name}.scheme.txt")), s.to_text(&name, "fmm gpu f3 harvest"))
+                                    .unwrap_or_else(|e| die(e.to_string()));
+                            }
+                            if let Some(q) = &r.rational {
+                                let kind = if r.exact_zt { "EXACT ZT" } else { "EXACT Q" };
+                                eprintln!("[{t:9.3}s] {kind} LIFT (F3): {name} max_den={}", r.max_den);
+                                std::fs::write(
+                                    dir.join("lifted").join(format!("{name}_q.txt")),
+                                    fmm::f3lift::format_rational_scheme(&s, q, &format!("{name}_q")),
+                                )
+                                .unwrap_or_else(|e| die(e.to_string()));
+                            }
+                            let line = format!(
+                                "{{\"t\":{t:.3},\"fingerprint\":\"{fp:016x}\",\"ring\":\"F3\",\"rank\":{},\"supp_mod9\":{},\"lifted_steps\":{},\"exact_zt\":{},\"lifted\":{},\"max_den\":{},\"lift_ms\":{:.1}}}\n",
+                                s.rank(), r.supp_mod9, r.lifted_steps, r.exact_zt, r.rational.is_some(), r.max_den,
+                                t1.elapsed().as_secs_f64() * 1e3
+                            );
+                            {
+                                use std::io::Write;
+                                log.lock().unwrap().write_all(line.as_bytes()).unwrap_or_else(|e| die(e.to_string()));
+                            }
+                            let mut st = stats.lock().unwrap();
+                            st[2] += 1;
+                            st[3] += r.supp_mod9 as u64;
+                            st[4] += r.exact_zt as u64;
+                            st[5] += r.rational.is_some() as u64;
+                            let mut br = by_rank.lock().unwrap();
+                            let e = br.entry(s.rank()).or_insert([0u64; 4]);
+                            e[0] += 1;
+                            e[1] += r.supp_mod9 as u64;
+                            e[2] += r.exact_zt as u64;
+                            e[3] += r.rational.is_some() as u64;
+                            continue;
+                        }
+                        let gen4 = fmm::lift::general_mod4(&s);
                         // A ternary lift is a special 2-adic lift (d = sign bits on the support, 0
                         // elsewhere), so failing the general mod-4 test rules it out as well.
                         let r = if gen4 { fmm::lift::ternary_lift(&s, budget, fp) } else { fmm::lift::LiftReport::default() };
-                        let name = format!("{}_r{}_{fp:016x}", s.fmt, s.rank());
                         let hj = if gen4 && s.rank() <= hensel_rank {
                             let h = hensel_json(&s, Some(&dir.join("lifted")), &name);
                             if h.starts_with("\"lifted") {
@@ -622,8 +659,8 @@ fn gpu_main(args: &[String]) {
         start.ring.name(), start.fmt, start.rank(), o.walks, g.slots, p.probes, p.plateau, p.plus_denom, p.slack, p.flags, p.target, p.seed
     );
     let harvester = (o.harvest > 0).then(|| {
-        if start.ring != Ring::F2 {
-            die("--harvest needs an F2 search");
+        if start.ring == Ring::ZT {
+            die("--harvest needs an F2 or F3 search");
         }
         let dir = o.out.clone().unwrap_or_else(|| die("--harvest needs --out DIR"));
         Harvester::new(dir, o.lift_threads, o.lift_budget, o.hensel_rank)
