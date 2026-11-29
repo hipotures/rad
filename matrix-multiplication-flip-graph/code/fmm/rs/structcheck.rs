@@ -76,26 +76,32 @@ impl Mul for Q {
 
 type Tensor = HashMap<(usize, usize, usize), Q>;
 
+/// Packed index of the pair (i, j) in the upper triangle including the diagonal (row-major).
+fn sym_idx(n: usize, i: usize, j: usize) -> usize {
+    let (lo, hi) = (i.min(j), i.max(j));
+    lo * (2 * n - lo - 1) / 2 + hi
+}
+
+/// (parameter index, sign) of entry (r, c) of the structured matrix X of kind g/u/s/w/k, or None when
+/// structurally zero (flip-cpd generator.py convention).
+fn pol(kind: u8, n: usize, r: usize, c: usize) -> Option<(usize, i128)> {
+    let (lo, hi) = (r.min(c), r.max(c));
+    match kind {
+        b'g' => Some((r * n + c, 1)),
+        b'u' => (c >= r).then(|| (sym_idx(n, r, c), 1)),
+        b's' => Some((sym_idx(n, lo, hi), 1)),
+        b'w' => Some((sym_idx(n, lo, hi), if r <= c { 1 } else { -1 })),
+        _ => (r != c).then(|| (lo * (2 * n - lo - 1) / 2 + (hi - lo - 1), if r < c { 1 } else { -1 })),
+    }
+}
+
 fn build(op: &str, n: usize) -> Result<Tensor, String> {
-    let sym = |i: usize, j: usize| {
-        let (lo, hi) = (i.min(j), i.max(j));
-        lo * (2 * n - lo - 1) / 2 + hi
-    };
+    let sym = |i: usize, j: usize| sym_idx(n, i, j);
     let mut t: HashMap<(usize, usize, usize), i128> = HashMap::new();
     match op {
         "ut" | "gt" | "st" | "kt" | "wt" => {
             let kind = op.as_bytes()[0];
-            // (parameter index, sign) of entry (r, c) of X, or None when structurally zero.
-            let pol = |r: usize, c: usize| -> Option<(usize, i128)> {
-                let (lo, hi) = (r.min(c), r.max(c));
-                match kind {
-                    b'g' => Some((r * n + c, 1)),
-                    b'u' => (c >= r).then(|| (sym(r, c), 1)),
-                    b's' => Some((sym(lo, hi), 1)),
-                    b'w' => Some((sym(lo, hi), if r <= c { 1 } else { -1 })),
-                    _ => (r != c).then(|| (lo * (2 * n - lo - 1) / 2 + (hi - lo - 1), if r < c { 1 } else { -1 })),
-                }
-            };
+            let pol = |r: usize, c: usize| pol(kind, n, r, c);
             for i in 0..n {
                 for k in i..n {
                     for j in 0..n {
@@ -447,6 +453,101 @@ fn rank_mod(mut m: Vec<Vec<u64>>, p: u64) -> usize {
     r
 }
 
+fn mode_dims(op: &str, n: usize) -> [usize; 3] {
+    let s = n * (n + 1) / 2;
+    match op {
+        "kt" => [n * (n - 1) / 2, n * (n - 1) / 2, s],
+        "gt" => [n * n, n * n, s],
+        _ => [s, s, s],
+    }
+}
+
+/// Parses an fmm (ZT or `_q`) or published flip-cpd scheme text into rank-one terms [u, v, w].
+fn load_terms(op: &str, n: usize, text: &str) -> Result<Vec<[Vec<Q>; 3]>, String> {
+    let published = text.lines().any(|l| {
+        let l = l.trim_start();
+        l.starts_with("m1") && l[2..].trim_start().starts_with('=')
+    });
+    if published { parse_published(text, mode_dims(op, n)) } else { parse_fmm(text) }
+}
+
+fn lcm(a: i128, b: i128) -> i128 {
+    ck((a / gcd(a, b)).checked_mul(b))
+}
+
+/// `fmm emit-lean OP N SCHEME.txt NAME`: prints a Lean 4 module (core library only, no Mathlib) for the
+/// `StructuredMM` library of github.com/hipotures/conjectures. Each rational term u (x) v (x) w is written
+/// as c * U (x) V (x) W with integer U = du*u, V = dv*v, W = dw*w (du, dv, dw = lcm of the factor's
+/// denominators) and c = D / (du*dv*dw), D = lcm over terms of du*dv*dw. The module states, and the kernel
+/// checks by `decide`, that the sum of the terms equals D * T, where T (StructuredMM.Basic) is built from
+/// the matrix definition alone. Nothing from this program enters the statement except the term list.
+pub fn lean_main(args: &[String]) -> i32 {
+    let [op, n, path, name] = args else {
+        eprintln!("usage: fmm emit-lean OP N SCHEME.txt LEAN_NAME   (OP in st, ut, wt, kt, gt, uu)");
+        return 2;
+    };
+    let run = || -> Result<String, String> {
+        let n: usize = n.parse().map_err(|e| format!("N: {e}"))?;
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+        let terms = load_terms(op, n, &text)?;
+        let [da, db, dc] = mode_dims(op, n);
+        for t in &terms {
+            if t[0].len() != da || t[1].len() != db || t[2].len() != dc {
+                return Err(format!("factor lengths {}/{}/{} do not match modes {da}/{db}/{dc}", t[0].len(), t[1].len(), t[2].len()));
+            }
+        }
+        let (kind, tr) = match op.as_str() {
+            "st" => (".symm", true),
+            "ut" => (".upper", true),
+            "uu" => (".upper", false),
+            "wt" => (".skewDiag", true),
+            "kt" => (".skew", true),
+            "gt" => (".general", true),
+            _ => return Err(format!("unsupported op {op:?}")),
+        };
+        let den = |f: &Vec<Q>| f.iter().fold(1i128, |acc, q| lcm(acc, q.d));
+        let dens: Vec<[i128; 3]> = terms.iter().map(|t| [den(&t[0]), den(&t[1]), den(&t[2])]).collect();
+        let d_all = dens.iter().fold(1i128, |acc, d| lcm(acc, ck(ck(d[0].checked_mul(d[1])).checked_mul(d[2]))));
+        let sparse = |f: &Vec<Q>, d: i128| -> String {
+            let e: Vec<String> = f
+                .iter()
+                .enumerate()
+                .filter(|(_, q)| q.n != 0)
+                .map(|(i, q)| format!("({i}, {})", ck(q.n.checked_mul(d / q.d))))
+                .collect();
+            format!("[{}]", e.join(", "))
+        };
+        let rank = terms.len();
+        let file = std::path::Path::new(path).file_name().map_or(path.clone(), |f| f.to_string_lossy().into_owned());
+        let mut o = format!(
+            "import StructuredMM.Basic\n\n/-!\n# `{op}{n}`: rank {rank} over ℤ[1/{d_all}]\n\nGenerated by `fmm emit-lean {op} {n} {file} {name}`.\nThe sum of the {rank} integer terms `c • u ⊗ v ⊗ w` below equals `{d_all} • T`, so over ℚ\n`T = ∑ (c / {d_all}) • u ⊗ v ⊗ w` has rank at most {rank}. The kernel checks every entry.\n-/\n\nnamespace StructuredMM\n\n/-- The {rank} terms `⟨c, u, v, w⟩` (sparse factors: `(index, coefficient)`). -/\ndef {name} : List Term := [\n"
+        );
+        let rows: Vec<String> = terms
+            .iter()
+            .zip(&dens)
+            .map(|(t, d)| {
+                let c = d_all / ck(ck(d[0].checked_mul(d[1])).checked_mul(d[2]));
+                format!("  ⟨{c}, {}, {}, {}⟩", sparse(&t[0], d[0]), sparse(&t[1], d[1]), sparse(&t[2], d[2]))
+            })
+            .collect();
+        o += &rows.join(",\n");
+        o += &format!(
+            "]\n\ntheorem {name}_isScheme : IsScheme {n} {kind} {tr} {da} {db} {dc} {d_all} {name} := by\n  unfold IsScheme; decide +kernel\n\ntheorem {op}{n}_rank_le_{rank} :\n    ∃ s : List Term, s.length = {rank} ∧ IsScheme {n} {kind} {tr} {da} {db} {dc} {d_all} s :=\n  ⟨{name}, rfl, {name}_isScheme⟩\n\nend StructuredMM\n"
+        );
+        Ok(o)
+    };
+    match run() {
+        Ok(s) => {
+            print!("{s}");
+            0
+        }
+        Err(e) => {
+            eprintln!("emit-lean: {e}");
+            2
+        }
+    }
+}
+
 /// Returns 0 when the scheme matches the tensor, 1 otherwise (printed summary line as before).
 pub fn main(args: &[String]) -> i32 {
     let [op, n, path] = args else {
@@ -456,21 +557,7 @@ pub fn main(args: &[String]) -> i32 {
     let run = || -> Result<i32, String> {
         let n: usize = n.parse().map_err(|e| format!("N: {e}"))?;
         let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
-        let s = n * (n + 1) / 2;
-        let published = text.lines().any(|l| {
-            let l = l.trim_start();
-            l.starts_with("m1") && l[2..].trim_start().starts_with('=')
-        });
-        let terms = if published {
-            let dims = match op.as_str() {
-                "kt" => [n * (n - 1) / 2, n * (n - 1) / 2, s],
-                "gt" => [n * n, n * n, s],
-                _ => [s, s, s],
-            };
-            parse_published(&text, dims)?
-        } else {
-            parse_fmm(&text)?
-        };
+        let terms = load_terms(op, n, &text)?;
         let want = build(op, n)?;
         let mut got: Tensor = HashMap::new();
         for [a, b, c] in &terms {

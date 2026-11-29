@@ -422,6 +422,7 @@ fn main() {
         "verify-struct" => std::process::exit(structcheck::main(&args[2..])),
         "struct-symmetry" => std::process::exit(structcheck::symmetry_main(&args[2..])),
         "koszul-bound" => std::process::exit(structcheck::koszul_main(&args[2..])),
+        "emit-lean" => std::process::exit(structcheck::lean_main(&args[2..])),
         "verify" => {
             let mut bad = 0;
             for f in &args[2..] {
