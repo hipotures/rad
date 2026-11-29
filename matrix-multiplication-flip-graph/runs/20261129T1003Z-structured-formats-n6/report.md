@@ -42,6 +42,23 @@ F2 numbers for `s`, `k`, `w` structures are not ranks over Z (signs vanish mod 2
 * Sparsest Z_T rank-49 scheme (`nnz = 473`): independently verified by `verify_struct_zt.py` (built from the matrix definition, no fmm code): 0 mismatches over all tensor entries; `fmm verify` also OK. The verifier flags a deliberately corrupted copy.
 * Comparison: our `uu6` is 50 (run 20261129T0925Z). `ut` and `uu` coincide at n = 5 (32 in the catalog); at n = 6 we now see 49 for `ut6` against 50 for `uu6`. No published n = 6 value is known to us; we did not search the literature for it.
 
+## Operational note: GPU idle gap with `--harvest` (RTX 4070 Ti, `ut6` F2, 30 s each)
+
+Prompted by a 4090 run showing ~87% GPU utilisation instead of ~100%. Script: [`../../code/gap_ab.sh`](../../code/gap_ab.sh); data: [`results/summary-gap-ab.jsonl`](results/summary-gap-ab.jsonl). Gap = (`seconds` - `kernel_seconds`) per launch (`--launch-steps 50000`).
+
+| walks | pool (`--pool-delta`) | harvest | `--harvest-every` | kernel/wall | gap ms/launch |
+|---:|---|---|---:|---:|---:|
+| 2880 | 2 | 48 | 1 (default) | 0.951 | 4.8 |
+| 5760 | 2 | 48 | 1 | 0.948 | 10.1 |
+| 5760 | off | 48 | 1 | 0.924 | 14.8 |
+| 5760 | 2 | off | - | **0.998** | 0.4 |
+| 5760 | 2 | 48 | 5 | 0.983 | 3.1 |
+| 5760 | 2 | 48 | 20 | 0.994 | 1.0 |
+
+* **Measured:** the gap comes from `--harvest` (host-side scan of all walks after every launch, even when no walk reaches the harvest rank; best rank was 50 > 48 in all runs) and grows roughly with the number of walks. The pool is not the cause. `--harvest-every 5` removes most of it.
+* **Not measured:** whether rarer harvest snapshots lower the lift yield (fewer snapshots of walks resting at the harvest rank), and the exact 4090 gap (87% there vs ~95% extrapolated here; the 4090 host/CPU differs).
+* Recommendation (to verify on the 4090): use `--harvest-every 5` for long runs; keep default 1 only for short exploratory harvests.
+
 ## Limitations
 
 * Single short runs, one seed per cell; no n = 6 result is a claimed optimum. 36-entry formats need longer runs (or the 4090).
