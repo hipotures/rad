@@ -83,7 +83,9 @@ constexpr uint32_t kSettle = 1u, kGroupReduce = 2u;
 constexpr uint32_t kCyclic = 4u, kSmem = 8u;
 // kShuffle: every 1024 steps one random slot is exchanged between lanes l and l^m (m random), so
 // terms that share a lane (and therefore never meet in a probe) get separated.
-constexpr uint32_t kShuffle = 16u;
+// kBurstPlus: on a plateau at rank == best, apply 1..4 consecutive plus transitions (up to
+// best+slack) instead of 1, escaping local minima where single pluses immediately collapse back.
+constexpr uint32_t kShuffle = 16u, kBurstPlus = 32u;
 
 struct Counters {
   unsigned long long flips, misses, plus, resets, reductions, groups;
@@ -787,6 +789,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
   const bool check_found = target > 0;
   const bool cyclic = (p.flags & kCyclic) != 0;
   const bool shuffle = (p.flags & kShuffle) != 0;
+  const bool burst_plus = (p.flags & kBurstPlus) != 0;
   for (unsigned long long step = 0; step < steps; ++step) {
     if (check_found && (step & 255u) == 0) {
       // one lane reads, the warp agrees (all lanes must leave together before collectives)
@@ -1008,7 +1011,17 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
     }
     if (p.plateau && since >= p.plateau) {
       since = 0;
-      if (rank + 1 > best + slack || !do_plus()) reload();
+      if (rank + 1 > best + slack) {
+        reload();
+      } else {
+        const int burst = (burst_plus && rank == best) ? (1 + static_cast<int>(below(ws, 4))) : 1;
+        bool ok = false;
+        for (int b = 0; b < burst && rank + 1 <= best + slack; ++b) {
+          if (do_plus()) ok = true;
+          else break;
+        }
+        if (!ok) reload();
+      }
     }
     if (rank < best) improve();  // reductions can also happen inside a plus transition
     if (best <= target) break;
