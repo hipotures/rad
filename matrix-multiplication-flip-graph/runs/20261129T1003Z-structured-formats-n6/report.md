@@ -345,6 +345,15 @@ Synthesis across all 150 controlled 60 s RTX 4090 runs (15 variants x seeds 1-10
 * **F3 group reductions (`flags 11`):** verified correct and fire 2.5-4.9M times/min, but cost ~15% raw throughput (disabling `FMM_COMPACT`) and reduce deep `st6` descent on the 4090 (0-1/10 rank 57).
 * **Z_T champion (`v11`):** for direct ternary `Z_T` search, `--flags 29` (`kCyclic` + compact `kShuffle`) + `--islands 8 --probes 32 --slack 8 --plus-denom 0` rapidly produced three new exact integer records on the 4070 Ti (`wt5 = 41` in 9.5 s, `kt6 = 55` in 9.9 s, `uw5 = 53` in 27.6 s) and matched `st5 = 39`.
 
+## New ISSAC '26 n=5 rational records via published-scheme F3 warm starts: `ss5` rank 58 over Q and `sw5` rank 61 over Q (2026-11-29)
+
+Method: converted five verified published ISSAC '26 integer schemes (`khoruzhii/flip-cpd`, commit `9eeb17f4`, all cross-verified with 0 mismatches via `fmm verify-struct`) mod 3 into `fmm` F3 starts using `fmm to-f3` (commit `c265c130a`), then ran our proven `s8_pe30` F3 + 3-adic lifting recipe (`--flags 9 --probes 16 --slack 8 --plateau 1000 --plus-denom 4 --pool-delta 2 --pool-every 30 --harvest-every 5 --lift-threads 4`, 60 s each on RTX 4070 Ti).
+
+Measured results:
+* **`ss5` (symmetric x symmetric, 5x5; published ISSAC '26: 59 over Z and Q; flip-cpd PR #1: 58 over F3 only, unlifted):** reached **rank 57 over F3** and produced **4 exact rational lifts of rank 58 over Q** (data: [`results/summary-ss5-f3-r58-4070ti.json`](results/summary-ss5-f3-r58-4070ti.json)). All 4 verified with `fmm verify-struct ss 5` (0 mismatches each); sparsest saved as [`results/ss5_r58_q.scheme.txt`](results/ss5_r58_q.scheme.txt) (`rank=58`, `nnz=729`, `mismatches=0`).
+* **`sw5` (symmetric x skew+diagonal, 5x5; published ISSAC '26: 64 over Z and Q; flip-cpd PR #1 claims 61 Q without files):** reached **rank 60 over F3** and produced **385 exact rational lifts of rank 61 over Q** and 54 of rank 62 (data: [`results/summary-sw5-f3-r61-4070ti.json`](results/summary-sw5-f3-r61-4070ti.json)). Verified sample saved as [`results/sw5_r61_q.scheme.txt`](results/sw5_r61_q.scheme.txt) (`rank=61`, `nnz=793`, dyadic denominators up to 128, `mismatches=0`).
+* **`kk5` (48), `sk5` (50), `us5` (52):** stayed at their published start ranks in 60 s on the 4070 Ti.
+
 ## Lean 4 kernel certificates for the upper bounds (`fmm emit-lean`)
 
 `fmm emit-lean OP N SCHEME.txt NAME` ([`../../code/fmm/rs/structcheck.rs`](../../code/fmm/rs/structcheck.rs)) writes a Lean 4 module (core library only, no Mathlib) for the `StructuredMM` library intended for github.com/hipotures/conjectures. Each rational term is scaled to integers, `c * U (x) V (x) W` with `c = D / (du dv dw)`, and the module states `IsScheme n kind tr dA dB dC D s`: indices in range and `sum c U(x)V(x)W = D * T` entrywise, where `T` is defined in `StructuredMM/Basic.lean` from the matrix definition alone (structured entry map `ent`, packed index `pk`, sums over `j`). The kernel checks it with `decide +kernel`.
