@@ -42,6 +42,23 @@ Five published schemes (`wt` rank 44 over Z, `wt` rank 40 over Q, `st` 35 Q, `ut
 * No literature on n = 6 recursions (e.g. block bounds from n = 3 schemes) was checked by us; see the external audit below for derived block/peeling baselines (not verified by us).
 * "Published Z" vs our "Z_T": ours is a subset (ternary) of integer coefficients; both are exact over Z.
 
+## Prior n = 6 claims in an open flip-cpd pull request (found 2026-11-29)
+
+Neither our search nor the external audit below found this; it was found by listing the flip-cpd forks and issues with `gh`. **khoruzhii/flip-cpd PR #1** (https://github.com/khoruzhii/flip-cpd/pull/1, opened 2026-11-25 by GitHub user `mvanhorn`, open, no comments, fork `mvanhorn/flip-cpd`) fixes four F3/Hensel bugs (F3 hash truncation for modes > 16, projective F3 flips, `--init` warm start, int64 overflow in `compute_tensor` for 3^k with k >= 13) and reports, in the PR description only:
+
+| claim in PR #1 | ours |
+|---|---|
+| `ut-666` rank 50 over Z | **49** (Z_T) |
+| `uu-666` rank 51 over Z | **50** (Z_T) |
+| `st-666` rank 63 over Q (max denominator 8) | 63 over Q (same rank) |
+| `wt-666` rank 77 over Q (k = 22 lifting) | **68** over Q |
+| `wt-555` rank 40 over Q, recursion triple (0,2,2) | not compared |
+| `sw-555` 61 Q, `ww-555` 67 Q, `ss-555` 58 F3 (59 Z in the catalog) | formats not attacked |
+
+Status: claims only. No scheme files are published (the author offers them in a follow-up commit); the fork has no commits ahead of upstream on `main` (the PR branch carries the code changes). Verification is stated as exact rational arithmetic against textbook matrix multiplication; we have not checked it. The PR does not say whether their `ut`/`st`/`wt` follow the same packed-output tensor definition, but it frames them as extensions of Table 3, so presumably yes.
+
+Consequences for our claims: **our n = 6 values are not the first reported n = 6 values**. `st6 = 63` over Q equals a rank claimed four days earlier. `ut6 = 49`, `uu6 = 50` and `wt6 = 68` are below the PR's claimed values (by 1, 1 and 9). `kt6` and `gt6` are not mentioned there. This PR is the only n = 6 prior art known to us; it is unreviewed and unmerged.
+
 ## External prior-art audit (second AI, 2026-11-29)
 
 A deeper literature/licensing audit was produced by another AI assistant from the prompt we wrote ("Prior-Art, Literature, Lower-Bound, and Licensing Audit for Size-6 Structured Matrix Multiplication Tensors", 31-page PDF). The PDF is kept outside Git: `work/inputs/structured-mm-prior-art.pdf`, 1,466,745 bytes, sha256 `f8d235b04f0c30868a910907d4e023a1bcd80f9d193f21760acc11c8cbfc18ae` (not regenerable; the prompt is reproducible but the output is not). Its claims are recorded here by verification status.
@@ -53,7 +70,7 @@ A deeper literature/licensing audit was produced by another AI assistant from th
 
 ### Claimed by the audit, not verified by us
 
-* **No n >= 6 base scheme** for `ut`, `uu`, `st`, `wt`, `kt`, `gt` (or `ug`, `ul`, `us`) in any paper, preprint or repository found, including 2026 citing papers (arXiv:2603.02398, 2609.17533, 2606.13408, 2603.07280, khoruzhii/lita). Consistent with our own search.
+* **No n >= 6 base scheme** for `ut`, `uu`, `st`, `wt`, `kt`, `gt` (or `ug`, `ul`, `us`) in any paper, preprint or repository found, including 2026 citing papers (arXiv:2603.02398, 2609.17533, 2606.13408, 2603.07280, khoruzhii/lita). This is contradicted by flip-cpd PR #1 (see the previous section), which the audit did not open (it lists the issue tracker as inaccessible).
 * **Meaning of Table 3 columns** (read via a ResearchGate full text of v1 and v2 HTML snippets): `Z` = lowest rank with integer coefficients of arbitrary size, obtained by F2/F3 flip-graph search plus 10 Hensel steps and rational reconstruction; `Q` = rational coefficients, reported only when strictly better than every integer scheme found; all entries are heuristic upper bounds. If correct, our ternary `wt5 = 42` is a strict improvement of the published Z column (44), still above Q (40).
 * **st6 and the Solomonik-Demmel 56.** Three different problems: (1) the unsymmetrized bilinear `st` tensor `(A, B) -> triu(AB)` (ours and the paper's); (2) the symmetrized bilinear Jordan product `AB + BA` (Solomonik-Demmel, CMAM 21(1):211-231, 2021, DOI 10.1515/cmam-2019-0075; the audit's own explicit expansion gives 71 products at n = 6); (3) single-input quadratic squaring `A -> triu(A^2)` with `C(n,3) + 2C(n,2) + n = C(n+2,3)` = 56 products at n = 6. Only (3) gives 56, and it is a different computational model: a quadratic algorithm uses commutativity of the entries, so it does not give a bilinear tensor decomposition and cannot be applied recursively to blocks. Our `st6 = 63` (Q) is therefore not beaten by a known bilinear construction, but 56 is a known count for squaring a scalar symmetric 6x6 matrix. Because the published bilinear Q ranks equal `C(n+2,3)` for n <= 5, bilinear `st6 <= 56` is a natural **hypothesis and search target**, not a known result.
 * **Derived n = 6 baselines** (the audit's own derivations; its footnote for them is an unresolved URL): 5+1 peeling / block recursion from published n <= 5 schemes gives ut6 53, uu6 53 (55 by blocks), st6 71 (Q) / 75 (Z), wt6 76 (Q) / 80 (Z) (78 from our wt5 = 42), kt6 60, gt6 110 (Z). All are above our ranks. The smallest margin is `kt6` (57 vs 60): the audit notes that a 5x5 skew-symmetric matrix-vector algorithm with <= 12 products would bring peeling to <= 57. AlphaTensor's skew-symmetric matrix-vector count at n = 5 was not checked (Supplementary Information not accessed).
