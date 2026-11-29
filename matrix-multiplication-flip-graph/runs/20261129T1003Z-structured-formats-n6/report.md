@@ -214,3 +214,23 @@ Measured findings and interpretation:
 * **Pool is still needed below 60:** without pooling, 0/10 seeds break past 60 within 60 s, whereas pooled runs reach 57-58.
 * **`--slack 8` strongly helps deep descent:** every `slack8` seed that escaped 63 reached <= 58 (5/5 escapees: three 57s and two 58s, in 11-43 s), vs 1/3 for `base` and 3/6 for `plat3000`. `--plus-denom 16` gave no benefit over `base`.
 * **Next testable hypothesis:** combine `--slack 8` (and optionally `--plateau 3000`) with gentler/less frequent pooling (larger `--pool-delta` or `--pool-every`) to get both reliable escape from 63 and fast descent to <= 57.
+
+## Local RTX 4070 Ti knob screen on `st6`: `--probes`, `--plus-denom 0`, `kCyclic` (2026-11-29)
+
+Question: why does F3 `flips/s` drop at low rank, and do higher `--probes`, pure-plateau plus (`--plus-denom 0`), or cyclic mode probing (`--flags 13`) improve descent under `--slack 8 --pool-delta 4`?
+
+Method: `code/descent_screen.sh` on RTX 4070 Ti (`work/builds/cargo-v9-lean`, `--walks 2880 --slack 8 --plateau 1000 --pool-delta 4 --pool-every 5`, 60 s per run, no harvest/lift, from the ZT-67 F3 start). Data: [`results/summary-st6-knobs-4070ti.jsonl`](results/summary-st6-knobs-4070ti.jsonl).
+
+| variant | overrides vs `ref` (`probes 16, pd 4, flags 9`) | seed 1 (best / Mflips/s) | seed 2 (best / Mflips/s) | notes |
+|---|---|---:|---:|---|
+| `ref` | (none) | 60 / 514 | 60 / 538 | 23.4M misses on seed 1 |
+| `probes32` | `--probes 32` | 60 / 668 | - | +30% flips/s; misses drop 215x (23.4M -> 109k) |
+| `probes64` | `--probes 64` | 60 / 659 | - | misses drop to 1.1k; same speed as 32 |
+| `pd0` | `--plus-denom 0` | **58** (21.6 s) / 519 | **58** (55.5 s) / 718 | reached 58 on both seeds (pure plateau plus) |
+| `cyclic` | `--flags 13` (`kCyclic`) | **58** (42.7 s) / 572 | 60 / 777 | +11-44% flips/s; ~2x fewer misses than `ref` |
+| `combo` | `--probes 32 --flags 13 --plus-denom 0` | - | 60 / 776 | matches `cyclic` speed on seed 2 |
+
+Measured findings:
+* Every run with `--pool-delta 4` (9/9) escaped rank 63 on the 4070 Ti (0% stuck at 63).
+* Raising `--probes` from 16 to 32 eliminates 99.5% of probe misses on `st6` (23.4M -> 109k) and raises throughput by ~30%; `--flags 13` (`kCyclic`) also cuts misses roughly in half and improves throughput.
+* Pure-plateau plus (`--plus-denom 0`) was the only setting to reach rank 58 on both seeds (21.6 s and 55.5 s on the 4070 Ti), making it a candidate for multi-seed testing on the 4090.
