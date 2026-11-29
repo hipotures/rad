@@ -327,6 +327,24 @@ Measured results:
   * Independent cross-verification (`fmm verify-struct`, extended to all two-letter `Mul(a, b)` ops in `code/fmm/rs/structcheck.rs`): the authors' published `uw-555-rank54-rec-0-9-0-z.txt` passes with **0 mismatches** (confirming identical tensor definition), as do their published `ww-555` (68), `sw-555` (64), and `kk-555` (48). Our [`results/uw5_r53_zt.scheme.txt`](results/uw5_r53_zt.scheme.txt) passes with **`rank=53`, `nnz=461` (vs published 518), `denominators=[1]`, `mismatches=0`**.
 * **`ww5`:** 30 s Z_T matched published rank 68; 30 s warm-started F3 reached **67 in 0.28 s** (matching flip-cpd PR #1's 67 Q, not yet lifted). `sw5`: ZT 70 -> F3 69; `ss5`: ZT 70; `kk5`: ZT 50 (in 4.6 s). Pure naive F3 (without Z_T warm-start) stalled high on `ww5/sw5/ss5/kk5` (`103, 97, 97, 58`), confirming Z_T warm-starting is essential for these formats.
 
+## RTX 4090 `st6` descent-policy screen 4: 2x2 factorial (`--islands 8` x F3 group reductions) and 15-variant synthesis (2026-11-29)
+
+Question: starting from our screen-2 champion `s8_pe30` (`probes 16, flags 9, pd 4, pe 30, islands 1`: 6/10 rank 57, median 57.0), do `--islands 8` and/or warp-parallel F3 group reductions (`flags 11`) improve 60 s descent on `st6`?
+
+Method: `code/descent_screen.sh` on RTX 4090 (`work/builds/cargo-v11`, commit `457295fba`, same ZT-67 F3 start, `--walks 6144 --plus-denom 4 --slack 8 --plateau 1000 --pool-delta 2 --pool-every 30 --probes 16 --target 57`, seeds 1-10, 60 s cap). Data: [`results/summary-st6-descent-screen4-4090.jsonl`](results/summary-st6-descent-screen4-4090.jsonl).
+
+| variant | flags / islands | median | stuck at 63 | <= 60 | <= 58 | <= 57 | Mflips/s |
+|---|---|---:|---:|---:|---:|---:|---|
+| **`s8_pe30` (screen 2, champion)** | **`9` / 1** | **57.0** | **0/10** | 9/10 | **7/10** | **6/10** | 1045-1493 |
+| `s8_pe30_isl8` | `9` / 8 | 58.0 | **0/10** | **10/10** | 6/10 | 2/10 | 1220-1508 |
+| `s8_pe30_f3grp` | `11` (F3 groups) / 1 | 61.0 | 2/10 | 5/10 | 1/10 | 0/10 | 985-1216 |
+| `s8_pe30_f3grp_isl8` | `11` (F3 groups) / 8 | 60.0 | **0/10** | 8/10 | 2/10 | 1/10 | 1120-1205 |
+
+Synthesis across all 150 controlled 60 s RTX 4090 runs (15 variants x seeds 1-10):
+* **Clear F3 descent champion (`st6`):** `s8_pe30` (`--slack 8 --plateau 1000 --plus-denom 4 --pool-delta 2 --pool-every 30 --probes 16 --flags 9 --islands 1`): 6x more rank-57 hits than `base` (6/10 vs 1/10; median 57.0 vs 63.0). Every factor is experimentally justified: `--slack 8` enables deeper climbs, `--pool-every 30` eliminates rank-63 premature collapse (0/10 stuck) without diluting walk concentration below 60 (unlike `--pool-delta 4` or `--islands 8`, which both achieved 10/10 `<= 60` but only 1-2/10 `<= 57`), and `--probes 16 --plus-denom 4` preserves hardness-adaptive plus triggers.
+* **F3 group reductions (`flags 11`):** verified correct and fire 2.5-4.9M times/min, but cost ~15% raw throughput (disabling `FMM_COMPACT`) and reduce deep `st6` descent on the 4090 (0-1/10 rank 57).
+* **Z_T champion (`v11`):** for direct ternary `Z_T` search, `--flags 29` (`kCyclic` + compact `kShuffle`) + `--islands 8 --probes 32 --slack 8 --plus-denom 0` rapidly produced three new exact integer records on the 4070 Ti (`wt5 = 41` in 9.5 s, `kt6 = 55` in 9.9 s, `uw5 = 53` in 27.6 s) and matched `st5 = 39`.
+
 ## Lean 4 kernel certificates for the upper bounds (`fmm emit-lean`)
 
 `fmm emit-lean OP N SCHEME.txt NAME` ([`../../code/fmm/rs/structcheck.rs`](../../code/fmm/rs/structcheck.rs)) writes a Lean 4 module (core library only, no Mathlib) for the `StructuredMM` library intended for github.com/hipotures/conjectures. Each rational term is scaled to integers, `c * U (x) V (x) W` with `c = D / (du dv dw)`, and the module states `IsScheme n kind tr dA dB dC D s`: indices in range and `sum c U(x)V(x)W = D * T` entrywise, where `T` is defined in `StructuredMM/Basic.lean` from the matrix definition alone (structured entry map `ent`, packed index `pk`, sums over `j`). The kernel checks it with `decide +kernel`.
