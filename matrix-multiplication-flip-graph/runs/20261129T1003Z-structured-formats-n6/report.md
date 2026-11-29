@@ -64,6 +64,15 @@ Starts: best ZT schemes (`field=` rewritten to F3), 2880 walks, P1000 PD4 S4, 60
 
 Both schemes were re-checked with `code/verify_struct_zt.py` (extended to `kt`/`wt`, built from the structure definition; 0 mismatches). The F3 search found no `st6` rank below 63 in 4 x 60 s.
 
+## RTX 4090: 40 short seeds on `ut6` (rank 49 is reproducible, 48 not found)
+
+Script [`../../code/seed_harvest.sh`](../../code/seed_harvest.sh); data [`results/summary-4090-ut6-seeds.jsonl`](results/summary-4090-ut6-seeds.jsonl). Command: `seed_harvest.sh work/raw/ut6-seeds ut6 60 "2000 4 6" 6144 49 $(seq 101 140)` (F2, 6144 walks, `--harvest 49 --harvest-every 5 --hensel-rank 49`, 60 s kernel time per seed, 2,320 s kernel / 2,839 s wall in total including lift queues; commit `cc8ade2aa`).
+
+* **8 of 40 seeds (20%) reached rank 49** (seeds 104, 106, 107, 111, 125, 135, 136, 138); the other 32 stayed at 50. **No rank <= 48 scheme was seen.**
+* Harvest produced **18,035 exact Z_T rank-49 schemes** and 23,862 exact rational rank-49 lifts across the seeds (not individually verified; the one verified scheme is the local `ut6_r49_zt.scheme.txt`). Only that one is committed.
+* This replaces the earlier "1 of 6 seeds" estimate: with a 6144-walk 60 s budget, rank 49 for `ut6` is reproducible at roughly 20% per seed, and 48 was not reached in 40 seeds (2,400 s of 4090 time). Not evidence that 48 is impossible.
+* With `--harvest-every 5` the GPU stayed near 100% utilisation (the post-run lift queue is what makes wall exceed kernel time).
+
 ## Operational note: GPU idle gap with `--harvest` (RTX 4070 Ti, `ut6` F2, 30 s each)
 
 Prompted by a 4090 run showing ~87% GPU utilisation instead of ~100%. Script: [`../../code/gap_ab.sh`](../../code/gap_ab.sh); data: [`results/summary-gap-ab.jsonl`](results/summary-gap-ab.jsonl). Gap = (`seconds` - `kernel_seconds`) per launch (`--launch-steps 50000`).
