@@ -299,6 +299,24 @@ Method: two independent paths on RTX 4070 Ti (`work/builds/cargo-v11`):
 2. **`F2` + 2-adic lifting from the F2 image of our liftable `kt6` ZT-57 scheme** (`--flags 31 --pool-delta 0 --harvest 56 --hensel-rank 56`, 60 s): staying in the liftable component (unlike naive F2, which plunged to unliftable rank 51 in 4.7 s) yielded **384 exact ternary `Z_T` lifts of rank 55** (out of 828 tested, 46% lift rate) and 1,724 of rank 56.
 * Independent verification (`fmm verify-struct kt 6`): sparsest rank-55 ternary scheme [`results/kt6_r55_zt.scheme.txt`](results/kt6_r55_zt.scheme.txt) (`rank=55`, `nnz=469`, `denominators=[1]`, `mismatches=0`). Direct ZT rank-55 scheme also verified (`nnz=491`, `mismatches=0`).
 
+## RTX 4090 `st6` descent-policy screen 3: `probes 32 + kCyclic + pd0` falsified (3 variants x 10 seeds x <=60 s, 2026-11-29)
+
+Question: does combining our 4070 Ti throughput knobs (`--probes 32 --flags 13 --plus-denom 0`) with our 4090 screen-2 winner (`s8_pe30`: 6/10 rank 57, median 57.0) improve rank-57 hit rate further?
+
+Method: `code/descent_screen.sh` on RTX 4090 (`work/builds/cargo-v10`, same ZT-67 F3 start, `--walks 6144 --slack 8 --plateau 1000 --pool-delta 2 --probes 32 --flags 13 --target 57`, seeds 1-10, 60 s cap). Data: [`results/summary-st6-descent-screen3-4090.jsonl`](results/summary-st6-descent-screen3-4090.jsonl).
+
+| variant | settings | median | stuck at 63 | <= 60 | <= 58 | <= 57 | Mflips/s range |
+|---|---|---:|---:|---:|---:|---:|---|
+| `s8_pe30` (screen 2, **winner**) | `probes 16, flags 9, pd 4, pe 30` | **57.0** | **0/10** | **9/10** | **7/10** | **6/10** | 1045-1493 |
+| `s8_pe30_p32_c` | `probes 32, flags 13, pd 4, pe 30` | 61.5 | 5/10 | 5/10 | 3/10 | 1/10 | 1161-1710 |
+| `s8_pe30_p32_c_pd0` | `probes 32, flags 13, pd 0, pe 30` | 61.5 | 5/10 | 5/10 | 3/10 | 1/10 | 1038-1709 |
+| `s8_pe60_p32_c_pd0` | `probes 32, flags 13, pd 0, pe 60` | 60.0 | 1/10 | 8/10 | 3/10 | 1/10 | 931-1704 |
+
+Measured findings (decisive negative result for `probes 32` on `st6`):
+* Despite running at up to 1.71B flips/s (+15-20% higher raw throughput), `--probes 32 --flags 13` dropped rank-57 hit rate from **6/10 down to 1/10** across all three variants.
+* `s8_pe30_p32_c` (`pd 4`) and `s8_pe30_p32_c_pd0` (`pd 0`) produced **identical ranks on all 10 seeds** (`63, 63, 63, 57, 58, 60, 60, 63, 58, 63`), proving why: with `probes 32`, probe misses drop near zero, completely silencing `plus-denom 4`.
+* **Interpretation:** in `s8_pe30` (`probes 16, plus-denom 4`), probe misses are **useful, not waste** — they act as an implicit hardness-adaptive plus trigger that kicks walks out of low-flip-degree (rigid) basins faster than a fixed `--plateau 1000`. Next 4090 screen keeps `probes 16, flags 9, pd 4, pe 30` as the base and tests `--islands 8` and warp-parallel F3 group reductions (`flags 11`).
+
 ## Lean 4 kernel certificates for the upper bounds (`fmm emit-lean`)
 
 `fmm emit-lean OP N SCHEME.txt NAME` ([`../../code/fmm/rs/structcheck.rs`](../../code/fmm/rs/structcheck.rs)) writes a Lean 4 module (core library only, no Mathlib) for the `StructuredMM` library intended for github.com/hipotures/conjectures. Each rational term is scaled to integers, `c * U (x) V (x) W` with `c = D / (du dv dw)`, and the module states `IsScheme n kind tr dA dB dC D s`: indices in range and `sum c U(x)V(x)W = D * T` entrywise, where `T` is defined in `StructuredMM/Basic.lean` from the matrix definition alone (structured entry map `ent`, packed index `pk`, sums over `j`). The kernel checks it with `decide +kernel`.
