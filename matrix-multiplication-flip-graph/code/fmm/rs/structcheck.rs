@@ -638,3 +638,233 @@ pub fn main(args: &[String]) -> i32 {
         }
     }
 }
+
+// ------------------------------------------------------------------------------------------------
+// `fmm showcase-struct DATA_DIR OUT_DIR`: the README images of the structured-products paper in
+// github.com/hipotures/conjectures (results/structured-matrix-products-n6). Ranks and the st6 term
+// map are read from the scheme files in DATA_DIR and naive counts from the tensors built here; the
+// previous values and lower bounds are the constants of Tables 1 and 2 of the paper. Colours follow
+// the dark surface of the repository's other showcase images.
+
+const BG: &str = "#191919";
+const INK: &str = "#efefef";
+const INK2: &str = "#9c9c9c";
+const GRID: &str = "#383838";
+const WELL: &str = "#262626";
+const BLUE: &str = "#338ced";
+const ORANGE: &str = "#e76624";
+const AQUA: &str = "#00a888";
+
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+fn svg_open(w: f64, h: f64, title: &str) -> String {
+    format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}pt\" height=\"{h}pt\" viewBox=\"0 0 {w} {h}\" font-family=\"DejaVu Sans, Helvetica, Arial, sans-serif\">\n<title>{}</title>\n<rect width=\"{w}\" height=\"{h}\" fill=\"{BG}\"/>\n",
+        esc(title)
+    )
+}
+
+fn txt(x: f64, y: f64, size: f64, fill: &str, anchor: &str, s: &str) -> String {
+    format!("<text x=\"{x:.1}\" y=\"{y:.1}\" font-size=\"{size}\" fill=\"{fill}\" text-anchor=\"{anchor}\">{}</text>\n", esc(s))
+}
+
+/// Horizontal bar from the baseline x0, square at the baseline and rounded (4 px) at the data end.
+fn hbar(x0: f64, y: f64, w: f64, h: f64, fill: &str) -> String {
+    let r = 4f64.min(h / 2.0).min(w);
+    format!(
+        "<path d=\"M{x0:.1},{y:.1} h{:.1} a{r},{r} 0 0 1 {r},{r} v{:.1} a{r},{r} 0 0 1 -{r},{r} h-{:.1} z\" fill=\"{fill}\"/>\n",
+        w - r,
+        h - 2.0 * r,
+        w - r
+    )
+}
+
+fn scheme_file(dir: &str, file: &str, op: &str, n: usize) -> Result<Vec<[Vec<Q>; 3]>, String> {
+    let path = format!("{dir}/{file}");
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
+    load_terms(op, n, &text)
+}
+
+fn chart_bounds(dir: &str) -> Result<String, String> {
+    // (label, op, n, file, ring, previous, previous note, best lower bound)
+    let rows: [(&str, &str, usize, &str, &str, Option<u32>, u32); 6] = [
+        ("st6", "st", 6, "st6_r56_q.scheme.txt", "ℤ[1/2]", Some(63), 35),
+        ("wt6", "wt", 6, "wt6_r68_q.scheme.txt", "ℤ[1/14]", Some(77), 35),
+        ("kt6", "kt", 6, "kt6_r57_q.scheme.txt", "ℤ", None, 26),
+        ("ut6", "ut", 6, "ut6_r49_zt.scheme.txt", "{−1, 0, 1}", Some(50), 30),
+        ("uu6", "uu", 6, "uu6_r50_zt.scheme.txt", "{−1, 0, 1}", Some(51), 36),
+        ("wt5", "wt", 5, "wt5_r41_zt.scheme.txt", "{−1, 0, 1}; over ℚ 40 is known", Some(44), 24),
+    ];
+    let (w, h) = (504.0, 302.0);
+    let (x0, x1, vmax) = (120.0, 470.0, 80.0);
+    let sx = |v: f64| x0 + v / vmax * (x1 - x0);
+    let (top, rh) = (62.0, 35.0);
+    let mut o = svg_open(w, h, "Rank upper bounds for the six tensors");
+    o += &txt(12.0, 20.0, 12.0, INK, "start", "Multiplications: previous schemes and this work");
+    o += &hbar(12.0, 31.0, 14.0, 8.0, ORANGE);
+    o += &txt(30.0, 38.5, 9.5, INK2, "start", "previous (n = 5: catalog; n = 6: announced)");
+    o += &hbar(262.0, 31.0, 14.0, 8.0, BLUE);
+    o += &txt(280.0, 38.5, 9.5, INK2, "start", "this work");
+    o += &format!("<line x1=\"340\" y1=\"29\" x2=\"340\" y2=\"41\" stroke=\"{INK}\" stroke-width=\"1.5\" stroke-dasharray=\"3 2\"/>\n");
+    o += &txt(346.0, 38.5, 9.5, INK2, "start", "best lower bound");
+    let bottom = top + rh * rows.len() as f64;
+    for t in (0..=80).step_by(20) {
+        let x = sx(t as f64);
+        o += &format!("<line x1=\"{x:.1}\" y1=\"{:.1}\" x2=\"{x:.1}\" y2=\"{bottom:.1}\" stroke=\"{GRID}\" stroke-width=\"1\"/>\n", top - 4.0);
+        o += &txt(x, bottom + 12.0, 9.0, INK2, "middle", &t.to_string());
+    }
+    o += &txt((x0 + x1) / 2.0, bottom + 25.0, 9.0, INK2, "middle", "number of multiplications (tensor rank upper bound)");
+    for (k, (label, op, n, file, ring, prev, lb)) in rows.iter().enumerate() {
+        let y = top + rh * k as f64;
+        let terms = scheme_file(dir, file, op, *n)?;
+        let naive = build(op, *n)?.len();
+        o += &txt(x0 - 8.0, y + 15.0, 11.0, INK, "end", label);
+        o += &txt(x0 - 8.0, y + 27.0, 8.5, INK2, "end", &format!("naive {naive}"));
+        match prev {
+            Some(p) => {
+                o += &hbar(x0, y + 4.0, sx(*p as f64) - x0, 11.0, ORANGE);
+                o += &txt(sx(*p as f64) + 4.0, y + 13.0, 9.0, INK2, "start", &p.to_string());
+            }
+            None => o += &txt(x0 + 4.0, y + 13.0, 9.0, INK2, "start", "none published"),
+        }
+        let r = terms.len() as f64;
+        o += &hbar(x0, y + 17.0, sx(r) - x0, 11.0, BLUE);
+        o += &txt(sx(r) + 4.0, y + 26.0, 9.0, INK, "start", &format!("{} ({ring})", terms.len()));
+        let xl = sx(*lb as f64);
+        o += &format!("<line x1=\"{xl:.1}\" y1=\"{:.1}\" x2=\"{xl:.1}\" y2=\"{:.1}\" stroke=\"{INK}\" stroke-width=\"1.5\" stroke-dasharray=\"3 2\"/>\n", y + 1.0, y + 31.0);
+    }
+    o += "</svg>\n";
+    Ok(o)
+}
+
+fn chart_st_family(dir: &str) -> Result<String, String> {
+    let st6 = scheme_file(dir, "st6_r56_q.scheme.txt", "st", 6)?.len() as f64;
+    let ns = [2usize, 3, 4, 5, 6];
+    let upper = [4.0, 10.0, 20.0, 35.0, st6]; // n <= 5: catalog of Khoruzhii, Gelss, Pokutta (over Q)
+    let lower: [(usize, f64); 4] = [(3, 9.0), (4, 16.0), (5, 24.0), (6, 35.0)]; // Koszul-Young, Table 2
+    let mut naive = Vec::new();
+    for &n in &ns {
+        naive.push(build("st", n)?.len() as f64);
+    }
+    let binom = |n: usize| ((n + 2) * (n + 1) * n / 6) as f64;
+    let (w, h) = (504.0, 302.0);
+    let (x0, x1, y0, y1, vmax) = (48.0, 372.0, 62.0, 262.0, 130.0);
+    let sx = |n: usize| x0 + (n - 2) as f64 / 4.0 * (x1 - x0);
+    let sy = |v: f64| y1 - v / vmax * (y1 - y0);
+    let mut o = svg_open(w, h, "The symmetric family st_n");
+    o += &txt(12.0, 20.0, 12.0, INK, "start", "st\u{2099}: product of two symmetric n×n matrices (upper triangle)");
+    o += &format!("<circle cx=\"18\" cy=\"35\" r=\"4\" fill=\"{BLUE}\"/>\n");
+    o += &txt(26.0, 38.5, 9.5, INK2, "start", "best known scheme");
+    o += &format!("<line x1=\"132\" y1=\"35\" x2=\"148\" y2=\"35\" stroke=\"{ORANGE}\" stroke-width=\"2\"/>\n");
+    o += &txt(152.0, 38.5, 9.5, INK2, "start", "C(n+2, 3)");
+    o += &format!("<circle cx=\"216\" cy=\"35\" r=\"3.5\" fill=\"none\" stroke=\"{INK2}\" stroke-width=\"1.5\"/>\n");
+    o += &txt(224.0, 38.5, 9.5, INK2, "start", "naive");
+    o += &format!("<circle cx=\"268\" cy=\"35\" r=\"4\" fill=\"{AQUA}\"/>\n");
+    o += &txt(276.0, 38.5, 9.5, INK2, "start", "Koszul–Young lower bound");
+    for t in (0..=125).step_by(25) {
+        let y = sy(t as f64);
+        o += &format!("<line x1=\"{x0}\" y1=\"{y:.1}\" x2=\"{x1}\" y2=\"{y:.1}\" stroke=\"{GRID}\" stroke-width=\"1\"/>\n");
+        o += &txt(x0 - 6.0, y + 3.0, 9.0, INK2, "end", &t.to_string());
+    }
+    for &n in &ns {
+        o += &txt(sx(n), y1 + 14.0, 9.0, INK2, "middle", &format!("n = {n}"));
+    }
+    let poly = |vals: &[(usize, f64)]| vals.iter().map(|&(n, v)| format!("{:.1},{:.1}", sx(n), sy(v))).collect::<Vec<_>>().join(" ");
+    let nv: Vec<(usize, f64)> = ns.iter().copied().zip(naive.iter().copied()).collect();
+    o += &format!("<polyline points=\"{}\" fill=\"none\" stroke=\"{INK2}\" stroke-width=\"1.5\"/>\n", poly(&nv));
+    for &(n, v) in &nv {
+        o += &format!("<circle cx=\"{:.1}\" cy=\"{:.1}\" r=\"3.5\" fill=\"{BG}\" stroke=\"{INK2}\" stroke-width=\"1.5\"/>\n", sx(n), sy(v));
+    }
+    // Continuous curve x(x+1)(x+2)/6 for x in [2, 6], through the integer points C(n+2, 3).
+    let curve: String = (0..=40)
+        .map(|k| {
+            let x = 2.0 + k as f64 / 10.0;
+            format!("{:.1},{:.1}", x0 + k as f64 / 40.0 * (x1 - x0), sy(x * (x + 1.0) * (x + 2.0) / 6.0))
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    o += &format!("<polyline points=\"{curve}\" fill=\"none\" stroke=\"{ORANGE}\" stroke-width=\"2\"/>\n");
+    for &(n, v) in &lower {
+        o += &format!("<circle cx=\"{:.1}\" cy=\"{:.1}\" r=\"4\" fill=\"{AQUA}\" stroke=\"{BG}\" stroke-width=\"2\"/>\n", sx(n), sy(v));
+    }
+    for (k, &n) in ns.iter().enumerate() {
+        debug_assert_eq!(binom(n), upper[k]);
+        let (x, y) = (sx(n), sy(upper[k]));
+        o += &format!("<circle cx=\"{x:.1}\" cy=\"{y:.1}\" r=\"4.5\" fill=\"{BLUE}\" stroke=\"{BG}\" stroke-width=\"2\"/>\n");
+        if (3..6).contains(&n) {
+            o += &txt(x + 8.0, y + 13.0, 9.0, INK, "start", &format!("{}", upper[k]));
+        }
+    }
+    let xl = x1 + 12.0;
+    o += &txt(xl, sy(126.0) + 3.0, 9.0, INK2, "start", "naive 126");
+    o += &txt(xl, sy(56.0) + 3.0, 9.0, INK, "start", "56 = C(8, 3), this work");
+    o += &txt(xl, sy(35.0) + 3.0, 9.0, INK2, "start", "≥ 35 (lower bound)");
+    o += &txt(xl, sy(56.0) + 15.0, 8.5, INK2, "start", "n ≤ 5: published catalog");
+    o += "</svg>\n";
+    Ok(o)
+}
+
+fn chart_st6_terms(dir: &str) -> Result<String, String> {
+    let terms = scheme_file(dir, "st6_r56_q.scheme.txt", "st", 6)?;
+    let (w, h) = (504.0, 340.0);
+    let (left, top, pitch_x, pitch_y, gap) = (62.0, 52.0, 7.75, 4.0, 8.0);
+    let mut o = svg_open(w, h, "The 56 products of the st6 scheme");
+    o += &txt(12.0, 20.0, 12.0, INK, "start", &format!("st6: {} products m = (u·a)(v·b); entry γ of AB is Σ w[γ]·m", terms.len()));
+    o += &format!("<rect x=\"12\" y=\"30\" width=\"9\" height=\"9\" fill=\"{BLUE}\"/>\n");
+    o += &txt(25.0, 38.5, 9.5, INK2, "start", "positive coefficient");
+    o += &format!("<rect x=\"128\" y=\"30\" width=\"9\" height=\"9\" fill=\"{ORANGE}\"/>\n");
+    o += &txt(141.0, 38.5, 9.5, INK2, "start", "negative coefficient (magnitudes not shown)");
+    let names = ["u: 21 entries of A", "v: 21 entries of B", "w: 21 entries of AB"];
+    let ncols = terms.len() as f64;
+    for (b, name) in names.iter().enumerate() {
+        let by = top + b as f64 * (21.0 * pitch_y + gap);
+        o += &format!("<rect x=\"{left}\" y=\"{by:.1}\" width=\"{:.1}\" height=\"{:.1}\" fill=\"{WELL}\"/>\n", ncols * pitch_x, 21.0 * pitch_y);
+        let words: Vec<&str> = name.splitn(2, ": ").collect();
+        o += &txt(left - 6.0, by + 21.0 * pitch_y / 2.0 - 1.0, 11.0, INK, "end", words[0]);
+        o += &txt(left - 6.0, by + 21.0 * pitch_y / 2.0 + 10.0, 7.5, INK2, "end", words[1].trim_start_matches("21 entries of "));
+        for (r, t) in terms.iter().enumerate() {
+            for (i, q) in t[b].iter().enumerate() {
+                if q.n == 0 {
+                    continue;
+                }
+                let fill = if q.n > 0 { BLUE } else { ORANGE };
+                o += &format!(
+                    "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" fill=\"{fill}\"/>\n",
+                    left + r as f64 * pitch_x + 0.5,
+                    by + i as f64 * pitch_y + 0.5,
+                    pitch_x - 1.0,
+                    pitch_y - 1.0
+                );
+            }
+        }
+    }
+    let bottom = top + 3.0 * 21.0 * pitch_y + 2.0 * gap;
+    o += &txt(left + ncols * pitch_x / 2.0, bottom + 14.0, 9.0, INK2, "middle", &format!("product r = 1, …, {}", terms.len()));
+    o += "</svg>\n";
+    Ok(o)
+}
+
+pub fn showcase_main(args: &[String]) -> i32 {
+    let [dir, out] = args else {
+        eprintln!("usage: fmm showcase-struct DATA_DIR OUT_DIR");
+        return 2;
+    };
+    let run = || -> Result<(), String> {
+        std::fs::create_dir_all(out).map_err(|e| format!("{out}: {e}"))?;
+        for (name, svg) in [("bounds.svg", chart_bounds(dir)?), ("st_family.svg", chart_st_family(dir)?), ("st6_terms.svg", chart_st6_terms(dir)?)] {
+            let p = format!("{out}/{name}");
+            std::fs::write(&p, svg).map_err(|e| format!("{p}: {e}"))?;
+            println!("wrote {p}");
+        }
+        Ok(())
+    };
+    match run() {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("showcase-struct: {e}");
+            2
+        }
+    }
+}
