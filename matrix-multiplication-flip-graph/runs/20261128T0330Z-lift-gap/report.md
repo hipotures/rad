@@ -380,3 +380,18 @@ Summaries: [`results/zt-gap/`](results/zt-gap/).
   `<4,4,5>`, and 80 instead of 77 on `<4,5,5>` (where the naive start reaches 77 in 20 minutes).
   Inferred: the record part is rigid under ternary flips (as seen from the 61 record itself, Z2), so
   the walk can only rearrange the naive slice, which does not merge into the record block.
+
+### L2: record start with slack 8, composed `<4,5,6>`, and repeated short naive runs
+
+| run | start | budget | best ZT rank |
+|---|---|---|---|
+| `<4,4,5>` seed 71, slack 8 | record 61 | 1 h | 61 (no 60) |
+| `<4,5,6>` seed 83 | `<4,5,5>`:76 + `<4,5,1>` (96) | 2 h | 94 (at 131 s) |
+| `<4,4,5>` seeds 100-107 | naive | 15 min each | 62 in 8/8 (reached at 321-775 s) |
+| `<4,5,5>` seeds 200-206 | naive | 30 min each | 77 in 6/7, 78 in 1/7 (reached at 1247-1618 s) |
+
+* Measured: from the naive scheme `<4,4,5>` reaches 62 in every run, usually within 5-13 minutes, and
+  never 61 (8 short runs plus 30 min and 2 h runs).
+* Measured: `<4,5,5>` reaches 77 late in a 30-minute budget (21-27 minutes), so unlike `<4,4,5>` it is
+  limited by time; longer independent runs on `<4,5,5>` are the better use of GPU time than more
+  `<4,4,5>` seeds. Not run: a 2 h naive `<4,5,5>` run (dropped from the queue).

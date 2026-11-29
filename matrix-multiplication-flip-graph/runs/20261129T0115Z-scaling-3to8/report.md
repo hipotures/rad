@@ -92,6 +92,37 @@ ours [`results/groups-777.jsonl`](results/groups-777.jsonl).
 
 * Measured: the ALENEX pairwise kernel reaches the same 336, so generalized flips do not explain the gap;
   our group variants gain at most one rank.
-* Hypothesis (being tested): the ALENEX harness restarts all 4096 walks every 2.7e6 steps from a directory
+* Hypothesis: the ALENEX harness restarts all 4096 walks every 2.7e6 steps from a directory
   into which every improvement is written, so walks inherit the best schemes; ours reload only their own
-  best. Test: our elite pool (`--pool-delta`, `--pool-every`) at `<7,7,7>`.
+  best. Test below.
+
+## Elite pool at `<7,7,7>` (300 s, seed 1)
+
+[`results/pool-777.jsonl`](results/pool-777.jsonl). The pool copies, every N launches, an elite scheme
+into each walk whose best rank exceeds the global best by more than D.
+
+| variant | best rank | flips/s | pool copies |
+|---|---|---|---|
+| settle, no pool (above) | 341 | 7.9e8 | 0 |
+| settle, pool D=2 N=5 | 341 | 7.86e8 | 0 |
+| **settle, pool D=1 N=2** | **338** | 7.81e8 | 8190 |
+| no settle, pool D=2 N=5 | 341 | 1.31e9 | 0 |
+| ALENEX (restart from improvement directory) | 336, 339 | - | - |
+
+* Measured: with D=2 no walk was ever more than 2 ranks behind, so the pool never acted. With D=1 N=2
+  it copied 8190 times and the walk reached 338 instead of 341, within the ALENEX range (336-339).
+* Inferred (one seed): sharing good schemes between walks, not throughput or generalized flips, is the
+  main reason the ALENEX harness descends further at `<7,7,7>`. Confidence is limited: one seed per
+  variant, 300 s.
+
+## Conclusions
+
+* Up to `<6,6,6>` our kernel is 1.5-3.5x faster and walks at least as well (205/204 vs 207/206 at 6).
+* At `<7,7,7>`/`<8,8,8>` two separate effects: (1) the full-settle hit test scans all S slots per flip
+  and dominates the instruction count (40% at 7x7), giving 0.81x/0.60x of the ALENEX rate; without
+  settle we are at 1.35x/1.03x. (2) The descent depends on scheme sharing between walks; an aggressive
+  elite pool closes most of the gap.
+* Next steps (not run): a settle hit test that does not scan every slot (e.g. a small per-warp hash of
+  factor values in shared memory), or settle only below a size threshold; the pool D=1 at more seeds
+  and on `<8,8,8>`; check whether the aggressive pool also helps the `<4,5,5>` gap runs, which are
+  time-limited.
