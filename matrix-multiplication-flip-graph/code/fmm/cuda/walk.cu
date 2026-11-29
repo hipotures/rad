@@ -459,10 +459,89 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
 
   // Group reduction on probe group G (each member lane uses its own probed slot s_own),
   // shared mode d. Returns true if a term was eliminated.
-  auto group_reduce = [&](uint32_t G, int s_own, int d) -> bool {
+  auto group_reduce = [&](uint32_t G, int s_own, int d, int sg_own) -> bool {
     const int g = __popc(G);
     // With full settle no two terms agree in two modes, so a pair is never dependent.
-    if (g < (kFullSettle ? 3 : 2) || g > kMaxGroup) return false;
+    if (g < (kFullSettle ? 3 : 2)) return false;
+    if constexpr (kZT) {
+      if constexpr (!kF3) return false;
+      const int m = g < 4 ? g : 4;
+      int Ls[4];
+      uint32_t rem0 = G;
+#pragma unroll
+      for (int i = 0; i < 4; ++i) {
+        if (i < m) {
+          Ls[i] = __ffs(rem0) - 1;
+          rem0 &= rem0 - 1;
+        } else {
+          Ls[i] = 0;
+        }
+      }
+      // Decode lane index z in 0..24 -> weights w[0..4] in {-1, 0, +1} covering all
+      // weight-3 (z = 0..15) and weight-4 (z = 16..23) F3 dependencies up to overall sign.
+      auto weights = [](int z, int w[4]) {
+        const int s1 = (z & 2) ? -1 : 1, s2 = (z & 1) ? -1 : 1;
+        if (z < 4) { w[0] = 1; w[1] = s1; w[2] = s2; w[3] = 0; }
+        else if (z < 8) { w[0] = 1; w[1] = s1; w[2] = 0; w[3] = s2; }
+        else if (z < 12) { w[0] = 1; w[1] = 0; w[2] = s1; w[3] = s2; }
+        else if (z < 16) { w[0] = 0; w[1] = 1; w[2] = s1; w[3] = s2; }
+        else {
+          const int b = z - 16;
+          w[0] = 1; w[1] = (b & 4) ? -1 : 1; w[2] = (b & 2) ? -1 : 1; w[3] = (b & 1) ? -1 : 1;
+        }
+      };
+      const int axis0 = static_cast<int>(xs(ws) & 1u);
+      const bool active = lane < (m == 3 ? 4 : 24);
+      int lw[4] = {0, 0, 0, 0};
+      if (active) weights(lane, lw);
+#pragma unroll
+      for (int ax = 0; ax < 2; ++ax) {
+        const int axis = axis0 ^ ax;
+        const int e = (d + 1 + axis) % 3, f = (d + 2 - axis) % 3;
+        const F mine = sg_own > 0 ? t.get(s_own, e) : zneg(t.get(s_own, e));
+        F b[4];
+#pragma unroll
+        for (int i = 0; i < 4; ++i) b[i] = __shfl_sync(kFull, mine, Ls[i]);
+        F acc = 0;
+        if (active) {
+#pragma unroll
+          for (int i = 0; i < 4; ++i) {
+            if (lw[i] > 0) acc = f3add(acc, b[i]);
+            else if (lw[i] < 0) acc = f3add(acc, zneg(b[i]));
+          }
+        }
+        const uint32_t zb = __ballot_sync(kFull, active && acc == 0);
+        if (zb) {
+          const int z = __ffs(zb) - 1;
+          int w[4];
+          weights(z, w);
+          int kdep = 3;
+          while (kdep > 0 && w[kdep] == 0) --kdep;
+          const int lk = Ls[kdep], wk_sgn = w[kdep];
+          const F ck = __shfl_sync(kFull, t.get(s_own, f), lk);
+          bool upd = false;
+          for (int i = 0; i < m; ++i) {
+            if (i != kdep && w[i] != 0 && lane == Ls[i]) {
+              const F addv = (-wk_sgn * w[i] > 0) ? ck : zneg(ck);
+              t.set(s_own, f, f3add(t.get(s_own, f), addv));
+              upd = true;
+            }
+          }
+          if (lane == lk) { t.put_term(s_own, Tri<F>{0, 0, 0}); live &= ~(1u << s_own); }
+          --rank;
+          ++cnt.groups;
+          uint32_t todo = __ballot_sync(kFull, upd);
+          while (todo) {
+            const int L = __ffs(todo) - 1;
+            todo &= todo - 1;
+            touch(L, __shfl_sync(kFull, s_own, L));
+          }
+          return true;
+        }
+      }
+      return false;
+    } else {
+    if (g > kMaxGroup) return false;
     const int axis0 = static_cast<int>(xs(ws) & 1u);
 #pragma unroll
     for (int ax = 0; ax < 2; ++ax) {
@@ -549,6 +628,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       }
     }
     return false;
+    }
   };
 
   auto improve = [&]() {
@@ -703,7 +783,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
 #endif
       if constexpr (kUseGroups) {
         const int before = rank;
-        if (group_reduce(__shfl_sync(kFull, m, x), s, d)) {
+        if (group_reduce(__shfl_sync(kFull, m, x), s, d, sg)) {
           if (rank < before) since = 0;
           flipped = true;
           break;
@@ -1009,7 +1089,10 @@ void launch_zt(const Handle* h, unsigned long long steps) {
 
 template <int S>
 void launch_f3(const Handle* h, unsigned long long steps) {
-  if (h->p.flags & kSmem) return run<uint64_t, S, true, false, true, true, true>(h, steps);
+  if (h->p.flags & kSmem) {
+    if (h->p.flags & kGroupReduce) return run<uint64_t, S, true, true, true, true, true>(h, steps);
+    return run<uint64_t, S, true, false, true, true, true>(h, steps);
+  }
   run<uint64_t, S, true, false, true, false, true>(h, steps);
 }
 
@@ -1075,8 +1158,13 @@ int fg_create(const FgParams* params, const uint64_t* start, uint32_t start_rank
     delete h;
     return 1;
   }
-  if (h->p.ring && (h->p.flags & 3u) != kSettle) {
+  if (h->p.ring == 1 && (h->p.flags & 3u) != kSettle) {
     snprintf(g_err, sizeof g_err, "ZT kernels are built with full settle only (--flags bit 0 set, bit 1 clear)");
+    delete h;
+    return 1;
+  }
+  if (h->p.ring == 2 && ((h->p.flags & kSettle) == 0 || ((h->p.flags & kGroupReduce) && !(h->p.flags & kSmem)))) {
+    snprintf(g_err, sizeof g_err, "F3 kernels require kSettle (bit 0); F3 group reductions (bit 1) also require kSmem (bit 3)");
     delete h;
     return 1;
   }

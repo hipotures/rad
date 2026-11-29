@@ -392,11 +392,20 @@ mod tests {
 
     #[test]
     fn gpu_f3_schemes_are_valid() {
-        for (fmt, flags) in [(Format::new(3, 3, 3).unwrap(), 9u32), (Format::Octonion, 9), (Format::Octonion, 29)] {
+        for (fmt, flags) in [
+            (Format::new(3, 3, 3).unwrap(), 9u32),
+            (Format::Octonion, 9),
+            (Format::Octonion, 29),
+            (Format::new(3, 3, 3).unwrap(), 31),
+            (Format::Octonion, 31),
+        ] {
             let start = Scheme::naive_in(fmt, Ring::F3);
             let mut g = GpuSearch::new(&start, GpuParams { flags, ..params(0, 200, 4) }).unwrap();
             let r = g.step(5000).unwrap();
             assert!(r.counters.flips > 0);
+            if flags & 2 != 0 {
+                assert!(r.counters.groups > 0, "{fmt} flags {flags}: expected F3 group reductions");
+            }
             for w in 0..8 {
                 let s = g.best_scheme(w).unwrap();
                 assert_eq!(s.ring, Ring::F3);
