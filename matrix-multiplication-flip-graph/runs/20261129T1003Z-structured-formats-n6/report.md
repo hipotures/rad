@@ -52,6 +52,18 @@ Policy tuning on n = 5 did not close the catalog gaps: four policies (P/PD/S = 5
 * Not lifted / not claimed: `wt6` 68 and `kt6` 57 are F3 ranks only (no lift attempted); the Z-valid ZT results for those are 69 and 57.
 * Caveat: the catalog stops at n = 5 and we did not search the literature for n = 6 values, so `st6` = 63 is only "not in the catalog", not "new".
 
+### F3 pushes with lift, `wt6` / `kt6` / `st6` (script [`../../code/f3_push.sh`](../../code/f3_push.sh), data [`results/summary-f3-push.jsonl`](results/summary-f3-push.jsonl))
+
+Starts: best ZT schemes (`field=` rewritten to F3), 2880 walks, P1000 PD4 S4, 60 s kernel time each, `--harvest-every 5`.
+
+| format | harvest rank | best F3 rank | lifts tested (rank: lifted / not) | verified result |
+|---|---:|---:|---|---|
+| `wt6` | 68 | 68 | 68: 39 / 140 | **rank 68 over Q** ([`results/wt6_r68_q.scheme.txt`](results/wt6_r68_q.scheme.txt), nnz = 772, denominators up to 512; previous ZT 69) |
+| `kt6` | 57 | 57 | 57: 2,295 / 6,091 | rank 57 over Z with integer coefficients ([`results/kt6_r57_q.scheme.txt`](results/kt6_r57_q.scheme.txt), nnz = 544); equals our ZT 57, no gain |
+| `st6` (4 seeds 11-14) | 62 | 63 each | none (no scheme of rank <= 62 seen) | no improvement over 63 |
+
+Both schemes were re-checked with `code/verify_struct_zt.py` (extended to `kt`/`wt`, built from the structure definition; 0 mismatches). The F3 search found no `st6` rank below 63 in 4 x 60 s.
+
 ## Operational note: GPU idle gap with `--harvest` (RTX 4070 Ti, `ut6` F2, 30 s each)
 
 Prompted by a 4090 run showing ~87% GPU utilisation instead of ~100%. Script: [`../../code/gap_ab.sh`](../../code/gap_ab.sh); data: [`results/summary-gap-ab.jsonl`](results/summary-gap-ab.jsonl). Gap = (`seconds` - `kernel_seconds`) per launch (`--launch-steps 50000`).

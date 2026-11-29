@@ -3,7 +3,7 @@
 
 Accepts ZT text (strings over +,-,0) and exact rational `_q` text (comma-separated fractions, factors split by `|`).
 
-Usage: verify_struct_zt.py OP N SCHEME.txt     (OP in ut, gt, st, uu)
+Usage: verify_struct_zt.py OP N SCHEME.txt     (OP in ut, gt, st, kt, wt, uu)
 Tensor (flip-cpd generator.py convention): T[alpha, beta, gamma] = sum over j of
   sign(alpha-entry (i,j)) * sign(beta-entry (k,j)) for i <= k, gamma = packed upper index of (i,k).
 Built here from the matrix definition only (no fmm code)."""
@@ -17,18 +17,30 @@ def build(op, n):
     T = {}
     def add(a, b, c, v):
         T[(a, b, c)] = T.get((a, b, c), 0) + v
-    if op in ("ut", "gt", "st"):
+    if op in ("ut", "gt", "st", "kt", "wt"):
+        kind = op[0]
+        def pol(r, c):
+            """(parameter index, sign) of entry (r, c) of X, or None when structurally zero."""
+            lo, hi = min(r, c), max(r, c)
+            if kind == "g":
+                return r * n + c, 1
+            if kind == "u":
+                return (sym(r, c), 1) if c >= r else None
+            if kind == "s":
+                return sym(lo, hi), 1
+            if kind == "w":
+                return sym(lo, hi), (1 if r <= c else -1)
+            if kind == "k":
+                if r == c:
+                    return None
+                return lo * (2 * n - lo - 1) // 2 + (hi - lo - 1), (1 if r < c else -1)
         for i in range(n):
             for k in range(i, n):
                 for j in range(n):
-                    if op == "gt":
-                        a, b = i * n + j, k * n + j
-                    elif op == "ut":
-                        if j < i or j < k: continue
-                        a, b = sym(i, j), sym(k, j)
-                    else:
-                        a, b = sym(i, j), sym(k, j)
-                    add(a, b, sym(i, k), 1)
+                    pa, pb = pol(i, j), pol(k, j)
+                    if pa is None or pb is None:
+                        continue
+                    add(pa[0], pb[0], sym(i, k), pa[1] * pb[1])
     elif op == "uu":
         for i in range(n):
             for j in range(i, n):
