@@ -1,0 +1,12 @@
+{
+  "run_id": "20261129T0915Z-octonion-r24-attack",
+  "purpose": "Multi-orbit GPU F3 + 3-adic Hensel lift attack on octonion multiplication (T_O) targeting rank <= 24 over Q (beating Jain's August 2026 certified real upper bound of 25, arXiv:2608.16649).",
+  "starts": "16 maximally diverse liftable rank-25 F3 schemes selected from the 472 exact Q-lifted schemes found in 20261129T0855Z (spanning 304 distinct factor-weight signatures, bud counts 2..5, nnz 293..330).",
+  "tuning_on_4070ti": {
+    "T1": "plateau=100, plus-denom=4, slack=6 (slots=1, 64 regs, 8 blk/SM): 850M flips/s, 118.7k resets in 30s",
+    "T2": "plateau=200, plus-denom=2, slack=10 (slots=2, 72 regs, 7 blk/SM): 847M flips/s, 210.2k resets in 30s",
+    "T3": "plateau=50, plus-denom=0, slack=6 (slots=1, 64 regs, 8 blk/SM): 849M flips/s, 235.6k resets in 30s"
+  },
+  "script": "code/octonion_r24_attack.sh",
+  "target_hardware": "gpu-new (NVIDIA GeForce RTX 4090, 128 SMs, 4096 walks for T1 = 1.000 wave, 3584 walks for T2 = 1.000 wave)"
+}
