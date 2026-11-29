@@ -649,14 +649,24 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       if (lane == 0) f = *reinterpret_cast<volatile int*>(st.found);
       if (__shfl_sync(kFull, f, 0)) break;
     }
-    if (!kCompact && shuffle && (step & 1023u) == 1023u) {
+    if (shuffle && (step & 1023u) == 1023u) {
       const uint32_t r = xs(ws);
-      const int ss = static_cast<int>((static_cast<unsigned long long>(r & 0xffffu) * S) >> 16);
       const int m = 1 + static_cast<int>(((r >> 16) * 31u) >> 16);
-      const Tri<F> v = t.term(ss);
-      const Tri<F> u{__shfl_xor_sync(kFull, v.a, m), __shfl_xor_sync(kFull, v.b, m), __shfl_xor_sync(kFull, v.c, m)};
-      t.put_term(ss, u);
-      live = (live & ~(1u << ss)) | (static_cast<uint32_t>((u.a | u.b | u.c) != 0) << ss);
+      if constexpr (kCompact) {
+        const int nl = __popc(live);
+        const int nlp = __shfl_xor_sync(kFull, nl, m);
+        const int mn = nl < nlp ? nl : nlp;
+        const int ss = mn > 0 ? static_cast<int>((static_cast<unsigned long long>(r & 0xffffu) * mn) >> 16) : 0;
+        const Tri<F> v = mn > 0 ? t.term(ss) : Tri<F>{0, 0, 0};
+        const Tri<F> u{__shfl_xor_sync(kFull, v.a, m), __shfl_xor_sync(kFull, v.b, m), __shfl_xor_sync(kFull, v.c, m)};
+        if (mn > 0) t.put_term(ss, u);
+      } else {
+        const int ss = static_cast<int>((static_cast<unsigned long long>(r & 0xffffu) * S) >> 16);
+        const Tri<F> v = t.term(ss);
+        const Tri<F> u{__shfl_xor_sync(kFull, v.a, m), __shfl_xor_sync(kFull, v.b, m), __shfl_xor_sync(kFull, v.c, m)};
+        t.put_term(ss, u);
+        live = (live & ~(1u << ss)) | (static_cast<uint32_t>((u.a | u.b | u.c) != 0) << ss);
+      }
     }
     bool flipped = false;
     int dc = cyclic ? static_cast<int>(below(ws, 3)) : 0;
@@ -1070,13 +1080,6 @@ int fg_create(const FgParams* params, const uint64_t* start, uint32_t start_rank
     delete h;
     return 1;
   }
-#ifdef FMM_COMPACT
-  if ((h->p.flags & kShuffle) && (h->p.flags & kSmem)) {
-    snprintf(g_err, sizeof g_err, "lane shuffle (flags bit 4) breaks slot compaction; not available with shared memory in FMM_COMPACT builds");
-    delete h;
-    return 1;
-  }
-#endif
   if (h->p.plateau >= (1ULL << 32)) {
     snprintf(g_err, sizeof g_err, "--plateau must be < 2^32 (32-bit in-kernel counter)");
     delete h;

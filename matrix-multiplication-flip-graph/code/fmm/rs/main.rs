@@ -270,6 +270,7 @@ struct Opts {
     flags: u32,
     pool_delta: usize,
     pool_every: u64,
+    islands: usize,
     ring: Ring,
     harvest: usize,
     harvest_every: u64,
@@ -296,6 +297,7 @@ fn parse_opts(args: &[String]) -> Opts {
         flags: 1,
         pool_delta: 0,
         pool_every: 1,
+        islands: 1,
         ring: Ring::F2,
         harvest: 0,
         harvest_every: 1,
@@ -327,6 +329,7 @@ fn parse_opts(args: &[String]) -> Opts {
             "--flags" => o.flags = num(val()) as u32,
             "--pool-delta" => o.pool_delta = num(val()) as usize,
             "--pool-every" => o.pool_every = num(val()),
+            "--islands" => o.islands = num(val()).max(1) as usize,
             "--harvest" => o.harvest = num(val()) as usize,
             "--harvest-every" => o.harvest_every = num(val()).max(1),
             "--lift-threads" => o.lift_threads = num(val()).max(1) as usize,
@@ -685,12 +688,20 @@ fn gpu_main(args: &[String]) {
         launches += 1;
         if o.pool_delta > 0 && launches % o.pool_every == 0 {
             let br = g.best_ranks().unwrap_or_else(|e| die(e));
-            let gmin = *br.iter().min().unwrap();
-            let elites: Vec<i32> = (0..br.len() as i32).filter(|&w| br[w as usize] == gmin).collect();
-            let pairs: Vec<(i32, i32)> = (0..br.len() as i32)
-                .filter(|&w| br[w as usize] as usize > gmin as usize + o.pool_delta)
-                .map(|w| (w, elites[pool_rng.below(elites.len())]))
-                .collect();
+            let n = br.len();
+            let k = o.islands.min(n).max(1);
+            let mut pairs: Vec<(i32, i32)> = Vec::new();
+            for isl in 0..k {
+                let lo = isl * n / k;
+                let hi = (isl + 1) * n / k;
+                let lmin = *br[lo..hi].iter().min().unwrap();
+                let elites: Vec<i32> = (lo..hi).filter(|&w| br[w] == lmin).map(|w| w as i32).collect();
+                for w in lo..hi {
+                    if br[w] as usize > lmin as usize + o.pool_delta {
+                        pairs.push((w as i32, elites[pool_rng.below(elites.len())]));
+                    }
+                }
+            }
             pool_copies += pairs.len() as u64;
             g.copy_walks(&pairs).unwrap_or_else(|e| die(e));
         }
@@ -751,12 +762,12 @@ fn gpu_main(args: &[String]) {
     let ki = g.kernel_info();
     println!(
         "{{\"cmd\":\"gpu\",\"ring\":\"{}\",\"format\":\"{}\",\"start_rank\":{},\"best_rank\":{},\"target\":{},\"time_to_target_s\":{},\"seconds\":{:.3},\
-\"kernel_seconds\":{:.3},\"launches\":{},\"walks\":{},\"slots\":{},\"probes\":{},\"plateau\":{},\"plus_denom\":{},\"slack\":{},\"flags\":{},\"pool_delta\":{},\"pool_every\":{},\"pool_copies\":{},\"seed\":{},\
+\"kernel_seconds\":{:.3},\"launches\":{},\"walks\":{},\"slots\":{},\"probes\":{},\"plateau\":{},\"plus_denom\":{},\"slack\":{},\"flags\":{},\"pool_delta\":{},\"pool_every\":{},\"islands\":{},\"pool_copies\":{},\"seed\":{},\
 \"flips\":{},\"misses\":{},\"plus\":{},\"resets\":{},\"reductions\":{},\"groups\":{},\"flips_per_s\":{:.0},\"steps_per_s\":{:.0},\"stopped_by_file\":{stopped},\
 \"regs\":{},\"blocks_per_sm\":{},\"warps_per_block\":{},\"sms\":{},\"smem_per_block\":{},\"waves\":{:.3}{harvest_json}}}",
         start.ring.name(), start.fmt, start.rank(), best, o.target,
         time_to_target.map_or("null".to_string(), |t| format!("{t:.3}")),
-        el, ks, launches, o.walks, g.slots, p.probes, p.plateau, p.plus_denom, p.slack, p.flags, o.pool_delta, o.pool_every, pool_copies, o.seed,
+        el, ks, launches, o.walks, g.slots, p.probes, p.plateau, p.plus_denom, p.slack, p.flags, o.pool_delta, o.pool_every, o.islands, pool_copies, o.seed,
         c.flips, c.misses, c.plus, c.resets, c.reductions, c.groups,
         c.flips as f64 / ks, (c.flips + c.misses) as f64 / ks,
         ki[0], ki[1], ki[2], ki[3], ki[4],

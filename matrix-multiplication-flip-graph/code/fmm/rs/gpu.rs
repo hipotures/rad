@@ -349,7 +349,7 @@ mod tests {
         let neg = |u: u64| (u >> 32) | (u << 32);
         let zeq = |u: u64, v: u64| if u == v { 1 } else if u == neg(v) { -1 } else { 0 };
         let ternary_sum = |u: u64, v: u64| ((u as u32 & v as u32) | ((u >> 32) as u32 & (v >> 32) as u32)) == 0;
-        for (fmt, flags) in [((4, 4, 4), 9u32), ((4, 4, 5), 9), ((3, 4, 5), 13), ((4, 4, 4), 1)] {
+        for (fmt, flags) in [((4, 4, 4), 9u32), ((4, 4, 5), 9), ((3, 4, 5), 13), ((4, 4, 4), 1), ((4, 4, 4), 29)] {
             let f = Format::new(fmt.0, fmt.1, fmt.2).unwrap();
             let mut g = GpuSearch::new(&Scheme::naive_in(f, Ring::ZT), GpuParams { flags, ..params(0, 2000, 0) }).unwrap();
             for _ in 0..4 {
@@ -392,10 +392,10 @@ mod tests {
 
     #[test]
     fn gpu_f3_schemes_are_valid() {
-        for fmt in [Format::new(3, 3, 3).unwrap(), Format::Octonion] {
+        for (fmt, flags) in [(Format::new(3, 3, 3).unwrap(), 9u32), (Format::Octonion, 9), (Format::Octonion, 29)] {
             let start = Scheme::naive_in(fmt, Ring::F3);
-            let mut g = GpuSearch::new(&start, GpuParams { flags: 9, ..params(0, 200, 4) }).unwrap();
-            let r = g.step(2000).unwrap();
+            let mut g = GpuSearch::new(&start, GpuParams { flags, ..params(0, 200, 4) }).unwrap();
+            let r = g.step(5000).unwrap();
             assert!(r.counters.flips > 0);
             for w in 0..8 {
                 let s = g.best_scheme(w).unwrap();
