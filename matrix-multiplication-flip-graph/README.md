@@ -47,6 +47,8 @@ Stage 2 in progress: GPU search over {-1,0,1} and lifting from F2 to Z for the g
   independently verified by `code/verify_octonion_q.py`) uses only the 7 values `{-2, -1, -1/2, 0, 1/2, 1, 2}`
   and 295 nonzeros — closing the gap from Cariow–Cariowa's explicit 30 down to Jain's certified real 25.
   No rank 24 appeared in 91.7e9 `F3` flips from one liftable rank-25 start.
+* **Octonion rank-24 attack (negative)** ([run 20261129T0915Z](runs/20261129T0915Z-octonion-r24-attack/report.md)):
+  16 diverse liftable rank-25 starts x 120 s on RTX 4090 (`F3` + `--harvest 24`, 3.46e12 flips): best rank stayed **25** in every run; no rank <= 24 `F3` scheme was observed. Negative for the tested starts/policies only.
 * **Structured 6x6 upper-triangular product `uu6`** ([run 20261129T0925Z](runs/20261129T0925Z-structured-uu6/report.md)):
   `Format::UpperTri(n)` (`uuN`) added to `fmm`. Calibrated on `uu5` (matches published ISSAC 2026 record **32** in 0.54 s F2 / 1.96 s ZT).
   On uncharted `uu6` (naive 56, block `2x(3x3)` bound 54), `F2` + 2-adic ternary lifting on RTX 4070 Ti produced **2,978** exact `Z_T = {-1,0,1}` schemes of **rank 50** over `Z` (cleanest [`uu6_r50_zt.scheme.txt`](runs/20261129T0925Z-structured-uu6/results/uu6_r50_zt.scheme.txt), `nnz = 435`, independently verified over all 9,261 tensor entries).
