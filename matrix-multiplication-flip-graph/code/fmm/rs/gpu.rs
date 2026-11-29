@@ -79,15 +79,31 @@ impl GpuSearch {
             Ring::ZT => 1,
             Ring::F3 => 2,
         };
-        if start.ring.is_signed() && big {
-            return Err(format!("{} search needs at most 32 entries per mode ({})", start.ring.name(), start.fmt));
-        }
-        p.wide = u32::from(big && start.ring == Ring::F2);
-        // The CPU walker reduces F2 schemes; ZT starts are used as given (the naive scheme is reduced).
-        let reduced = if start.ring == Ring::F2 { Walker::new(start, 0).terms } else { start.terms.clone() };
-        let flat: Vec<u64> = reduced.iter().flatten().copied().collect();
+        p.wide = u32::from(big);
+        let (flat, start_rank): (Vec<u64>, u32) = if start.ring == Ring::F2 {
+            let reduced = Walker::new(start, 0).terms;
+            let r = reduced.len() as u32;
+            (reduced.iter().flatten().copied().collect(), r)
+        } else if big {
+            let mut v = Vec::with_capacity(start.rank() * 6);
+            for (pos, neg) in start.terms.iter().zip(&start.neg) {
+                for c in 0..3 {
+                    v.push(pos[c]);
+                    v.push(neg[c]);
+                }
+            }
+            (v, start.rank() as u32)
+        } else {
+            let mut v = Vec::with_capacity(start.rank() * 3);
+            for (pos, neg) in start.terms.iter().zip(&start.neg) {
+                for c in 0..3 {
+                    v.push((pos[c] as u32 as u64) | ((neg[c] as u32 as u64) << 32));
+                }
+            }
+            (v, start.rank() as u32)
+        };
         let mut h = std::ptr::null_mut();
-        if unsafe { fg_create(&p, flat.as_ptr(), reduced.len() as u32, &mut h) } != 0 {
+        if unsafe { fg_create(&p, flat.as_ptr(), start_rank, &mut h) } != 0 {
             return Err(err());
         }
         let slots = unsafe { fg_slots(h) } as usize;
@@ -138,7 +154,36 @@ impl GpuSearch {
         let per = self.slots * 3 * 32;
         let cells = self.walks * per;
         let mut ranks = vec![0i32; self.walks];
-        let words: Vec<u64> = if unsafe { fg_word_bytes(self.h) } == 8 {
+        let wb = unsafe { fg_word_bytes(self.h) };
+        let mut out = Vec::with_capacity(self.walks);
+        if wb == 16 {
+            let mut words = vec![0u64; cells * 2];
+            if unsafe { fg_get_all(self.h, best as i32, words.as_mut_ptr().cast(), ranks.as_mut_ptr()) } != 0 {
+                return Err(err());
+            }
+            for w in 0..self.walks {
+                let base = &words[w * per * 2..(w + 1) * per * 2];
+                let (mut terms, mut neg) = (Vec::new(), Vec::new());
+                for slot in 0..self.slots {
+                    for lane in 0..32 {
+                        let (mut tp, mut tn) = ([0u64; 3], [0u64; 3]);
+                        for c in 0..3 {
+                            let idx = ((slot * 3 + c) * 32 + lane) * 2;
+                            tp[c] = base[idx];
+                            tn[c] = base[idx + 1];
+                        }
+                        if tp.iter().chain(&tn).any(|&x| x != 0) {
+                            terms.push(tp);
+                            neg.push(tn);
+                        }
+                    }
+                }
+                debug_assert_eq!(terms.len(), ranks[w] as usize);
+                out.push(Scheme { fmt: self.fmt, ring: self.ring, terms, neg });
+            }
+            return Ok(out);
+        }
+        let words: Vec<u64> = if wb == 8 {
             let mut v = vec![0u64; cells];
             if unsafe { fg_get_all(self.h, best as i32, v.as_mut_ptr().cast(), ranks.as_mut_ptr()) } != 0 {
                 return Err(err());
@@ -151,33 +196,55 @@ impl GpuSearch {
             }
             v.into_iter().map(u64::from).collect()
         };
-        let mut out = Vec::with_capacity(self.walks);
         for w in 0..self.walks {
             let base = &words[w * per..(w + 1) * per];
-            let mut terms = Vec::new();
+            let (mut terms, mut neg) = (Vec::new(), Vec::new());
             for slot in 0..self.slots {
                 for lane in 0..32 {
                     let t = [0, 1, 2].map(|c| base[(slot * 3 + c) * 32 + lane]);
                     if t.iter().any(|&x| x != 0) {
-                        terms.push(t);
+                        if self.ring.is_signed() {
+                            terms.push([t[0] as u32 as u64, t[1] as u32 as u64, t[2] as u32 as u64]);
+                            neg.push([(t[0] >> 32) as u32 as u64, (t[1] >> 32) as u32 as u64, (t[2] >> 32) as u32 as u64]);
+                        } else {
+                            terms.push(t);
+                        }
                     }
                 }
             }
             debug_assert_eq!(terms.len(), ranks[w] as usize);
-            out.push(Scheme { fmt: self.fmt, ring: self.ring, terms });
+            out.push(Scheme { fmt: self.fmt, ring: self.ring, terms, neg });
         }
         Ok(out)
     }
 
     pub fn best_scheme(&self, walk: i32) -> Result<Scheme, String> {
         let cap = 32 * self.slots as u32;
-        let mut buf = vec![0u64; 3 * cap as usize];
+        let wb = unsafe { fg_word_bytes(self.h) };
+        let stride = if wb == 16 { 6 } else { 3 };
+        let mut buf = vec![0u64; stride * cap as usize];
         let mut n = 0u32;
         if unsafe { fg_get_best(self.h, walk, buf.as_mut_ptr(), cap, &mut n) } != 0 {
             return Err(err());
         }
-        let terms: Vec<Term> = buf[..3 * n as usize].chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
-        Ok(Scheme { fmt: self.fmt, ring: self.ring, terms })
+        if wb == 16 {
+            let (mut terms, mut neg) = (Vec::with_capacity(n as usize), Vec::with_capacity(n as usize));
+            for c in buf[..6 * n as usize].chunks(6) {
+                terms.push([c[0], c[2], c[4]]);
+                neg.push([c[1], c[3], c[5]]);
+            }
+            Ok(Scheme { fmt: self.fmt, ring: self.ring, terms, neg })
+        } else if self.ring.is_signed() {
+            let (mut terms, mut neg) = (Vec::with_capacity(n as usize), Vec::with_capacity(n as usize));
+            for c in buf[..3 * n as usize].chunks(3) {
+                terms.push([c[0] as u32 as u64, c[1] as u32 as u64, c[2] as u32 as u64]);
+                neg.push([(c[0] >> 32) as u32 as u64, (c[1] >> 32) as u32 as u64, (c[2] >> 32) as u32 as u64]);
+            }
+            Ok(Scheme { fmt: self.fmt, ring: self.ring, terms, neg })
+        } else {
+            let terms: Vec<Term> = buf[..3 * n as usize].chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
+            Ok(Scheme { fmt: self.fmt, ring: self.ring, terms, neg: Vec::new() })
+        }
     }
 }
 
@@ -346,9 +413,9 @@ mod tests {
     /// merge (the kernel's rule: u_k += s_i s_j q_k on the remaining mode k) stays ternary.
     #[test]
     fn gpu_zt_settle_invariant_holds() {
-        let neg = |u: u64| (u >> 32) | (u << 32);
-        let zeq = |u: u64, v: u64| if u == v { 1 } else if u == neg(v) { -1 } else { 0 };
-        let ternary_sum = |u: u64, v: u64| ((u as u32 & v as u32) | ((u >> 32) as u32 & (v >> 32) as u32)) == 0;
+        let zneg = |(p, n): (u64, u64)| (n, p);
+        let zeq = |u: (u64, u64), v: (u64, u64)| if u == v { 1 } else if u == zneg(v) { -1 } else { 0 };
+        let ternary_sum = |u: (u64, u64), v: (u64, u64)| ((u.0 & v.0) | (u.1 & v.1)) == 0;
         for (fmt, flags) in [((4, 4, 4), 9u32), ((4, 4, 5), 9), ((3, 4, 5), 13), ((4, 4, 4), 1), ((4, 4, 4), 29)] {
             let f = Format::new(fmt.0, fmt.1, fmt.2).unwrap();
             let mut g = GpuSearch::new(&Scheme::naive_in(f, Ring::ZT), GpuParams { flags, ..params(0, 2000, 0) }).unwrap();
@@ -357,18 +424,18 @@ mod tests {
             }
             for sch in g.all_schemes(false).unwrap() {
                 sch.verify().unwrap_or_else(|e| panic!("{f} flags {flags}: {e}"));
-                for (i, q) in sch.terms.iter().enumerate() {
-                    assert!(q.iter().all(|&x| x != 0), "{f} flags {flags}: zero factor");
-                    for u in &sch.terms[i + 1..] {
+                let items: Vec<[(u64, u64); 3]> = sch.terms.iter().zip(&sch.neg).map(|(p, n)| [(p[0], n[0]), (p[1], n[1]), (p[2], n[2])]).collect();
+                for (i, q) in items.iter().enumerate() {
+                    assert!(q.iter().all(|&(p, n)| (p | n) != 0), "{f} flags {flags}: zero factor");
+                    for u in &items[i + 1..] {
                         let sg = [zeq(u[0], q[0]), zeq(u[1], q[1]), zeq(u[2], q[2])];
                         if sg.iter().filter(|&&x| x != 0).count() < 2 {
                             continue;
                         }
                         let k = if sg[0] == 0 { 0 } else if sg[1] == 0 { 1 } else { 2 };
                         let sig = (0..3).filter(|&j| j != k).map(|j| sg[j]).product::<i32>();
-                        let add = if sig > 0 { q[k] } else { neg(q[k]) };
-                        // both orders are scanned by the kernel; either mergeable direction is a violation
-                        let add2 = if sig > 0 { u[k] } else { neg(u[k]) };
+                        let add = if sig > 0 { q[k] } else { zneg(q[k]) };
+                        let add2 = if sig > 0 { u[k] } else { zneg(u[k]) };
                         assert!(!ternary_sum(u[k], add) && !ternary_sum(q[k], add2), "{f} flags {flags}: mergeable pair left");
                     }
                 }
@@ -411,6 +478,27 @@ mod tests {
                 assert_eq!(s.ring, Ring::F3);
                 s.verify().unwrap();
             }
+        }
+    }
+
+    #[test]
+    fn gpu_wide_signed_schemes_are_valid() {
+        for (name, ring, flags) in [("uw6", Ring::ZT, 29u32), ("uk6", Ring::ZT, 9), ("uw6", Ring::F3, 9), ("kk6", Ring::F3, 29)] {
+            let f = Format::parse(name).unwrap();
+            let start = Scheme::naive_in(f, ring);
+            let mut g = GpuSearch::new(&start, GpuParams { walks: 32, flags, ..params(0, 200, 4) }).unwrap();
+            let r = g.step(5_000).unwrap();
+            assert!(r.counters.flips > 0, "{name} {ring:?}: expected flips");
+            for w in [0, 7, r.best_walk] {
+                let s = g.best_scheme(w).unwrap();
+                assert_eq!(s.ring, ring);
+                s.verify().unwrap_or_else(|e| panic!("{name} {ring:?} walk {w}: {e}"));
+            }
+            let all = g.all_schemes(true).unwrap();
+            assert_eq!(all.len(), 32);
+            all[0].verify().unwrap();
+            g.copy_walks(&[(1, 0)]).unwrap();
+            assert_eq!(g.best_scheme(1).unwrap().rank(), g.best_scheme(0).unwrap().rank());
         }
     }
 }

@@ -133,10 +133,10 @@ pub fn f3_support_lift(s: &Scheme) -> F3LiftResult {
         out.max_den = 1;
         let dims = s.fmt.dims();
         let mut q = Vec::with_capacity(s.rank());
-        for &[a, b, c] in &s.terms {
-            let va = (0..dims[0]).map(|i| (zt::coef(a, i) as i64, 1)).collect();
-            let vb = (0..dims[1]).map(|i| (zt::coef(b, i) as i64, 1)).collect();
-            let vc = (0..dims[2]).map(|i| (zt::coef(c, i) as i64, 1)).collect();
+        for (&[pa, pb, pc], &[na, nb, nc]) in s.terms.iter().zip(&s.neg) {
+            let va = (0..dims[0]).map(|i| (zt::coef(pa, na, i) as i64, 1)).collect();
+            let vb = (0..dims[1]).map(|i| (zt::coef(pb, nb, i) as i64, 1)).collect();
+            let vc = (0..dims[2]).map(|i| (zt::coef(pc, nc, i) as i64, 1)).collect();
             q.push([va, vb, vc]);
         }
         out.rational = Some(q);
@@ -149,15 +149,15 @@ pub fn f3_support_lift(s: &Scheme) -> F3LiftResult {
     let mut a = vec![0i128; da * r];
     let mut b = vec![0i128; db * r];
     let mut c = vec![0i128; dc * r];
-    for (t, &[ta, tb, tc]) in s.terms.iter().enumerate() {
+    for (t, (&[pa, pb, pc], &[na, nb, nc])) in s.terms.iter().zip(&s.neg).enumerate() {
         for i in 0..da {
-            a[i * r + t] = zt::coef(ta, i) as i128;
+            a[i * r + t] = zt::coef(pa, na, i) as i128;
         }
         for j in 0..db {
-            b[j * r + t] = zt::coef(tb, j) as i128;
+            b[j * r + t] = zt::coef(pb, nb, j) as i128;
         }
         for k in 0..dc {
-            c[k * r + t] = zt::coef(tc, k) as i128;
+            c[k * r + t] = zt::coef(pc, nc, k) as i128;
         }
     }
 
@@ -511,23 +511,10 @@ mod tests {
         // Exact Strassen <2,2,2>:7 with term 0 scaled by (2, 1/2, 1):
         // mod 3, 2 == -1 and 1/2 == 2 == -1, so its F3 reduction is NOT valid over Z as Z_T,
         // but 3-adic support-preserving Hensel lifting recovers an exact Q scheme!
-        let z = |p: &[usize], n: &[usize]| {
-            zt::pack(p.iter().fold(0, |a, &i| a | 1 << i), n.iter().fold(0, |a, &i| a | 1 << i))
-        };
-        let terms = vec![
-            // term 0: (-A11 - A22)(-B11 - B22)(C11 + C22) --Wait: (-1)*(-1) = +1 mod 3 AND over Z!
-            // Instead flip sign of ONE factor by 2: (2*(A11+A22))*(1/2*(B11+B22)) -> mod 3 both are -(A11+A22), -(B11+B22)
-            // That's still valid over Z; instead use 1/2 + 1/2 = 1: split M1 into two half-terms? No, keep rank 7:
-            // Use (A11+A22) + (A21+A22) = A11+A21+2*A22 -> mod 3 that's +1,+1,-1 (not Z_T!).
-            // Do a genuine Z[1/2] basis change: M1=(A11+A22)(B11+B22), M2=(A21+A22)B11;
-            // replace with M1' = (A11 + A21 + 2*A22)(B11 + B22) and M2' = (A21 + A22)(-B22)... wait:
-            // (A11+A22)(B11+B22) + (A21+A22)B11 = (A11+A21+2*A22)(B11+B22) - (A21+A22)B22
-            // Only works if C1 == C2! In Strassen, C1=(1,0,0,1), C2=(0,0,1,-1) -- different.
-            // Instead use term 0 scaled by 2 in A, 2 in B, 1/4 in C: mod 3 -> (-A)(-B)(+C), still valid over Z.
-            // To make residual_z != 0 while valid mod 3, use 4*M1 = (2A)(2B)(C) - 3*M1? No, just use 1/2 in A and 2 in B on
-            // two terms sharing C? Even simpler: 3-adic lift of (A11+A22)(B11+B22) with A0 += 3*A0? No, mod 3 is unchanged.
-            // Use a real Z[1/2] scheme: <2,2,2> rank 8 where C00 = 1/2*(a0+a1)*(b0+b2) + 1/2*(a0-a1)*(b0-b2) + ...
-            // i.e. polarize a0*b0 + a1*b2 = 1/2*(a0+a1)*(b0+b2) + 1/2*(a0-a1)*(b0-b2) (mod 3: -1*(a0+a1)*(b0+b2) - 1*(a0-a1)*(b0-b2))!
+        let m = |v: &[usize]| v.iter().fold(0u64, |a, &i| a | 1u64 << i);
+        let z = |p: &[usize], n: &[usize]| (m(p), m(n));
+        let pairs = vec![
+            // polarize a0*b0 + a1*b2 = 1/2*(a0+a1)*(b0+b2) + 1/2*(a0-a1)*(b0-b2) (mod 3: -1*(a0+a1)*(b0+b2) - 1*(a0-a1)*(b0-b2))!
             [z(&[0, 1], &[]), z(&[0, 2], &[]), z(&[], &[0])],   // -(a0+a1)(b0+b2) c0  (true coeff 1/2 = -1 mod 3)
             [z(&[0], &[1]), z(&[0], &[2]), z(&[], &[0])],       // -(a0-a1)(b0-b2) c0  (true coeff 1/2 = -1 mod 3)
             [z(&[0], &[]), z(&[1], &[]), z(&[1], &[])],         // a0 b1 c1
@@ -537,7 +524,9 @@ mod tests {
             [z(&[2], &[]), z(&[1], &[]), z(&[3], &[])],         // a2 b1 c3
             [z(&[3], &[]), z(&[3], &[]), z(&[3], &[])],         // a3 b3 c3
         ];
-        let s = Scheme { fmt: Format::new(2, 2, 2).unwrap(), ring: Ring::F3, terms };
+        let terms = pairs.iter().map(|t| [t[0].0, t[1].0, t[2].0]).collect();
+        let neg = pairs.iter().map(|t| [t[0].1, t[1].1, t[2].1]).collect();
+        let s = Scheme { fmt: Format::new(2, 2, 2).unwrap(), ring: Ring::F3, terms, neg };
         s.verify().unwrap();
         assert_ne!(s.residual_z(), 0); // NOT valid over Z as Z_T!
         let r = f3_support_lift(&s);

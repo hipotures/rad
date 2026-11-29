@@ -365,45 +365,36 @@ impl Ring {
 pub struct Scheme {
     pub fmt: Format,
     pub ring: Ring,
+    /// For `Ring::F2`: entry bitmasks. For `Ring::ZT` / `Ring::F3`: `+1` entry bitmasks.
     pub terms: Vec<Term>,
+    /// Empty for `Ring::F2`. For `Ring::ZT` / `Ring::F3`: `-1` entry bitmasks (same length as `terms`).
+    pub neg: Vec<Term>,
 }
 
-/// Packed ternary factor helpers.
+/// Signed ternary factor helpers (up to 64 entries per mode: separate `pos` and `neg` u64 masks).
 pub mod zt {
-    #[inline]
-    pub fn pos(u: u64) -> u32 {
-        u as u32
-    }
-    #[inline]
-    pub fn neg(u: u64) -> u32 {
-        (u >> 32) as u32
-    }
-    #[inline]
-    pub fn pack(pos: u32, neg: u32) -> u64 {
-        pos as u64 | (neg as u64) << 32
-    }
     /// Coefficient at entry i (-1, 0 or 1).
     #[inline]
-    pub fn coef(u: u64, i: usize) -> i32 {
-        ((pos(u) >> i) & 1) as i32 - ((neg(u) >> i) & 1) as i32
+    pub fn coef(p: u64, n: u64, i: usize) -> i32 {
+        ((p >> i) & 1) as i32 - ((n >> i) & 1) as i32
     }
-    pub fn to_string(u: u64, len: usize) -> String {
-        (0..len).map(|i| match coef(u, i) { 1 => '+', -1 => '-', _ => '0' }).collect()
+    pub fn to_string(p: u64, n: u64, len: usize) -> String {
+        (0..len).map(|i| match coef(p, n, i) { 1 => '+', -1 => '-', _ => '0' }).collect()
     }
-    pub fn from_str(s: &str) -> Option<u64> {
-        let (mut p, mut n) = (0u32, 0u32);
+    pub fn from_str(s: &str) -> Option<(u64, u64)> {
+        let (mut p, mut n) = (0u64, 0u64);
         for (i, ch) in s.chars().enumerate() {
-            if i >= 32 {
+            if i >= 64 {
                 return None;
             }
             match ch {
-                '+' => p |= 1 << i,
-                '-' => n |= 1 << i,
+                '+' => p |= 1u64 << i,
+                '-' => n |= 1u64 << i,
                 '0' => {}
                 _ => return None,
             }
         }
-        Some(pack(p, n))
+        Some((p, n))
     }
 }
 
@@ -428,12 +419,16 @@ impl Scheme {
     /// The standard algorithm: one term per nonzero tensor entry.
     pub fn naive_in(fmt: Format, ring: Ring) -> Self {
         let mut terms = Vec::with_capacity(fmt.naive_rank());
+        let mut neg = if ring.is_signed() { Vec::with_capacity(fmt.naive_rank()) } else { Vec::new() };
         match fmt {
             Format::MatMul { m, n, p } => {
                 for i in 0..m {
                     for j in 0..n {
                         for k in 0..p {
                             terms.push([1u64 << (i * n + j), 1u64 << (j * p + k), 1u64 << (i * p + k)]);
+                            if ring.is_signed() {
+                                neg.push([0, 0, 0]);
+                            }
                         }
                     }
                 }
@@ -442,17 +437,17 @@ impl Scheme {
                 for i in 0..8 {
                     for j in 0..8 {
                         let k = i ^ j;
-                        let c = match ring {
-                            Ring::F2 => 1u64 << k,
-                            Ring::ZT | Ring::F3 => {
-                                if OCTO_SIGN[i][j] > 0 {
-                                    zt::pack(1 << k, 0)
-                                } else {
-                                    zt::pack(0, 1 << k)
-                                }
+                        if ring.is_signed() {
+                            if OCTO_SIGN[i][j] > 0 {
+                                terms.push([1u64 << i, 1u64 << j, 1u64 << k]);
+                                neg.push([0, 0, 0]);
+                            } else {
+                                terms.push([1u64 << i, 1u64 << j, 0]);
+                                neg.push([0, 0, 1u64 << k]);
                             }
-                        };
-                        terms.push([1u64 << i, 1u64 << j, c]);
+                        } else {
+                            terms.push([1u64 << i, 1u64 << j, 1u64 << k]);
+                        }
                     }
                 }
             }
@@ -461,28 +456,30 @@ impl Scheme {
                     for j in i..n {
                         for k in j..n {
                             terms.push([1u64 << ut_idx(n, i, j), 1u64 << ut_idx(n, j, k), 1u64 << ut_idx(n, i, k)]);
+                            if ring.is_signed() {
+                                neg.push([0, 0, 0]);
+                            }
                         }
                     }
                 }
             }
             Format::Struct(op, n) => {
                 for (a, b, c, sg) in op.entries(n) {
-                    let cc = match ring {
-                        Ring::F2 => 1u64 << c,
-                        Ring::ZT | Ring::F3 => {
-                            assert!(c < 32 && a < 32 && b < 32, "{fmt}: signed rings need at most 32 entries per mode");
-                            if sg > 0 { zt::pack(1 << c, 0) } else { zt::pack(0, 1 << c) }
+                    if ring.is_signed() {
+                        if sg > 0 {
+                            terms.push([1u64 << a, 1u64 << b, 1u64 << c]);
+                            neg.push([0, 0, 0]);
+                        } else {
+                            terms.push([1u64 << a, 1u64 << b, 0]);
+                            neg.push([0, 0, 1u64 << c]);
                         }
-                    };
-                    let (ua, ub) = match ring {
-                        Ring::F2 => (1u64 << a, 1u64 << b),
-                        _ => (zt::pack(1 << a, 0), zt::pack(1 << b, 0)),
-                    };
-                    terms.push([ua, ub, cc]);
+                    } else {
+                        terms.push([1u64 << a, 1u64 << b, 1u64 << c]);
+                    }
                 }
             }
         }
-        Scheme { fmt, ring, terms }
+        Scheme { fmt, ring, terms, neg }
     }
 
     pub fn rank(&self) -> usize {
@@ -542,19 +539,14 @@ impl Scheme {
     pub fn residual_signed(&self, mod3: bool) -> usize {
         let [da, db, dc] = self.fmt.dims();
         let mut t = vec![0i32; da * db * dc];
-        for &[a, b, c] in &self.terms {
-            for ia in 0..da {
-                let ca = zt::coef(a, ia);
-                if ca == 0 {
-                    continue;
-                }
-                for ib in 0..db {
-                    let cb = zt::coef(b, ib);
-                    if cb == 0 {
-                        continue;
-                    }
-                    for ic in 0..dc {
-                        t[(ia * db + ib) * dc + ic] += ca * cb * zt::coef(c, ic);
+        for (&[pa, pb, pc], &[na, nb, nc]) in self.terms.iter().zip(&self.neg) {
+            for ia in bits(pa | na) {
+                let ca = zt::coef(pa, na, ia);
+                for ib in bits(pb | nb) {
+                    let cab = ca * zt::coef(pb, nb, ib);
+                    let row = (ia * db + ib) * dc;
+                    for ic in bits(pc | nc) {
+                        t[row + ic] += cab * zt::coef(pc, nc, ic);
                     }
                 }
             }
@@ -606,18 +598,17 @@ impl Scheme {
     /// Full structural and Brent-equation check (over F2, mod 3 for F3, or exact Z for ZT).
     pub fn verify(&self) -> Result<(), String> {
         if self.ring.is_signed() {
-            let dims = self.fmt.dims();
-            if dims.iter().any(|&d| d > 32) {
-                return Err(format!("{} schemes need at most 32 entries per mode ({})", self.ring.name(), self.fmt));
+            if self.neg.len() != self.terms.len() {
+                return Err(format!("signed scheme neg length {} != terms length {}", self.neg.len(), self.terms.len()));
             }
-            for (t, term) in self.terms.iter().enumerate() {
+            let masks = self.fmt.masks();
+            for (t, (pos, neg)) in self.terms.iter().zip(&self.neg).enumerate() {
                 for d in 0..3 {
-                    let (p, n) = (zt::pos(term[d]), zt::neg(term[d]));
-                    let mask = if dims[d] == 32 { u32::MAX } else { (1u32 << dims[d]) - 1 };
+                    let (p, n) = (pos[d], neg[d]);
                     if p | n == 0 {
                         return Err(format!("term {t} has a zero factor"));
                     }
-                    if p & n != 0 || (p | n) & !mask != 0 {
+                    if p & n != 0 || (p | n) & !masks[d] != 0 {
                         return Err(format!("term {t} mode {d}: malformed signed factor"));
                     }
                 }
@@ -653,6 +644,7 @@ impl Scheme {
         let mut fmt = None;
         let mut ring = Ring::F2;
         let mut terms = Vec::new();
+        let mut neg = Vec::new();
         for (ln, line) in text.lines().enumerate() {
             let l = line.trim().trim_start_matches('#').trim();
             if let Some(s) = l.strip_prefix("shape=") {
@@ -669,20 +661,32 @@ impl Scheme {
             let Some((_, rest)) = l.split_once(':') else {
                 return Err(format!("line {}: expected `idx: hexA hexB hexC`", ln + 1));
             };
-            let v: Vec<u64> = rest
-                .split_whitespace()
-                .map(|h| match ring {
-                    Ring::F2 => u64::from_str_radix(h, 16).map_err(|e| format!("line {}: {e}", ln + 1)),
-                    Ring::ZT | Ring::F3 => zt::from_str(h).ok_or(format!("line {}: bad signed factor {h:?}", ln + 1)),
-                })
-                .collect::<Result<_, _>>()?;
-            if v.len() != 3 {
-                return Err(format!("line {}: expected three hex masks", ln + 1));
+            let parts: Vec<&str> = rest.split_whitespace().collect();
+            if parts.len() != 3 {
+                return Err(format!("line {}: expected three factors", ln + 1));
             }
-            terms.push([v[0], v[1], v[2]]);
+            match ring {
+                Ring::F2 => {
+                    let mut t = [0u64; 3];
+                    for (d, h) in parts.iter().enumerate() {
+                        t[d] = u64::from_str_radix(h, 16).map_err(|e| format!("line {}: {e}", ln + 1))?;
+                    }
+                    terms.push(t);
+                }
+                Ring::ZT | Ring::F3 => {
+                    let (mut tp, mut tn) = ([0u64; 3], [0u64; 3]);
+                    for (d, h) in parts.iter().enumerate() {
+                        let (p, n) = zt::from_str(h).ok_or(format!("line {}: bad signed factor {h:?}", ln + 1))?;
+                        tp[d] = p;
+                        tn[d] = n;
+                    }
+                    terms.push(tp);
+                    neg.push(tn);
+                }
+            }
         }
         let fmt = fmt.ok_or("no shape= line")?;
-        Ok(Scheme { fmt, ring, terms })
+        Ok(Scheme { fmt, ring, terms, neg })
     }
 
     pub fn to_text(&self, name: &str, source: &str) -> String {
@@ -693,15 +697,21 @@ impl Scheme {
             self.fmt
         );
         let dims = self.fmt.dims();
-        for (i, [a, b, c]) in self.terms.iter().enumerate() {
-            match self.ring {
-                Ring::F2 => s.push_str(&format!("{i}: {a:x} {b:x} {c:x}\n")),
-                Ring::ZT | Ring::F3 => s.push_str(&format!(
-                    "{i}: {} {} {}\n",
-                    zt::to_string(*a, dims[0]),
-                    zt::to_string(*b, dims[1]),
-                    zt::to_string(*c, dims[2])
-                )),
+        match self.ring {
+            Ring::F2 => {
+                for (i, [a, b, c]) in self.terms.iter().enumerate() {
+                    s.push_str(&format!("{i}: {a:x} {b:x} {c:x}\n"));
+                }
+            }
+            Ring::ZT | Ring::F3 => {
+                for (i, ([pa, pb, pc], [na, nb, nc])) in self.terms.iter().zip(&self.neg).enumerate() {
+                    s.push_str(&format!(
+                        "{i}: {} {} {}\n",
+                        zt::to_string(*pa, *na, dims[0]),
+                        zt::to_string(*pb, *nb, dims[1]),
+                        zt::to_string(*pc, *nc, dims[2])
+                    ));
+                }
             }
         }
         s
@@ -709,11 +719,21 @@ impl Scheme {
 
     /// Order-independent 64-bit fingerprint (for file names / deduplication of identical term sets).
     pub fn fingerprint(&self) -> u64 {
-        let mut terms = self.terms.clone();
-        terms.sort_unstable();
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-        for t in terms.iter().flatten() {
-            h = (h ^ t).wrapping_mul(0x0000_0100_0000_01B3).rotate_left(17);
+        if self.ring.is_signed() {
+            let mut pairs: Vec<(Term, Term)> = self.terms.iter().copied().zip(self.neg.iter().copied()).collect();
+            pairs.sort_unstable();
+            for (p, n) in pairs {
+                for v in p.into_iter().chain(n) {
+                    h = (h ^ v).wrapping_mul(0x0000_0100_0000_01B3).rotate_left(17);
+                }
+            }
+        } else {
+            let mut terms = self.terms.clone();
+            terms.sort_unstable();
+            for t in terms.iter().flatten() {
+                h = (h ^ t).wrapping_mul(0x0000_0100_0000_01B3).rotate_left(17);
+            }
         }
         h
     }
@@ -751,6 +771,7 @@ mod tests {
                 t(&[2, 0], &[0, 1], &[3]),
                 t(&[1, 3], &[2, 3], &[0]),
             ],
+            neg: Vec::new(),
         };
         s.verify().unwrap();
         let mut bad = s.clone();
@@ -761,13 +782,12 @@ mod tests {
     /// Strassen with its true signs is valid over Z; flipping one sign breaks it over Z but not mod 2.
     #[test]
     fn strassen_over_z() {
-        let z = |p: &[usize], n: &[usize]| {
-            zt::pack(p.iter().fold(0, |a, &i| a | 1 << i), n.iter().fold(0, |a, &i| a | 1 << i))
-        };
+        let m = |v: &[usize]| v.iter().fold(0u64, |a, &i| a | 1u64 << i);
+        let z = |p: &[usize], n: &[usize]| (m(p), m(n));
         // M1=(A11+A22)(B11+B22) M2=(A21+A22)B11 M3=A11(B12-B22) M4=A22(B21-B11)
         // M5=(A11+A12)B22 M6=(A21-A11)(B11+B12) M7=(A12-A22)(B21+B22)
         // C11=M1+M4-M5+M7 C12=M3+M5 C21=M2+M4 C22=M1-M2+M3+M6
-        let terms = vec![
+        let pairs = vec![
             [z(&[0, 3], &[]), z(&[0, 3], &[]), z(&[0, 3], &[])],
             [z(&[2, 3], &[]), z(&[0], &[]), z(&[2], &[3])],
             [z(&[0], &[]), z(&[1], &[3]), z(&[1, 3], &[])],
@@ -776,17 +796,20 @@ mod tests {
             [z(&[2], &[0]), z(&[0, 1], &[]), z(&[3], &[])],
             [z(&[1], &[3]), z(&[2, 3], &[]), z(&[0], &[])],
         ];
+        let terms: Vec<Term> = pairs.iter().map(|t| [t[0].0, t[1].0, t[2].0]).collect();
+        let neg: Vec<Term> = pairs.iter().map(|t| [t[0].1, t[1].1, t[2].1]).collect();
         let fmt = Format::new(2, 2, 2).unwrap();
-        let s = Scheme { fmt, ring: Ring::ZT, terms };
+        let s = Scheme { fmt, ring: Ring::ZT, terms, neg };
         s.verify().unwrap();
         let back = Scheme::parse(&s.to_text("strassen", "test")).unwrap();
         assert_eq!(back, s);
         let mut bad = s.clone();
-        bad.terms[6][2] = z(&[], &[0]);
+        bad.terms[6][2] = 0;
+        bad.neg[6][2] = 1;
         assert!(bad.verify().is_err());
         // mod 2 the sign is invisible: the F2 image (pos | neg) still verifies
-        let f2: Vec<Term> = bad.terms.iter().map(|t| t.map(|u| (zt::pos(u) | zt::neg(u)) as u64)).collect();
-        Scheme { fmt, ring: Ring::F2, terms: f2 }.verify().unwrap();
+        let f2: Vec<Term> = bad.terms.iter().zip(&bad.neg).map(|(p, n)| [p[0] | n[0], p[1] | n[1], p[2] | n[2]]).collect();
+        Scheme { fmt, ring: Ring::F2, terms: f2, neg: Vec::new() }.verify().unwrap();
         Scheme::naive_in(Format::new(3, 4, 5).unwrap(), Ring::ZT).verify().unwrap();
     }
 
@@ -830,7 +853,7 @@ mod tests {
         let back = Scheme::parse(&s.to_text("oct_naive", "test")).unwrap();
         assert_eq!(back, s);
         let mut bad = s.clone();
-        bad.terms[9][2] = zt::pack(zt::neg(bad.terms[9][2]), zt::pos(bad.terms[9][2]));
+        std::mem::swap(&mut bad.terms[9][2], &mut bad.neg[9][2]);
         assert!(bad.verify().is_err());
     }
 
@@ -877,8 +900,7 @@ mod tests {
             assert_eq!(f.naive_rank(), rank, "{name}");
             assert_eq!(f.to_string(), format!("{name}"));
             assert_eq!(Format::parse(&f.to_string()).unwrap(), f);
-            let rings: &[Ring] = if dims.iter().all(|&d| d <= 32) { &[Ring::F2, Ring::ZT, Ring::F3] } else { &[Ring::F2] };
-            for &ring in rings {
+            for &ring in &[Ring::F2, Ring::ZT, Ring::F3] {
                 let s = Scheme::naive_in(f, ring);
                 assert_eq!(s.rank(), rank, "{name}");
                 s.verify().unwrap_or_else(|e| panic!("{name} {ring:?}: {e}"));

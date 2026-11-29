@@ -144,20 +144,15 @@ impl Harvester {
                             std::fs::write(dir.join("mod4").join(format!("{name}.scheme.txt")), s.to_text(&name, "fmm gpu harvest"))
                                 .unwrap_or_else(|e| die(e.to_string()));
                         }
-                        let got_zt = r.lifted.is_some() || r.lifted_text.is_some();
                         if let Some(z) = &r.lifted {
                             eprintln!("[{t:9.3}s] LIFT: {name} has a ternary lift over Z");
                             std::fs::write(dir.join("lifted").join(format!("{name}_zt.scheme.txt")), z.to_text(&format!("{name}_zt"), "fmm gpu harvest + lift"))
-                                .unwrap_or_else(|e| die(e.to_string()));
-                        } else if let Some(txt) = &r.lifted_text {
-                            eprintln!("[{t:9.3}s] LIFT: {name} has a wide ternary lift over Z");
-                            std::fs::write(dir.join("lifted").join(format!("{name}_zt.scheme.txt")), txt)
                                 .unwrap_or_else(|e| die(e.to_string()));
                         }
                         let line = format!(
                             "{{\"t\":{t:.3},\"fingerprint\":\"{fp:016x}\",\"rank\":{},\"general_mod4\":{gen4},\"hensel\":{hj},\"ternary_mod4\":{},\"vars\":{},\"dim\":{},\"hard_positions\":{},\"best_violations\":{},\"exhaustive\":{},\"lifted\":{},\"lift_ms\":{:.1}}}\n",
                             s.rank(), r.mod4_consistent, r.vars, r.dim, r.hard_positions,
-                            if r.mod4_consistent { r.best_violations as i64 } else { -1 }, r.exhaustive, got_zt,
+                            if r.mod4_consistent { r.best_violations as i64 } else { -1 }, r.exhaustive, r.lifted.is_some(),
                             t1.elapsed().as_secs_f64() * 1e3
                         );
                         {
@@ -168,13 +163,13 @@ impl Harvester {
                         st[2] += 1;
                         st[3] += gen4 as u64;
                         st[4] += r.mod4_consistent as u64;
-                        st[5] += got_zt as u64;
+                        st[5] += r.lifted.is_some() as u64;
                         let mut br = by_rank.lock().unwrap();
                         let e = br.entry(s.rank()).or_insert([0u64; 4]);
                         e[0] += 1;
                         e[1] += gen4 as u64;
                         e[2] += r.mod4_consistent as u64;
-                        e[3] += got_zt as u64;
+                        e[3] += r.lifted.is_some() as u64;
                     }
                 })
             })
@@ -383,7 +378,7 @@ fn search(start: &Scheme, o: &Opts, record: bool) -> (usize, WalkStats, f64) {
                     }
                     let r = terms.len();
                     if gb.fetch_min(r, Ordering::AcqRel) > r {
-                        let s = Scheme { fmt, ring: start.ring, terms: terms.to_vec() };
+                        let s = Scheme { fmt, ring: start.ring, terms: terms.to_vec(), neg: Vec::new() };
                         if let Err(e) = s.verify() {
                             eprintln!("BUG: walker produced invalid scheme: {e}");
                             std::process::exit(3);
@@ -473,16 +468,10 @@ fn main() {
                 let t0 = Instant::now();
                 let g = fmm::lift::general_mod4(&s);
                 let r = fmm::lift::ternary_lift(&s, budget, s.fingerprint());
-                let got_zt = r.lifted.is_some() || r.lifted_text.is_some();
                 if let (Some(z), Some(dir)) = (&r.lifted, &out) {
                     std::fs::create_dir_all(dir).unwrap_or_else(|e| die(format!("{dir}: {e}")));
                     let name = format!("{}_r{}_{:016x}_zt", s.fmt, s.rank(), z.fingerprint());
                     std::fs::write(format!("{dir}/{name}.scheme.txt"), z.to_text(&name, &format!("fmm lift of {f}")))
-                        .unwrap_or_else(|e| die(format!("{dir}: {e}")));
-                } else if let (Some(txt), Some(dir)) = (&r.lifted_text, &out) {
-                    std::fs::create_dir_all(dir).unwrap_or_else(|e| die(format!("{dir}: {e}")));
-                    let name = format!("{}_r{}_{:016x}_zt", s.fmt, s.rank(), s.fingerprint());
-                    std::fs::write(format!("{dir}/{name}.scheme.txt"), txt)
                         .unwrap_or_else(|e| die(format!("{dir}: {e}")));
                 }
                 let hj = if hensel && g {
@@ -492,7 +481,7 @@ fn main() {
                 println!(
                     "{{\"file\":\"{f}\",\"format\":\"{}\",\"rank\":{},\"general_mod4\":{g},\"hensel\":{hj},\"ternary_mod4\":{},\"vars\":{},\"equations\":{},\"dim\":{},\"hard_positions\":{},\"best_violations\":{},\"exhaustive\":{},\"lifted\":{},\"seconds\":{:.3}}}",
                     s.fmt, s.rank(), r.mod4_consistent, r.vars, r.equations, r.dim, r.hard_positions,
-                    if r.mod4_consistent { r.best_violations as i64 } else { -1 }, r.exhaustive, got_zt, t0.elapsed().as_secs_f64()
+                    if r.mod4_consistent { r.best_violations as i64 } else { -1 }, r.exhaustive, r.lifted.is_some(), t0.elapsed().as_secs_f64()
                 );
             }
         }
@@ -596,7 +585,7 @@ fn main() {
                                     (0, d) if d > 0 && nred < max_events => "reduction",
                                     _ => continue,
                                 };
-                                let a = Scheme { fmt: start.fmt, ring: Ring::F2, terms: before };
+                                let a = Scheme { fmt: start.fmt, ring: Ring::F2, terms: before, neg: Vec::new() };
                                 let b = walker.scheme(start.fmt);
                                 let (ca, cb) = (class(&a), class(&b));
                                 if kind == "plus" { nplus += 1 } else { nred += 1 }

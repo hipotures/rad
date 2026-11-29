@@ -16,7 +16,7 @@
 //! If it fails, x0 has no lift to Z (nor to Q with odd denominators).
 
 use crate::rng::Rng;
-use crate::scheme::{Format, Ring, Scheme, zt};
+use crate::scheme::{Format, Ring, Scheme};
 use std::collections::HashMap;
 
 /// Dense F2 linear system with Gaussian elimination; rows are bitsets over `n` unknowns + RHS bit.
@@ -112,8 +112,6 @@ pub struct LiftReport {
     pub best_violations: usize,
     pub exhaustive: bool,
     pub lifted: Option<Scheme>,
-    /// Exact ternary `0/+/-` scheme text when any mode has > 32 entries (too wide for packed `Ring::ZT`).
-    pub lifted_text: Option<String>,
 }
 
 /// Search for a ternary lift of an F2 scheme. `budget` bounds the work: exhaustive enumeration is
@@ -262,61 +260,25 @@ pub fn ternary_lift(s: &Scheme, budget: u64, seed: u64) -> LiftReport {
     }
     if rep.best_violations == 0 {
         let x = best.expect("solution recorded");
-        if dims.iter().all(|&d| d <= 32) {
-            let mut terms = Vec::with_capacity(s.rank());
-            for (t, term) in s.terms.iter().enumerate() {
-                let mut out = [0u64; 3];
-                for d in 0..3 {
-                    let (mut p, mut q) = (0u32, 0u32);
-                    for e in bits(term[d]) {
-                        let neg = var.get(&(t, d, e)).is_some_and(|&v| x[v]);
-                        if neg { q |= 1 << e } else { p |= 1 << e }
-                    }
-                    out[d] = zt::pack(p, q);
+        let mut terms = Vec::with_capacity(s.rank());
+        let mut negs = Vec::with_capacity(s.rank());
+        for (t, term) in s.terms.iter().enumerate() {
+            let (mut out_p, mut out_n) = ([0u64; 3], [0u64; 3]);
+            for d in 0..3 {
+                let (mut p, mut q) = (0u64, 0u64);
+                for e in bits(term[d]) {
+                    let is_neg = var.get(&(t, d, e)).is_some_and(|&v| x[v]);
+                    if is_neg { q |= 1u64 << e } else { p |= 1u64 << e }
                 }
-                terms.push(out);
+                out_p[d] = p;
+                out_n[d] = q;
             }
-            let z = Scheme { fmt, ring: Ring::ZT, terms };
-            assert!(z.verify().is_ok(), "ternary lift failed exact verification");
-            rep.lifted = Some(z);
-        } else {
-            let mut txt = format!("# name={}_r{}_zt\n# rank={}\n# field=ZT\nshape={}\n", fmt, s.rank(), s.rank(), fmt);
-            let mut sum: HashMap<(usize, usize, usize), i32> = HashMap::new();
-            for (t, term) in s.terms.iter().enumerate() {
-                let mut fac: [Vec<(usize, i32)>; 3] = [Vec::new(), Vec::new(), Vec::new()];
-                let mut strs: [String; 3] = [String::new(), String::new(), String::new()];
-                for d in 0..3 {
-                    let mut st = String::with_capacity(dims[d]);
-                    for e in 0..dims[d] {
-                        if term[d] >> e & 1 == 1 {
-                            let neg = var.get(&(t, d, e)).is_some_and(|&v| x[v]);
-                            st.push(if neg { '-' } else { '+' });
-                            fac[d].push((e, if neg { -1 } else { 1 }));
-                        } else {
-                            st.push('0');
-                        }
-                    }
-                    strs[d] = st;
-                }
-                for &(a, sa) in &fac[0] {
-                    for &(b, sb) in &fac[1] {
-                        for &(c, sc) in &fac[2] {
-                            *sum.entry((a, b, c)).or_default() += sa * sb * sc;
-                        }
-                    }
-                }
-                txt.push_str(&format!("{t}: {} {} {}\n", strs[0], strs[1], strs[2]));
-            }
-            let [da, db, dc] = dims;
-            for a in 0..da {
-                for b in 0..db {
-                    for c in 0..dc {
-                        assert_eq!(sum.get(&(a, b, c)).copied().unwrap_or(0), target(fmt, a, b, c), "wide ternary lift failed exact verification");
-                    }
-                }
-            }
-            rep.lifted_text = Some(txt);
+            terms.push(out_p);
+            negs.push(out_n);
         }
+        let z = Scheme { fmt, ring: Ring::ZT, terms, neg: negs };
+        assert!(z.verify().is_ok(), "ternary lift failed exact verification");
+        rep.lifted = Some(z);
     }
     rep
 }
@@ -633,8 +595,8 @@ mod tests {
     use super::*;
 
     fn f2_image(z: &Scheme) -> Scheme {
-        let terms = z.terms.iter().map(|t| t.map(|u| (zt::pos(u) | zt::neg(u)) as u64)).collect();
-        Scheme { fmt: z.fmt, ring: Ring::F2, terms }
+        let terms = z.terms.iter().zip(&z.neg).map(|(p, n)| [p[0] | n[0], p[1] | n[1], p[2] | n[2]]).collect();
+        Scheme { fmt: z.fmt, ring: Ring::F2, terms, neg: Vec::new() }
     }
 
     #[test]
@@ -649,10 +611,9 @@ mod tests {
     #[test]
     fn strassen_image_lifts() {
         // F2 image of a ternary Strassen scheme must lift back.
-        let zz = |p: &[usize], n: &[usize]| {
-            zt::pack(p.iter().fold(0, |a, &i| a | 1 << i), n.iter().fold(0, |a, &i| a | 1 << i))
-        };
-        let terms = vec![
+        let m = |v: &[usize]| v.iter().fold(0u64, |a, &i| a | 1u64 << i);
+        let zz = |p: &[usize], n: &[usize]| (m(p), m(n));
+        let pairs = vec![
             [zz(&[0, 3], &[]), zz(&[0, 3], &[]), zz(&[0, 3], &[])],
             [zz(&[2, 3], &[]), zz(&[0], &[]), zz(&[2], &[3])],
             [zz(&[0], &[]), zz(&[1], &[3]), zz(&[1, 3], &[])],
@@ -661,7 +622,9 @@ mod tests {
             [zz(&[2], &[0]), zz(&[0, 1], &[]), zz(&[3], &[])],
             [zz(&[1], &[3]), zz(&[2, 3], &[]), zz(&[0], &[])],
         ];
-        let z = Scheme { fmt: Format::new(2, 2, 2).unwrap(), ring: Ring::ZT, terms };
+        let terms = pairs.iter().map(|t| [t[0].0, t[1].0, t[2].0]).collect();
+        let neg = pairs.iter().map(|t| [t[0].1, t[1].1, t[2].1]).collect();
+        let z = Scheme { fmt: Format::new(2, 2, 2).unwrap(), ring: Ring::ZT, terms, neg };
         z.verify().unwrap();
         let r = ternary_lift(&f2_image(&z), 1 << 16, 1);
         assert!(r.lifted.is_some(), "{r:?}");

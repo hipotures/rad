@@ -116,6 +116,42 @@ struct DevState {
   int* found;
 };
 
+// 128-bit signed factor (up to 64 entries per mode: separate pos and neg bitmasks).
+struct alignas(16) S64 {
+  uint64_t p, n;
+};
+
+template <typename F>
+__device__ __forceinline__ F zero_f() { return F(0); }
+template <>
+__device__ __forceinline__ S64 zero_f<S64>() { return S64{0, 0}; }
+
+__device__ __forceinline__ bool is_zero(uint32_t v) { return v == 0; }
+__device__ __forceinline__ bool is_zero(uint64_t v) { return v == 0; }
+__device__ __forceinline__ bool is_zero(S64 v) { return (v.p | v.n) == 0; }
+
+__device__ __forceinline__ bool any_nz(uint32_t a, uint32_t b, uint32_t c) { return (a | b | c) != 0; }
+__device__ __forceinline__ bool any_nz(uint64_t a, uint64_t b, uint64_t c) { return (a | b | c) != 0; }
+__device__ __forceinline__ bool any_nz(S64 a, S64 b, S64 c) { return (a.p | a.n | b.p | b.n | c.p | c.n) != 0; }
+
+__device__ __forceinline__ uint32_t shfl_f(uint32_t mask, uint32_t v, int lane) { return __shfl_sync(mask, v, lane); }
+__device__ __forceinline__ uint64_t shfl_f(uint32_t mask, uint64_t v, int lane) { return __shfl_sync(mask, v, lane); }
+__device__ __forceinline__ S64 shfl_f(uint32_t mask, S64 v, int lane) {
+  return S64{__shfl_sync(mask, v.p, lane), __shfl_sync(mask, v.n, lane)};
+}
+
+__device__ __forceinline__ uint32_t shfl_xor_f(uint32_t mask, uint32_t v, int m) { return __shfl_xor_sync(mask, v, m); }
+__device__ __forceinline__ uint64_t shfl_xor_f(uint32_t mask, uint64_t v, int m) { return __shfl_xor_sync(mask, v, m); }
+__device__ __forceinline__ S64 shfl_xor_f(uint32_t mask, S64 v, int m) {
+  return S64{__shfl_xor_sync(mask, v.p, m), __shfl_xor_sync(mask, v.n, m)};
+}
+
+__device__ __forceinline__ uint32_t match_f(uint32_t mask, uint32_t v) { return __match_any_sync(mask, v); }
+__device__ __forceinline__ uint32_t match_f(uint32_t mask, uint64_t v) { return __match_any_sync(mask, v); }
+__device__ __forceinline__ uint32_t match_f(uint32_t mask, S64 v) {
+  return __match_any_sync(mask, v.p) & __match_any_sync(mask, v.n);
+}
+
 template <typename F>
 struct Tri {
   F a, b, c;
@@ -173,7 +209,7 @@ __device__ __forceinline__ int pick(uint32_t m, unsigned long long& ws) {
 // (a dynamic index would force the array into local memory).
 template <typename F, int S>
 __device__ __forceinline__ F getc(const F (&t)[S][3], int s, int c) {
-  F r = 0;
+  F r = zero_f<F>();
 #pragma unroll
   for (int i = 0; i < S; ++i)
 #pragma unroll
@@ -184,16 +220,18 @@ __device__ __forceinline__ F getc(const F (&t)[S][3], int s, int c) {
 
 template <typename F, int S>
 __device__ __forceinline__ void xorc(F (&t)[S][3], int s, int c, F v) {
+  if constexpr (!std::is_same_v<F, S64>) {
 #pragma unroll
-  for (int i = 0; i < S; ++i)
+    for (int i = 0; i < S; ++i)
 #pragma unroll
-    for (int j = 0; j < 3; ++j)
-      if (i == s && j == c) t[i][j] ^= v;
+      for (int j = 0; j < 3; ++j)
+        if (i == s && j == c) t[i][j] ^= v;
+  }
 }
 
 template <typename F, int S>
 __device__ __forceinline__ Tri<F> get_term(const F (&t)[S][3], int s) {
-  Tri<F> r{0, 0, 0};
+  Tri<F> r{zero_f<F>(), zero_f<F>(), zero_f<F>()};
 #pragma unroll
   for (int i = 0; i < S; ++i)
     if (i == s) r = Tri<F>{t[i][0], t[i][1], t[i][2]};
@@ -211,11 +249,12 @@ __device__ __forceinline__ void set_term(F (&t)[S][3], int s, Tri<F> v) {
 template <typename F, class T>
 __device__ __forceinline__ Tri<F> bcast_term(const T& t, int s, int L) {
   const Tri<F> x = t.term(s);
-  return Tri<F>{__shfl_sync(kFull, x.a, L), __shfl_sync(kFull, x.b, L), __shfl_sync(kFull, x.c, L)};
+  return Tri<F>{shfl_f(kFull, x.a, L), shfl_f(kFull, x.b, L), shfl_f(kFull, x.c, L)};
 }
 
-// ---- packed ternary factors (pos | neg << 32) ----
+// ---- packed ternary factors (narrow u64: pos | neg << 32; wide S64: {pos, neg}) ----
 __device__ __forceinline__ uint64_t zneg(uint64_t u) { return (u >> 32) | (u << 32); }
+__device__ __forceinline__ S64 zneg(S64 u) { return S64{u.n, u.p}; }
 
 // r = u + v if every coefficient stays in {-1,0,1}.
 __device__ __forceinline__ bool zadd(uint64_t u, uint64_t v, uint64_t& r) {
@@ -224,6 +263,13 @@ __device__ __forceinline__ bool zadd(uint64_t u, uint64_t v, uint64_t& r) {
   if ((up & vp) | (un & vn)) return false;
   const uint32_t cancel = (up & vn) | (un & vp);
   r = static_cast<uint64_t>((up | vp) & ~cancel) | (static_cast<uint64_t>((un | vn) & ~cancel) << 32);
+  return true;
+}
+
+__device__ __forceinline__ bool zadd(S64 u, S64 v, S64& r) {
+  if ((u.p & v.p) | (u.n & v.n)) return false;
+  const uint64_t cancel = (u.p & v.n) | (u.n & v.p);
+  r = S64{(u.p | v.p) & ~cancel, (u.n | v.n) & ~cancel};
   return true;
 }
 
@@ -238,8 +284,14 @@ __device__ __forceinline__ uint64_t f3add(uint64_t u, uint64_t v) {
   return static_cast<uint64_t>(rp) | (static_cast<uint64_t>(rn) << 32);
 }
 
-template <bool kF3>
-__device__ __forceinline__ bool sadd(uint64_t u, uint64_t v, uint64_t& r) {
+__device__ __forceinline__ S64 f3add(S64 u, S64 v) {
+  const uint64_t cancel = (u.p & v.n) | (u.n & v.p);
+  const uint64_t pp = u.p & v.p, nn = u.n & v.n;
+  return S64{((u.p | v.p) & ~(cancel | pp)) | nn, ((u.n | v.n) & ~(cancel | nn)) | pp};
+}
+
+template <bool kF3, typename F>
+__device__ __forceinline__ bool sadd(F u, F v, F& r) {
   if constexpr (kF3) {
     r = f3add(u, v);
     return true;
@@ -257,8 +309,18 @@ __device__ __forceinline__ uint64_t zcanon(uint64_t u, int& sgn) {
   return fl ? zneg(u) : u;
 }
 
+__device__ __forceinline__ S64 zcanon(S64 u, int& sgn) {
+  const uint64_t nz = u.p | u.n, low = nz & (0ULL - nz);
+  const bool fl = (u.n & low) != 0;
+  sgn = fl ? -1 : 1;
+  return fl ? zneg(u) : u;
+}
+
 // +1 if u == v, -1 if u == -v, else 0 (u, v non-zero).
 __device__ __forceinline__ int zeq(uint64_t u, uint64_t v) { return u == v ? 1 : (u == zneg(v) ? -1 : 0); }
+__device__ __forceinline__ int zeq(S64 u, S64 v) {
+  return (u.p == v.p && u.n == v.n) ? 1 : ((u.p == v.n && u.n == v.p) ? -1 : 0);
+}
 
 template <typename F, int S>
 __device__ __forceinline__ void setc(F (&t)[S][3], int s, int c, F v) {
@@ -278,7 +340,7 @@ __device__ __forceinline__ uint32_t live_mask(const T& t) {
   uint32_t m = 0;
 #pragma unroll
   for (int i = 0; i < S; ++i)
-    if ((t.at(i, 0) | t.at(i, 1) | t.at(i, 2)) != 0) m |= 1u << i;
+    if (any_nz(t.at(i, 0), t.at(i, 1), t.at(i, 2))) m |= 1u << i;
   return m;
 }
 
@@ -307,7 +369,7 @@ struct SmemStore {
   __device__ __forceinline__ void put(int i, int c, F v) { r(i, c) = v; }
   __device__ __forceinline__ F col(int i, int c) const { return r(i, c); }
   __device__ __forceinline__ F get(int s, int c) const { return r(s, c); }
-  __device__ __forceinline__ void xr(int s, int c, F v) { r(s, c) ^= v; }
+  __device__ __forceinline__ void xr(int s, int c, F v) { if constexpr (!std::is_same_v<F, S64>) r(s, c) ^= v; }
   __device__ __forceinline__ void set(int s, int c, F v) { r(s, c) = v; }
   __device__ __forceinline__ Tri<F> term(int s) const { return Tri<F>{r(s, 0), r(s, 1), r(s, 2)}; }
   __device__ __forceinline__ void put_term(int s, Tri<F> v) { r(s, 0) = v.a; r(s, 1) = v.b; r(s, 2) = v.c; }
@@ -341,7 +403,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
     while (live & (live + 1)) {
       const int hole = __ffs(~live) - 1, last = 31 - __clz(live);
       t.put_term(hole, t.term(last));
-      t.put_term(last, Tri<F>{0, 0, 0});
+      t.put_term(last, Tri<F>{zero_f<F>(), zero_f<F>(), zero_f<F>()});
       live = (live | (1u << hole)) & ~(1u << last);
     }
   }
@@ -371,14 +433,14 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       const int last = 31 - __clz(__shfl_sync(kFull, live, L));
       if (lane == L) {
         if (last != s) t.put_term(s, t.term(last));
-        t.put_term(last, Tri<F>{0, 0, 0});
+        t.put_term(last, Tri<F>{zero_f<F>(), zero_f<F>(), zero_f<F>()});
         live &= ~(1u << last);
       }
       if (wL0 == L && wS0 == last) wS0 = s;
       if (wL1 == L && wS1 == last) wS1 = s;
       return last;
     } else {
-      if (lane == L) { t.put_term(s, Tri<F>{0, 0, 0}); live &= ~(1u << s); }
+      if (lane == L) { t.put_term(s, Tri<F>{zero_f<F>(), zero_f<F>(), zero_f<F>()}); live &= ~(1u << s); }
       return -1;
     }
   };
@@ -387,15 +449,15 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
   auto settle = [&](int L, int s) {
     for (int guard = 0; guard < 4 * S * 32; ++guard) {
       const Tri<F> q = bcast_term<F>(t, s, L);
-      if ((q.a | q.b | q.c) == 0) return;  // empty slot
-      if (q.a == 0 || q.b == 0 || q.c == 0) {
+      if (!any_nz(q.a, q.b, q.c)) return;  // empty slot
+      if (is_zero(q.a) || is_zero(q.b) || is_zero(q.c)) {
         kill(L, s);
         --rank;
         ++cnt.reductions;
         return;
       }
       int h = -1, g = 0;
-      F val = 0;  // ZT: merged factor for slot h, mode g
+      F val = zero_f<F>();  // ZT: merged factor for slot h, mode g
 #pragma unroll
       for (int i = 0; i < S; ++i) {
 #ifdef FMM_SKIP_EMPTY
@@ -403,7 +465,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
 #endif
         const bool self = (lane == L) && (i == s);
         if constexpr (kZT) {
-          if (h < 0 && !self && t.at(i, 0) != 0) {
+          if (h < 0 && !self && !is_zero(t.at(i, 0))) {
             const int s0 = zeq(t.at(i, 0), q.a), s1 = zeq(t.at(i, 1), q.b), s2 = zeq(t.at(i, 2), q.c);
             if ((s0 != 0) + (s1 != 0) + (s2 != 0) >= 2) {
               // u = (s_i q_i) (x) (s_j q_j) (x) u_k  ->  q + u = q_i (x) q_j (x) (q_k + s_i s_j u_k);
@@ -417,7 +479,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
           }
         } else {
           const bool e0 = t.at(i, 0) == q.a, e1 = t.at(i, 1) == q.b, e2 = t.at(i, 2) == q.c;
-          if (h < 0 && !self && t.at(i, 0) != 0 && (int(e0) + int(e1) + int(e2) >= 2)) {
+          if (h < 0 && !self && !is_zero(t.at(i, 0)) && (int(e0) + int(e1) + int(e2) >= 2)) {
             h = i;
             g = !e0 ? 0 : (!e1 ? 1 : 2);
           }
@@ -446,7 +508,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
   // Drop term (L, s) if one of its factors became zero (warp-uniform L, s).
   auto zero_fix = [&](int L, int s) {
     const Tri<F> q = bcast_term<F>(t, s, L);
-    if ((q.a | q.b | q.c) != 0 && (q.a == 0 || q.b == 0 || q.c == 0)) {
+    if (any_nz(q.a, q.b, q.c) && (is_zero(q.a) || is_zero(q.b) || is_zero(q.c))) {
       kill(L, s);
       --rank;
       ++cnt.reductions;
@@ -460,6 +522,8 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
   // Group reduction on probe group G (each member lane uses its own probed slot s_own),
   // shared mode d. Returns true if a term was eliminated.
   auto group_reduce = [&](uint32_t G, int s_own, int d, int sg_own) -> bool {
+    if constexpr (!kUseGroups) return false;
+    else {
     const int g = __popc(G);
     // With full settle no two terms agree in two modes, so a pair is never dependent.
     if (g < (kFullSettle ? 3 : 2)) return false;
@@ -629,6 +693,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
     }
     return false;
     }
+    }
   };
 
   auto improve = [&]() {
@@ -670,7 +735,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       const Tri<F> x = bcast_term<F>(t, s1, L1), y = bcast_term<F>(t, s2, L2);
       const int P = static_cast<int>(below(ws, 3)), Q = (P + 1) % 3, R = (P + 2) % 3;
       Tri<F> mid, ynew;
-      F xP = 0;
+      F xP = zero_f<F>();
       if constexpr (kZT) {
         if (zeq(x.a, y.a) || zeq(x.b, y.b) || zeq(x.c, y.c)) continue;
         const uint32_t r = xs(ws);
@@ -737,15 +802,15 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
         const int nlp = __shfl_xor_sync(kFull, nl, m);
         const int mn = nl < nlp ? nl : nlp;
         const int ss = mn > 0 ? static_cast<int>((static_cast<unsigned long long>(r & 0xffffu) * mn) >> 16) : 0;
-        const Tri<F> v = mn > 0 ? t.term(ss) : Tri<F>{0, 0, 0};
-        const Tri<F> u{__shfl_xor_sync(kFull, v.a, m), __shfl_xor_sync(kFull, v.b, m), __shfl_xor_sync(kFull, v.c, m)};
+        const Tri<F> v = mn > 0 ? t.term(ss) : Tri<F>{zero_f<F>(), zero_f<F>(), zero_f<F>()};
+        const Tri<F> u{shfl_xor_f(kFull, v.a, m), shfl_xor_f(kFull, v.b, m), shfl_xor_f(kFull, v.c, m)};
         if (mn > 0) t.put_term(ss, u);
       } else {
         const int ss = static_cast<int>((static_cast<unsigned long long>(r & 0xffffu) * S) >> 16);
         const Tri<F> v = t.term(ss);
-        const Tri<F> u{__shfl_xor_sync(kFull, v.a, m), __shfl_xor_sync(kFull, v.b, m), __shfl_xor_sync(kFull, v.c, m)};
+        const Tri<F> u{shfl_xor_f(kFull, v.a, m), shfl_xor_f(kFull, v.b, m), shfl_xor_f(kFull, v.c, m)};
         t.put_term(ss, u);
-        live = (live & ~(1u << ss)) | (static_cast<uint32_t>((u.a | u.b | u.c) != 0) << ss);
+        live = (live & ~(1u << ss)) | (static_cast<uint32_t>(any_nz(u.a, u.b, u.c)) << ss);
       }
     }
     bool flipped = false;
@@ -761,7 +826,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       const int ks = static_cast<int>(below(ls, nl));
       const int s = nl ? (kCompact ? ks : nth_bit(live, ks)) : 0;
 #endif
-      F v = nl ? t.get(s, d) : F(0);
+      F v = nl ? t.get(s, d) : zero_f<F>();
       int sg = 1;
       if constexpr (kZT) v = zcanon(v, sg);  // match u and -u
       // every member of a match class with v != 0 has the same non-zero v: no zero filter needed
@@ -770,8 +835,8 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       // per probe, also on a miss; changes the walk).
       const uint32_t rpre = xs(ws);
 #endif
-      const uint32_t m = __match_any_sync(kFull, v);
-      const uint32_t cand = __ballot_sync(kFull, v != 0 && (m & (m - 1)) != 0);
+      const uint32_t m = match_f(kFull, v);
+      const uint32_t cand = __ballot_sync(kFull, !is_zero(v) && (m & (m - 1)) != 0);
       if (!cand) continue;
 #if defined(FMM_SPEC_RNG) && !defined(FMM_LEAN_WARP)
       const int x = nth_bit(cand, static_cast<int>((static_cast<unsigned long long>(rpre) * __popc(cand)) >> 32));
@@ -811,9 +876,9 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
         // two ballots tell whether both sides stay ternary (lambda first drawn, then -lambda).
         const bool is_x = lane == x, is_y = lane == y;
         const F me = t.get(s, e), mf = t.get(s, f), md = t.get(s, d);
-        const F got = __shfl_sync(kFull, is_x ? mf : me, is_x ? y : x);
+        const F got = shfl_f(kFull, is_x ? mf : me, is_x ? y : x);
         const int lam = (xs(ws) & 1u) ? 1 : -1;
-        F c0 = 0, c1 = 0;
+        F c0 = zero_f<F>(), c1 = zero_f<F>();
         bool o0 = false, o1 = false;
         if (is_x) {  // x[e] += lam*sigma*y[e]
           o0 = sadd<kF3>(me, sigma * lam > 0 ? got : zneg(got), c0);
@@ -836,9 +901,9 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
         // modes d, e (new), f, and likewise for y with d, e, f (new). (x, y) themselves agree only
         // in d (two agreements would force a zero or a coefficient of size 2). Without a hit and
         // without a zero factor, both settles would do nothing.
-        const F qx = __shfl_sync(kFull, nv, x), qy = __shfl_sync(kFull, nv, y);
-        const F xd = __shfl_sync(kFull, md, x);  // y[d] = +-x[d]: one agreement test serves both
-        const F xf = __shfl_sync(kFull, got, y), ye = __shfl_sync(kFull, got, x);
+        const F qx = shfl_f(kFull, nv, x), qy = shfl_f(kFull, nv, y);
+        const F xd = shfl_f(kFull, md, x);  // y[d] = +-x[d]: one agreement test serves both
+        const F xf = shfl_f(kFull, got, y), ye = shfl_f(kFull, got, x);
         bool hit = false;
 #pragma unroll
         for (int i = 0; i < S; ++i) {
@@ -850,9 +915,9 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
           const int ad = zeq(td, xd) != 0;
           const int ax = ad + (zeq(te, qx) != 0) + (zeq(tf, xf) != 0);
           const int ay = ad + (zeq(te, ye) != 0) + (zeq(tf, qy) != 0);
-          hit |= !self && td != 0 && (ax >= 2 || ay >= 2);
+          hit |= !self && !is_zero(td) && (ax >= 2 || ay >= 2);
         }
-        if (qx == 0 || qy == 0 || __ballot_sync(kFull, hit)) {
+        if (is_zero(qx) || is_zero(qy) || __ballot_sync(kFull, hit)) {
           wL0 = y; wS0 = sy;
           settle(x, sx);
           settle(y, wS0);
@@ -862,7 +927,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
         const Tri<F> tx = bcast_term<F>(t, sx, x), ty = bcast_term<F>(t, sy, y);
         int lam = (xs(ws) & 1u) ? 1 : -1;
         bool ok = false;
-        F nxe = 0, nyf = 0;
+        F nxe = zero_f<F>(), nyf = zero_f<F>();
         for (int tl = 0; tl < 2 && !ok; ++tl, lam = -lam) {
           // x[e] += lam*sigma*y[e];  y[f] -= lam*x[f]
           ok = sadd<kF3>(tx.get(e), sigma * lam > 0 ? ty.get(e) : zneg(ty.get(e)), nxe) &&
@@ -1080,6 +1145,7 @@ void launch(const Handle* h, unsigned long long steps) {
 
 #define FMM_SLOTS_U32(X) X(1) X(2) X(3) X(4) X(5) X(6) X(7) X(8)
 #define FMM_SLOTS_U64(X) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(9) X(10) X(11) X(12) X(13) X(14) X(15) X(16) X(17)
+#define FMM_SLOTS_S64(X) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(9)
 
 template <int S>
 void launch_zt(const Handle* h, unsigned long long steps) {
@@ -1096,8 +1162,26 @@ void launch_f3(const Handle* h, unsigned long long steps) {
   run<uint64_t, S, true, false, true, false, true>(h, steps);
 }
 
+template <int S>
+void launch_zt_wide(const Handle* h, unsigned long long steps) {
+  run<S64, S, true, false, true, true, false>(h, steps);
+}
+
+template <int S>
+void launch_f3_wide(const Handle* h, unsigned long long steps) {
+  run<S64, S, true, false, true, true, true>(h, steps);
+}
+
 bool dispatch(const Handle* h, unsigned long long steps) {
   if (h->p.ring == 1) {
+    if (h->p.wide) {
+      switch (h->S) {
+#define CASE(n) case n: launch_zt_wide<n>(h, steps); return true;
+        FMM_SLOTS_S64(CASE)
+#undef CASE
+      }
+      return false;
+    }
     switch (h->S) {
 #define CASE(n) case n: launch_zt<n>(h, steps); return true;
       FMM_SLOTS_U32(CASE)
@@ -1106,6 +1190,14 @@ bool dispatch(const Handle* h, unsigned long long steps) {
     return false;
   }
   if (h->p.ring == 2) {
+    if (h->p.wide) {
+      switch (h->S) {
+#define CASE(n) case n: launch_f3_wide<n>(h, steps); return true;
+        FMM_SLOTS_S64(CASE)
+#undef CASE
+      }
+      return false;
+    }
     switch (h->S) {
 #define CASE(n) case n: launch_f3<n>(h, steps); return true;
       FMM_SLOTS_U32(CASE)
@@ -1129,8 +1221,8 @@ bool dispatch(const Handle* h, unsigned long long steps) {
   return false;
 }
 
-int max_slots(bool wide) { return wide ? 17 : 8; }
-bool word64(const FgParams& p) { return p.wide || p.ring; }
+int max_slots(const FgParams& p) { return p.wide ? (p.ring ? 9 : 17) : 8; }
+size_t word_bytes(const FgParams& p) { return (p.wide && p.ring) ? 16 : ((p.wide || p.ring) ? 8 : 4); }
 
 }  // namespace
 
@@ -1139,9 +1231,8 @@ extern "C" {
 const char* fg_last_error() { return g_err; }
 
 // Smallest supported slot count with 32*S >= need, or -1.
-int fg_slots_for(uint32_t wide, uint32_t need) {
-  // ZT uses the narrow slot range (1..8) with 64-bit words; callers pass wide = 0 for ZT.
-  for (int s = wide ? 2 : 1; s <= max_slots(wide); ++s)
+int fg_slots_for(const FgParams& p, uint32_t need) {
+  for (int s = p.wide ? 2 : 1; s <= max_slots(p); ++s)
     if (32u * s >= need) return s;
   return -1;
 }
@@ -1152,7 +1243,7 @@ int fg_create(const FgParams* params, const uint64_t* start, uint32_t start_rank
   cudaGetLastError();  // the flag cannot be changed once a context exists; not fatal
   Handle* h = new Handle{};
   h->p = *params;
-  h->S = fg_slots_for(h->p.wide, start_rank + h->p.slack + 1);
+  h->S = fg_slots_for(h->p, start_rank + h->p.slack + 1);
   if (h->S < 0) {
     snprintf(g_err, sizeof g_err, "rank %u + slack %u exceeds the largest build capacity", start_rank, h->p.slack);
     delete h;
@@ -1168,12 +1259,17 @@ int fg_create(const FgParams* params, const uint64_t* start, uint32_t start_rank
     delete h;
     return 1;
   }
+  if (h->p.wide && h->p.ring && ((h->p.flags & kSmem) == 0 || (h->p.flags & kGroupReduce))) {
+    snprintf(g_err, sizeof g_err, "wide signed kernels require kSmem (bit 3) and no kGroupReduce (bit 1 clear)");
+    delete h;
+    return 1;
+  }
   if (h->p.plateau >= (1ULL << 32)) {
     snprintf(g_err, sizeof g_err, "--plateau must be < 2^32 (32-bit in-kernel counter)");
     delete h;
     return 1;
-  }  // ZT: full settle only
-  const size_t W = h->p.walks, S = h->S, word = word64(h->p) ? 8 : 4;
+  }
+  const size_t W = h->p.walks, S = h->S, word = word_bytes(h->p);
   h->cells = W * S * 3 * 32;
   CK(cudaMalloc(&h->terms, h->cells * word));
   CK(cudaMalloc(&h->best_terms, h->cells * word));
@@ -1192,9 +1288,13 @@ int fg_create(const FgParams* params, const uint64_t* start, uint32_t start_rank
       for (int c = 0; c < 3; ++c) {
         const size_t lane = i % 32, slot = i / 32;
         const size_t idx = w * S * 3 * 32 + (slot * 3 + c) * 32 + lane;
-        const uint64_t v = start[3 * i + c];
-        if (word == 8) reinterpret_cast<uint64_t*>(host)[idx] = v;
-        else reinterpret_cast<uint32_t*>(host)[idx] = static_cast<uint32_t>(v);
+        if (word == 16) {
+          reinterpret_cast<S64*>(host)[idx] = S64{start[2 * (3 * i + c)], start[2 * (3 * i + c) + 1]};
+        } else if (word == 8) {
+          reinterpret_cast<uint64_t*>(host)[idx] = start[3 * i + c];
+        } else {
+          reinterpret_cast<uint32_t*>(host)[idx] = static_cast<uint32_t>(start[3 * i + c]);
+        }
       }
   CK(cudaMemcpy(h->terms, host, h->cells * word, cudaMemcpyHostToDevice));
   CK(cudaMemcpy(h->best_terms, host, h->cells * word, cudaMemcpyHostToDevice));
@@ -1305,42 +1405,54 @@ int fg_step(void* handle, unsigned long long steps, int* best_rank, int* best_wa
   return 0;
 }
 
-// Copies the best scheme of `walk` (non-empty terms only) into out (capacity 3*cap words).
+// Copies the best scheme of `walk` (non-empty terms only) into out (capacity 3*cap words, or 6*cap u64s when word==16).
 int fg_get_best(void* handle, int walk, uint64_t* out, uint32_t cap, uint32_t* n) {
   Handle* h = static_cast<Handle*>(handle);
-  const size_t S = h->S, word = word64(h->p) ? 8 : 4, per = S * 3 * 32;
+  const size_t S = h->S, word = word_bytes(h->p), per = S * 3 * 32;
   unsigned char* buf = new unsigned char[per * word];
   const unsigned char* src = static_cast<const unsigned char*>(h->best_terms) + walk * per * word;
   CK(cudaMemcpy(buf, src, per * word, cudaMemcpyDeviceToHost));
   uint32_t k = 0;
   for (size_t slot = 0; slot < S; ++slot)
     for (size_t lane = 0; lane < 32; ++lane) {
-      uint64_t v[3];
-      for (int c = 0; c < 3; ++c) {
-        const size_t idx = (slot * 3 + c) * 32 + lane;
-        v[c] = word == 8 ? reinterpret_cast<uint64_t*>(buf)[idx] : reinterpret_cast<uint32_t*>(buf)[idx];
+      if (word == 16) {
+        S64 v[3];
+        for (int c = 0; c < 3; ++c) v[c] = reinterpret_cast<S64*>(buf)[(slot * 3 + c) * 32 + lane];
+        if ((v[0].p | v[0].n | v[1].p | v[1].n | v[2].p | v[2].n) == 0) continue;
+        if (k < cap) {
+          for (int c = 0; c < 3; ++c) {
+            out[2 * (3 * k + c)] = v[c].p;
+            out[2 * (3 * k + c) + 1] = v[c].n;
+          }
+        }
+        ++k;
+      } else {
+        uint64_t v[3];
+        for (int c = 0; c < 3; ++c) {
+          const size_t idx = (slot * 3 + c) * 32 + lane;
+          v[c] = word == 8 ? reinterpret_cast<uint64_t*>(buf)[idx] : reinterpret_cast<uint32_t*>(buf)[idx];
+        }
+        if ((v[0] | v[1] | v[2]) == 0) continue;
+        if (k < cap) {
+          out[3 * k] = v[0];
+          out[3 * k + 1] = v[1];
+          out[3 * k + 2] = v[2];
+        }
+        ++k;
       }
-      if ((v[0] | v[1] | v[2]) == 0) continue;
-      if (k < cap) {
-        out[3 * k] = v[0];
-        out[3 * k + 1] = v[1];
-        out[3 * k + 2] = v[2];
-      }
-      ++k;
     }
   delete[] buf;
   *n = k;
   return 0;
 }
 
-// Best rank of every walk (out has `walks` entries).
 // Raw copy of every walk's state: which = 0 current terms and ranks, 1 best terms and ranks.
-// out holds walks * S * 3 * 32 words (4 or 8 bytes, see fg_word_bytes); ranks holds walks ints.
-int fg_word_bytes(void* handle) { return word64(static_cast<Handle*>(handle)->p) ? 8 : 4; }
+// out holds walks * S * 3 * 32 words (4, 8 or 16 bytes, see fg_word_bytes); ranks holds walks ints.
+int fg_word_bytes(void* handle) { return static_cast<int>(word_bytes(static_cast<Handle*>(handle)->p)); }
 
 int fg_get_all(void* handle, int which, void* out, int* ranks) {
   Handle* h = static_cast<Handle*>(handle);
-  const size_t word = word64(h->p) ? 8 : 4;
+  const size_t word = word_bytes(h->p);
   CK(cudaMemcpy(out, which ? h->best_terms : h->terms, h->cells * word, cudaMemcpyDeviceToHost));
   CK(cudaMemcpy(ranks, which ? h->best_rank : h->rank, h->p.walks * sizeof(int), cudaMemcpyDeviceToHost));
   return 0;
@@ -1359,7 +1471,9 @@ int fg_copy_walks(void* handle, const int* pairs, int n) {
   int2* d = nullptr;
   CK(cudaMalloc(&d, n * sizeof(int2)));
   CK(cudaMemcpy(d, pairs, n * sizeof(int2), cudaMemcpyHostToDevice));
-  if (word64(h->p)) copy_walks_kernel<uint64_t><<<n, 128>>>(dev_state<uint64_t>(h), h->S, d, n);
+  const size_t word = word_bytes(h->p);
+  if (word == 16) copy_walks_kernel<S64><<<n, 128>>>(dev_state<S64>(h), h->S, d, n);
+  else if (word == 8) copy_walks_kernel<uint64_t><<<n, 128>>>(dev_state<uint64_t>(h), h->S, d, n);
   else copy_walks_kernel<uint32_t><<<n, 128>>>(dev_state<uint32_t>(h), h->S, d, n);
   CK(cudaGetLastError());
   CK(cudaDeviceSynchronize());
