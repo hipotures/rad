@@ -421,6 +421,7 @@ fn main() {
     match cmd {
         "verify-struct" => std::process::exit(structcheck::main(&args[2..])),
         "to-f3" => std::process::exit(structcheck::to_f3_main(&args[2..])),
+        "block6" => std::process::exit(structcheck::block6_main(&args[2..])),
         "struct-symmetry" => std::process::exit(structcheck::symmetry_main(&args[2..])),
         "koszul-bound" => std::process::exit(structcheck::koszul_main(&args[2..])),
         "emit-lean" => std::process::exit(structcheck::lean_main(&args[2..])),

@@ -691,6 +691,164 @@ pub fn to_f3_main(args: &[String]) -> i32 {
     }
 }
 
+/// `fmm block6 OP RING DIAG3 GG3`: embeds verified 3x3 schemes into a 2x(3x3) block 6x6 warm start
+/// for `gt` (114), `ug` (114), or `kg` (152) in `RING` (`f2`, `zt`, `f3`).
+pub fn block6_main(args: &[String]) -> i32 {
+    let [op, ring_s, diag_p, gg_p] = args else {
+        eprintln!("usage: fmm block6 (gt|ug|kg) (f2|zt|f3) DIAG3.txt GG3.txt");
+        return 2;
+    };
+    let run = || -> Result<String, String> {
+        let ring = fmm::scheme::Ring::parse(ring_s)?;
+        let d_terms = load_terms(op, 3, &std::fs::read_to_string(diag_p).map_err(|e| format!("{diag_p}: {e}"))?)?;
+        let g_terms = load_terms("gg", 3, &std::fs::read_to_string(gg_p).map_err(|e| format!("{gg_p}: {e}"))?)?;
+        let dims = mode_dims(op, 6);
+        let g6 = |bi: usize, bj: usize, r: usize, c: usize| (bi * 3 + r) * 6 + (bj * 3 + c);
+        let u6 = |bi: usize, bj: usize, r: usize, c: usize| {
+            let (rr, cc) = (bi * 3 + r, bj * 3 + c);
+            fmm::scheme::ut_idx(6, rr, cc)
+        };
+        let k6 = |bi: usize, bj: usize, r: usize, c: usize| -> (usize, i128) {
+            let (rr, cc) = (bi * 3 + r, bj * 3 + c);
+            if rr < cc { (rr * (11 - rr) / 2 + (cc - rr - 1), 1) } else { (cc * (11 - cc) / 2 + (rr - cc - 1), -1) }
+        };
+        let u3_pair = |idx: usize| fmm::scheme::ut_pair(3, idx);
+        let k3_pair = |idx: usize| -> (usize, usize) { [(0, 1), (0, 2), (1, 2)][idx] };
+
+        let mut out: Vec<[Vec<Q>; 3]> = Vec::new();
+        let mut push_mapped = |src: &[[Vec<Q>; 3]],
+                               fa: &dyn Fn(usize) -> (usize, i128),
+                               fb: &dyn Fn(usize) -> (usize, i128),
+                               fc: &dyn Fn(usize) -> (usize, i128)| {
+            for [a, b, c] in src {
+                let mut va = vec![Q::ZERO; dims[0]];
+                let mut vb = vec![Q::ZERO; dims[1]];
+                let mut vc = vec![Q::ZERO; dims[2]];
+                for (i, &q) in a.iter().enumerate() {
+                    if q.n != 0 { let (j, s) = fa(i); va[j] = va[j] + Q::new(q.n * s, q.d); }
+                }
+                for (i, &q) in b.iter().enumerate() {
+                    if q.n != 0 { let (j, s) = fb(i); vb[j] = vb[j] + Q::new(q.n * s, q.d); }
+                }
+                for (i, &q) in c.iter().enumerate() {
+                    if q.n != 0 { let (j, s) = fc(i); vc[j] = vc[j] + Q::new(q.n * s, q.d); }
+                }
+                out.push([va, vb, vc]);
+            }
+        };
+
+        match op.as_str() {
+            "gt" => {
+                for bi in 0..2 {
+                    for b in 0..2 {
+                        push_mapped(
+                            &d_terms,
+                            &|i| (g6(bi, b, i / 3, i % 3), 1),
+                            &|i| (g6(bi, b, i / 3, i % 3), 1),
+                            &|i| { let (r, c) = u3_pair(i); (u6(bi, bi, r, c), 1) },
+                        );
+                    }
+                }
+                for b in 0..2 {
+                    push_mapped(
+                        &g_terms,
+                        &|i| (g6(0, b, i / 3, i % 3), 1),
+                        &|i| (g6(1, b, i % 3, i / 3), 1), // G_{1,b}^T
+                        &|i| (u6(0, 1, i / 3, i % 3), 1),
+                    );
+                }
+            }
+            "ug" => {
+                for bi in 0..2 {
+                    for bj in 0..2 {
+                        push_mapped(
+                            &d_terms,
+                            &|i| { let (r, c) = u3_pair(i); (u6(bi, bi, r, c), 1) },
+                            &|i| (g6(bi, bj, i / 3, i % 3), 1),
+                            &|i| (g6(bi, bj, i / 3, i % 3), 1),
+                        );
+                    }
+                }
+                for bj in 0..2 {
+                    push_mapped(
+                        &g_terms,
+                        &|i| (u6(0, 1, i / 3, i % 3), 1),
+                        &|i| (g6(1, bj, i / 3, i % 3), 1),
+                        &|i| (g6(0, bj, i / 3, i % 3), 1),
+                    );
+                }
+            }
+            "kg" => {
+                for bi in 0..2 {
+                    for bj in 0..2 {
+                        push_mapped(
+                            &d_terms,
+                            &|i| { let (r, c) = k3_pair(i); k6(bi, bi, r, c) },
+                            &|i| (g6(bi, bj, i / 3, i % 3), 1),
+                            &|i| (g6(bi, bj, i / 3, i % 3), 1),
+                        );
+                    }
+                }
+                for bj in 0..2 {
+                    push_mapped(
+                        &g_terms,
+                        &|i| k6(0, 1, i / 3, i % 3),
+                        &|i| (g6(1, bj, i / 3, i % 3), 1),
+                        &|i| (g6(0, bj, i / 3, i % 3), 1),
+                    );
+                    push_mapped(
+                        &g_terms,
+                        &|i| { let (idx, sg) = k6(0, 1, i % 3, i / 3); (idx, -sg) }, // -K01^T
+                        &|i| (g6(0, bj, i / 3, i % 3), 1),
+                        &|i| (g6(1, bj, i / 3, i % 3), 1),
+                    );
+                }
+            }
+            _ => return Err(format!("unsupported block6 op {op:?}")),
+        }
+
+        let fmt = fmm::scheme::Format::parse(&format!("{op}6"))?;
+        let mut terms = Vec::with_capacity(out.len());
+        let mut neg = if ring.is_signed() { Vec::with_capacity(out.len()) } else { Vec::new() };
+        for [a, b, c] in &out {
+            let (mut tp, mut tn) = ([0u64; 3], [0u64; 3]);
+            for (d, v) in [a, b, c].iter().enumerate() {
+                for (i, &q) in v.iter().enumerate() {
+                    if q.n == 0 { continue; }
+                    match ring {
+                        fmm::scheme::Ring::F2 => {
+                            if q.d % 2 == 0 { return Err(format!("even denominator {} for F2", q.d)); }
+                            if q.n.rem_euclid(2) != 0 { tp[d] |= 1u64 << i; }
+                        }
+                        fmm::scheme::Ring::ZT => {
+                            if q.d != 1 || q.n.abs() > 1 { return Err(format!("non-ternary entry {}/{} for ZT", q.n, q.d)); }
+                            if q.n > 0 { tp[d] |= 1u64 << i; } else { tn[d] |= 1u64 << i; }
+                        }
+                        fmm::scheme::Ring::F3 => {
+                            let dd = q.d.rem_euclid(3);
+                            if dd == 0 { return Err(format!("denominator {} divisible by 3", q.d)); }
+                            match (q.n * dd).rem_euclid(3) {
+                                1 => tp[d] |= 1u64 << i,
+                                2 => tn[d] |= 1u64 << i,
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+            terms.push(tp);
+            if ring.is_signed() { neg.push(tn); }
+        }
+        let s = fmm::scheme::Scheme { fmt, ring, terms, neg };
+        s.verify()?;
+        Ok(s.to_text(&format!("{op}6_block_r{}", s.rank()), "fmm block6"))
+    };
+    match run() {
+        Ok(s) => { print!("{s}"); 0 }
+        Err(e) => { eprintln!("block6: {e}"); 2 }
+    }
+}
+
 /// Returns 0 when the scheme matches the tensor, 1 otherwise (printed summary line as before).
 pub fn main(args: &[String]) -> i32 {
     let [op, n, path] = args else {
