@@ -311,6 +311,142 @@ pub fn symmetry_main(args: &[String]) -> i32 {
     0
 }
 
+/// `fmm koszul-bound OP N [MAXDIM]`: Koszul-Young flattening lower bounds (Landsberg-Ottaviani) for the
+/// border rank (hence the rank) over C of a structured tensor, or of the n x n matrix multiplication
+/// tensor (OP = mm, sanity check: M_2 gives 6). Mode A is projected by a random integer map
+/// phi: A -> C^(2p+1); the matrix T_A^{^p}: L^p C^(2p+1) (x) B* -> L^(p+1) C^(2p+1) (x) C has
+/// rank <= R * binom(2p,p) for a tensor of rank R, so R >= ceil(rank / binom(2p,p)). The rank is computed
+/// modulo the prime 4294967291; a rank mod p never exceeds the rank over Q, so the bound stays valid.
+pub fn koszul_main(args: &[String]) -> i32 {
+    if args.len() < 2 {
+        eprintln!("usage: fmm koszul-bound OP N [MAXDIM]   (OP in ut, gt, st, kt, wt, uu, mm)");
+        return 2;
+    }
+    let op = args[0].as_str();
+    let n: usize = args[1].parse().unwrap_or(0);
+    let maxdim: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(3000);
+    let ent: Vec<([usize; 3], i128)> = if op == "mm" {
+        let mut v = Vec::new();
+        for i in 0..n {
+            for j in 0..n {
+                for k in 0..n {
+                    v.push(([i * n + j, j * n + k, k * n + i], 1));
+                }
+            }
+        }
+        v
+    } else {
+        match build(op, n) {
+            Ok(t) => t.iter().map(|(&(a, b, c), q)| ([a, b, c], q.n)).collect(),
+            Err(e) => {
+                eprintln!("koszul-bound: {e}");
+                return 2;
+            }
+        }
+    };
+    const P: u64 = 4_294_967_291;
+    let md = |v: i128| (v.rem_euclid(P as i128)) as u64;
+    let dims: Vec<usize> = (0..3).map(|m| ent.iter().map(|e| e.0[m] + 1).max().unwrap_or(0)).collect();
+    let binom = |a: usize, b: usize| -> usize { (0..b).fold(1usize, |acc, i| acc * (a - i) / (i + 1)) };
+    let mut rng: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut next = || {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        rng % P
+    };
+    let mut best = 0usize;
+    println!("{op}{n}: dims={dims:?} nnz={}", ent.len());
+    for ma in 0..3 {
+        let (mb, mc) = ((ma + 1) % 3, (ma + 2) % 3);
+        let (da, db, dc) = (dims[ma], dims[mb], dims[mc]);
+        let mut p = 0;
+        while 2 * p + 1 <= da && binom(2 * p + 1, p) * db.max(dc) <= maxdim {
+            let k = 2 * p + 1;
+            let subs = |q: usize| -> Vec<u32> { (0u32..1 << k).filter(|s| s.count_ones() as usize == q).collect() };
+            let (sp, sq) = (subs(p), subs(p + 1));
+            let mut idx = vec![0usize; 1 << k];
+            for (i, &s) in sq.iter().enumerate() {
+                idx[s as usize] = i;
+            }
+            let mut rank = 0;
+            for _trial in 0..2 {
+                let phi: Vec<Vec<u64>> = (0..k).map(|_| (0..da).map(|_| next()).collect()).collect();
+                let mut sl = vec![vec![0u64; db * dc]; k];
+                for (e, v) in &ent {
+                    let v = md(*v);
+                    for j in 0..k {
+                        let x = &mut sl[j][e[mb] * dc + e[mc]];
+                        *x = (*x + phi[j][e[ma]] * v % P) % P;
+                    }
+                }
+                let (rows, cols) = (sq.len() * dc, sp.len() * db);
+                let mut m = vec![vec![0u64; cols]; rows];
+                for (si, &s) in sp.iter().enumerate() {
+                    for j in 0..k {
+                        if s >> j & 1 == 1 {
+                            continue;
+                        }
+                        let neg = (s & ((1 << j) - 1)).count_ones() % 2 == 1;
+                        let t = idx[(s | 1 << j) as usize];
+                        for b in 0..db {
+                            for c in 0..dc {
+                                let v = sl[j][b * dc + c];
+                                let v = if neg { (P - v) % P } else { v };
+                                let x = &mut m[t * dc + c][si * db + b];
+                                *x = (*x + v) % P;
+                            }
+                        }
+                    }
+                }
+                rank = rank.max(rank_mod(m, P));
+            }
+            let den = binom(2 * p, p);
+            let bound = rank.div_ceil(den);
+            best = best.max(bound);
+            println!("  modeA={ma} p={p} matrix={}x{} rank={rank} /binom={den} -> bound {bound}", sq.len() * dc, sp.len() * db);
+            p += 1;
+        }
+    }
+    println!("{op}{n}: best Koszul-Young lower bound (border rank over C) = {best}");
+    0
+}
+
+fn rank_mod(mut m: Vec<Vec<u64>>, p: u64) -> usize {
+    let pw = |mut b: u64, mut e: u64| {
+        let mut r = 1u64;
+        while e > 0 {
+            if e & 1 == 1 {
+                r = r * b % p;
+            }
+            b = b * b % p;
+            e >>= 1;
+        }
+        r
+    };
+    let (rows, cols) = (m.len(), m.first().map_or(0, |r| r.len()));
+    let mut r = 0;
+    for c in 0..cols {
+        let Some(piv) = (r..rows).find(|&i| m[i][c] != 0) else { continue };
+        m.swap(r, piv);
+        let inv = pw(m[r][c], p - 2);
+        let prow: Vec<u64> = m[r].iter().map(|&x| x * inv % p).collect();
+        for i in r + 1..rows {
+            let f = m[i][c];
+            if f != 0 {
+                for (x, &y) in m[i][c..].iter_mut().zip(&prow[c..]) {
+                    *x = (*x + (p - f) * y) % p;
+                }
+            }
+        }
+        r += 1;
+        if r == rows {
+            break;
+        }
+    }
+    r
+}
+
 /// Returns 0 when the scheme matches the tensor, 1 otherwise (printed summary line as before).
 pub fn main(args: &[String]) -> i32 {
     let [op, n, path] = args else {

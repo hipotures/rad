@@ -178,3 +178,18 @@ Method: `fmm gpu --ring F3 --format stN` from the naive scheme, `--target C(n+2,
 Result (measured): every run reached exactly `C(n+2,3)` within seconds and then spent the remaining time (billions of flips, 5e7-7e8 plus transitions) without finding rank `C(n+2,3)-1` over F3.
 
 Interpretation: for n = 3, 4, 5 the flip graph reaches `C(n+2,3)` quickly and never beats it; `st6` behaves the same way (56 reached in 7 of 16 seeds, nothing below in 22 seeds). This is strong empirical evidence that `C(n+2,3)` is a barrier for this method, possibly the true rank of `st` over F3/Q. It is not a proof: the flip graph is not exhaustive and only F3 was searched. A proof would need a lower bound (flattening only gives 21 for `st6`).
+
+## Koszul-Young flattening lower bounds (2026-11-29)
+
+`fmm koszul-bound OP N [MAXDIM]` (code/fmm/rs/structcheck.rs): Landsberg-Ottaviani Koszul-Young flattenings with a random integer projection of mode A to C^(2p+1), all three mode choices, matrices up to 3000 x 3000, rank mod the prime 4294967291 (a valid lower bound on the rank over Q). Bounds are for the border rank over C, hence also for the rank over Q. Single thread, local, seconds.
+
+Sanity check (measured): `mm 2` -> 6, `mm 3` -> 15, equal to the known Koszul-flattening bounds 2n^2-n for matrix multiplication.
+
+| tensor | previous lower bound (flattening) | Koszul-Young bound | best known upper bound |
+|---|---:|---:|---:|
+| `st3` | 6 | **9** | 10 |
+| `st4` | 10 | **16** | 20 |
+| `st5` | 15 | **24** | 35 |
+| `st6` | 21 | **35** | 56 |
+
+The `st3` bound is one short of proving rank 10; its 6-dimensional modes allow at most p = 2. Larger p (bigger matrices) were not run for `st5`/`st6` and may raise those bounds slightly; the method's ceiling is about 2 x 21 for `st6`, so it cannot reach 56.
