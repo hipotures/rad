@@ -30,6 +30,10 @@ Stage 2 in progress: GPU search over {-1,0,1} and lifting from F2 to Z for the g
   scheme of `<4,4,5>` rank 60 on the plateau of the Kauers-Moosbauer scheme (337,515 distinct) passes the
   2-adic mod-4 lifting test; at `<4,4,5>` ranks 62-63 rational lifts are frequent (9-29%). Integer
   records of `<4,4,5>`/`<4,5,5>` sit in F2 flip components that stay liftable along random flips.
+* Octonion `T_O` (`8x8x8`) ZT reconnaissance ([run 20261129T0810Z](runs/20261129T0810Z-octonion-zt-recon/report.md)):
+  `Format::Octonion` (`oct`, matching `hxrdxkxvxd/octonion-rank` / `arXiv:2608.16649`) added to `fmm`.
+  On RTX 4070 Ti (`v9-lean`), direct `Z_T` search reaches exact integer rank **30** (matching Cariow–Cariowa)
+  from naive rank 64 in 2.3–3.1 s (`--plateau 1000 --slack 8 --pool-delta 2`), then stalls at 30 across ~1.45e11 flips.
 * Supplied survey: [`docs/Matrix Multiplication Flip-Graph SOTA.md`](docs/Matrix%20Multiplication%20Flip-Graph%20SOTA.md)
   (the PDF copy is kept locally only; see `input-manifest.json`).
 

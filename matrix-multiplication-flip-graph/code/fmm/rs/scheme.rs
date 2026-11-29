@@ -14,16 +14,30 @@
 
 use std::fmt;
 
+/// Sign table of Cayley-Dickson octonion multiplication:
+/// `e_i * e_j = OCTO_SIGN[i][j] * e_{i ^ j}` for `0 <= i, j < 8`
+/// (matches Jain, arXiv:2608.16649, `OctoRank/Oct18Table.lean`).
+pub const OCTO_SIGN: [[i32; 8]; 8] = [
+    [1,  1,  1,  1,  1,  1,  1,  1],
+    [1, -1,  1, -1,  1, -1, -1,  1],
+    [1, -1, -1,  1,  1,  1, -1, -1],
+    [1,  1, -1, -1,  1, -1,  1, -1],
+    [1, -1, -1, -1, -1,  1,  1,  1],
+    [1,  1, -1,  1, -1, -1, -1,  1],
+    [1,  1,  1, -1, -1,  1, -1, -1],
+    [1, -1,  1,  1, -1, -1,  1, -1],
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Format {
-    pub m: usize,
-    pub n: usize,
-    pub p: usize,
+pub enum Format {
+    MatMul { m: usize, n: usize, p: usize },
+    /// Cayley-Dickson octonion multiplication tensor `T_O` in `R^8 x R^8 x R^8`.
+    Octonion,
 }
 
 impl Format {
     pub fn new(m: usize, n: usize, p: usize) -> Result<Self, String> {
-        let f = Format { m, n, p };
+        let f = Format::MatMul { m, n, p };
         if m == 0 || n == 0 || p == 0 {
             return Err(format!("format {f} has a zero dimension"));
         }
@@ -33,22 +47,28 @@ impl Format {
         Ok(f)
     }
 
-    /// Parses `MxNxP` (also accepts `M,N,P` and `<M,N,P>`).
+    /// Parses `MxNxP` (also accepts `M,N,P` and `<M,N,P>`), or `oct` / `octonion`.
     pub fn parse(s: &str) -> Result<Self, String> {
         let t = s.trim().trim_start_matches('<').trim_end_matches('>');
+        if t.eq_ignore_ascii_case("oct") || t.eq_ignore_ascii_case("octonion") {
+            return Ok(Format::Octonion);
+        }
         let v: Vec<usize> = t
             .split(['x', ','])
             .map(|x| x.trim().parse::<usize>().map_err(|e| format!("bad format {s:?}: {e}")))
             .collect::<Result<_, _>>()?;
         if v.len() != 3 {
-            return Err(format!("bad format {s:?}: expected MxNxP"));
+            return Err(format!("bad format {s:?}: expected MxNxP or oct"));
         }
         Format::new(v[0], v[1], v[2])
     }
 
-    /// Number of entries of A, B and C.
+    /// Number of entries in each of the three modes.
     pub fn dims(&self) -> [usize; 3] {
-        [self.m * self.n, self.n * self.p, self.m * self.p]
+        match *self {
+            Format::MatMul { m, n, p } => [m * n, n * p, m * p],
+            Format::Octonion => [8, 8, 8],
+        }
     }
 
     pub fn masks(&self) -> [u64; 3] {
@@ -56,13 +76,34 @@ impl Format {
     }
 
     pub fn naive_rank(&self) -> usize {
-        self.m * self.n * self.p
+        match *self {
+            Format::MatMul { m, n, p } => m * n * p,
+            Format::Octonion => 64,
+        }
+    }
+
+    /// Exact integer target tensor entry at `(a, b, c)`.
+    pub fn target_entry(&self, a: usize, b: usize, c: usize) -> i32 {
+        match *self {
+            Format::MatMul { n, p, .. } => {
+                let (i, j) = (a / n, a % n);
+                let (j2, k) = (b / p, b % p);
+                let (i2, k2) = (c / p, c % p);
+                (i == i2 && j == j2 && k == k2) as i32
+            }
+            Format::Octonion => {
+                if (a ^ b) == c { OCTO_SIGN[a][b] } else { 0 }
+            }
+        }
     }
 }
 
 impl fmt::Display for Format {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}x{}x{}", self.m, self.n, self.p)
+        match *self {
+            Format::MatMul { m, n, p } => write!(f, "{m}x{n}x{p}"),
+            Format::Octonion => write!(f, "oct"),
+        }
     }
 }
 
@@ -157,15 +198,35 @@ impl Scheme {
         Self::naive_in(fmt, Ring::F2)
     }
 
-    /// The standard algorithm: one term per (i, j, k), all coefficients +1.
-    /// (The F2 bitmask equals the ZT `pos` mask, so the same terms serve both rings.)
+    /// The standard algorithm: one term per nonzero tensor entry.
     pub fn naive_in(fmt: Format, ring: Ring) -> Self {
-        let (m, n, p) = (fmt.m, fmt.n, fmt.p);
         let mut terms = Vec::with_capacity(fmt.naive_rank());
-        for i in 0..m {
-            for j in 0..n {
-                for k in 0..p {
-                    terms.push([1u64 << (i * n + j), 1u64 << (j * p + k), 1u64 << (i * p + k)]);
+        match fmt {
+            Format::MatMul { m, n, p } => {
+                for i in 0..m {
+                    for j in 0..n {
+                        for k in 0..p {
+                            terms.push([1u64 << (i * n + j), 1u64 << (j * p + k), 1u64 << (i * p + k)]);
+                        }
+                    }
+                }
+            }
+            Format::Octonion => {
+                for i in 0..8 {
+                    for j in 0..8 {
+                        let k = i ^ j;
+                        let c = match ring {
+                            Ring::F2 => 1u64 << k,
+                            Ring::ZT => {
+                                if OCTO_SIGN[i][j] > 0 {
+                                    zt::pack(1 << k, 0)
+                                } else {
+                                    zt::pack(0, 1 << k)
+                                }
+                            }
+                        };
+                        terms.push([1u64 << i, 1u64 << j, c]);
+                    }
                 }
             }
         }
@@ -176,7 +237,7 @@ impl Scheme {
         self.terms.len()
     }
 
-    /// Number of tensor entries (over F2) where the scheme differs from `<m,n,p>`.
+    /// Number of tensor entries (over F2) where the scheme differs from the target tensor.
     /// Zero means the Brent equations hold mod 2.
     pub fn residual(&self) -> usize {
         let [da, db, _] = self.fmt.dims();
@@ -189,18 +250,28 @@ impl Scheme {
                 }
             }
         }
-        let (m, n, p) = (self.fmt.m, self.fmt.n, self.fmt.p);
-        for i in 0..m {
-            for j in 0..n {
-                for k in 0..p {
-                    t[(i * n + j) * db + j * p + k] ^= 1u64 << (i * p + k);
+        match self.fmt {
+            Format::MatMul { m, n, p } => {
+                for i in 0..m {
+                    for j in 0..n {
+                        for k in 0..p {
+                            t[(i * n + j) * db + j * p + k] ^= 1u64 << (i * p + k);
+                        }
+                    }
+                }
+            }
+            Format::Octonion => {
+                for i in 0..8 {
+                    for j in 0..8 {
+                        t[i * db + j] ^= 1u64 << (i ^ j);
+                    }
                 }
             }
         }
         t.iter().map(|x| x.count_ones() as usize).sum()
     }
 
-    /// Number of tensor entries where the ZT scheme differs from `<m,n,p>` over Z.
+    /// Number of tensor entries where the ZT scheme differs from the target tensor over Z.
     pub fn residual_z(&self) -> usize {
         let [da, db, dc] = self.fmt.dims();
         let mut t = vec![0i32; da * db * dc];
@@ -221,11 +292,21 @@ impl Scheme {
                 }
             }
         }
-        let (m, n, p) = (self.fmt.m, self.fmt.n, self.fmt.p);
-        for i in 0..m {
-            for j in 0..n {
-                for k in 0..p {
-                    t[((i * n + j) * db + j * p + k) * dc + i * p + k] -= 1;
+        match self.fmt {
+            Format::MatMul { m, n, p } => {
+                for i in 0..m {
+                    for j in 0..n {
+                        for k in 0..p {
+                            t[((i * n + j) * db + j * p + k) * dc + i * p + k] -= 1;
+                        }
+                    }
+                }
+            }
+            Format::Octonion => {
+                for i in 0..8 {
+                    for j in 0..8 {
+                        t[(i * db + j) * dc + (i ^ j)] -= OCTO_SIGN[i][j];
+                    }
                 }
             }
         }
@@ -423,5 +504,42 @@ mod tests {
         let s = Scheme::naive(Format::new(3, 4, 5).unwrap());
         let back = Scheme::parse(&s.to_text("t", "test")).unwrap();
         assert_eq!(s, back);
+    }
+
+    #[test]
+    fn octonion_table_and_scheme() {
+        let mul = |x: &[i64; 8], y: &[i64; 8]| -> [i64; 8] {
+            let mut z = [0i64; 8];
+            for i in 0..8 {
+                for j in 0..8 {
+                    z[i ^ j] += OCTO_SIGN[i][j] as i64 * x[i] * y[j];
+                }
+            }
+            z
+        };
+        let norm = |x: &[i64; 8]| -> i64 { x.iter().map(|v| v * v).sum() };
+        // Two-sided unit e0
+        for i in 0..8 {
+            assert_eq!(OCTO_SIGN[0][i], 1);
+            assert_eq!(OCTO_SIGN[i][0], 1);
+        }
+        // Exact norm multiplicativity N(xy) = N(x)N(y) and non-commutativity (same witnesses as Oct18Table.lean)
+        let x0 = [2, 3, 5, 7, -11, 13, -17, 19];
+        let y0 = [-23, 29, 31, -37, 41, -43, 47, 53];
+        let xy = mul(&x0, &y0);
+        let yx = mul(&y0, &x0);
+        assert_eq!(norm(&xy), norm(&x0) * norm(&y0));
+        assert_eq!(norm(&yx), norm(&y0) * norm(&x0));
+        assert_ne!(xy, yx);
+
+        assert_eq!(Format::parse("oct").unwrap(), Format::Octonion);
+        let s = Scheme::naive_in(Format::Octonion, Ring::ZT);
+        assert_eq!(s.rank(), 64);
+        s.verify().unwrap();
+        let back = Scheme::parse(&s.to_text("oct_naive", "test")).unwrap();
+        assert_eq!(back, s);
+        let mut bad = s.clone();
+        bad.terms[9][2] = zt::pack(zt::neg(bad.terms[9][2]), zt::pos(bad.terms[9][2]));
+        assert!(bad.verify().is_err());
     }
 }

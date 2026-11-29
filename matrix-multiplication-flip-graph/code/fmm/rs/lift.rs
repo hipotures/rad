@@ -582,12 +582,9 @@ fn bits(mut m: u64) -> impl Iterator<Item = usize> {
     })
 }
 
-/// Matrix multiplication tensor entry: A index a=(i,j), B index b=(j,k), C index c=(i,k).
+/// Target tensor entry at `(a, b, c)`.
 fn target(f: Format, a: usize, b: usize, c: usize) -> i32 {
-    let (i, j) = (a / f.n, a % f.n);
-    let (j2, k) = (b / f.p, b % f.p);
-    let (i2, k2) = (c / f.p, c % f.p);
-    (i == i2 && j == j2 && k == k2) as i32
+    f.target_entry(a, b, c)
 }
 
 #[cfg(test)]
