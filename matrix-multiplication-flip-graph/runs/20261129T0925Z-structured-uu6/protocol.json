@@ -1,0 +1,11 @@
+{
+  "run_id": "20261129T0925Z-structured-uu6",
+  "purpose": "Add UpperTri (uuN: upper-triangular n x n product U*V -> W) to fmm, calibrate uu5 against the published ISSAC 2026 record of 32 (arXiv:2511.10786), and explore uncharted uu6 (naive rank 56, mode dims [21,21,21]) over F2, ZT and 2-adic ternary lifting.",
+  "hardware": {
+    "gpu": "NVIDIA GeForce RTX 4070 Ti (sm_89, 60 SMs, 12 GiB VRAM, desktop attached)",
+    "cpu": "AMD Ryzen 9 5950X (16 cores, 12 lift worker threads)",
+    "cuda": "13.4.3 (local work/envs/cuda-13.4.3)"
+  },
+  "binary": "work/builds/cargo-v9-lean/release/fmm (-DFMM_COMPACT -DFMM_ZT_FAST -DFMM_F2_EXACT -DFMM_LEAN_RNG)",
+  "reference": "https://github.com/khoruzhii/flip-cpd (arXiv:2511.10786, ISSAC 2026, catalog stops at n <= 5: uu4=19, uu5=32)"
+}

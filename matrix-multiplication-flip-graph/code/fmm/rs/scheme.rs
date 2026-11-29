@@ -33,6 +33,28 @@ pub enum Format {
     MatMul { m: usize, n: usize, p: usize },
     /// Cayley-Dickson octonion multiplication tensor `T_O` in `R^8 x R^8 x R^8`.
     Octonion,
+    /// Upper-triangular `n x n` matrix product `U * V -> W` (`2 <= n <= 10`, dims `n(n+1)/2`).
+    UpperTri(usize),
+}
+
+/// Row-major index of `(i, j)` (`0 <= i <= j < n`) in the upper triangle of an `n x n` matrix.
+#[inline]
+pub fn ut_idx(n: usize, i: usize, j: usize) -> usize {
+    debug_assert!(i <= j && j < n);
+    i * n - i * (i.saturating_sub(1)) / 2 + (j - i)
+}
+
+/// Inverse of `ut_idx`: returns `(i, j)` with `0 <= i <= j < n`.
+#[inline]
+pub fn ut_pair(n: usize, mut idx: usize) -> (usize, usize) {
+    for i in 0..n {
+        let len = n - i;
+        if idx < len {
+            return (i, i + idx);
+        }
+        idx -= len;
+    }
+    unreachable!("upper-triangular index out of range")
 }
 
 impl Format {
@@ -47,18 +69,25 @@ impl Format {
         Ok(f)
     }
 
-    /// Parses `MxNxP` (also accepts `M,N,P` and `<M,N,P>`), or `oct` / `octonion`.
+    /// Parses `MxNxP` (also accepts `M,N,P` and `<M,N,P>`), `oct`/`octonion`, or `uuN` (`2 <= N <= 10`).
     pub fn parse(s: &str) -> Result<Self, String> {
         let t = s.trim().trim_start_matches('<').trim_end_matches('>');
         if t.eq_ignore_ascii_case("oct") || t.eq_ignore_ascii_case("octonion") {
             return Ok(Format::Octonion);
+        }
+        if let Some(rest) = t.strip_prefix("uu").or_else(|| t.strip_prefix("UU")) {
+            let n: usize = rest.parse().map_err(|e| format!("bad format {s:?}: {e}"))?;
+            if !(2..=10).contains(&n) {
+                return Err(format!("bad format {s:?}: uuN requires 2 <= N <= 10 (<= 55 entries)"));
+            }
+            return Ok(Format::UpperTri(n));
         }
         let v: Vec<usize> = t
             .split(['x', ','])
             .map(|x| x.trim().parse::<usize>().map_err(|e| format!("bad format {s:?}: {e}")))
             .collect::<Result<_, _>>()?;
         if v.len() != 3 {
-            return Err(format!("bad format {s:?}: expected MxNxP or oct"));
+            return Err(format!("bad format {s:?}: expected MxNxP, oct or uuN"));
         }
         Format::new(v[0], v[1], v[2])
     }
@@ -68,6 +97,10 @@ impl Format {
         match *self {
             Format::MatMul { m, n, p } => [m * n, n * p, m * p],
             Format::Octonion => [8, 8, 8],
+            Format::UpperTri(n) => {
+                let d = n * (n + 1) / 2;
+                [d, d, d]
+            }
         }
     }
 
@@ -79,6 +112,7 @@ impl Format {
         match *self {
             Format::MatMul { m, n, p } => m * n * p,
             Format::Octonion => 64,
+            Format::UpperTri(n) => n * (n + 1) * (n + 2) / 6,
         }
     }
 
@@ -94,6 +128,12 @@ impl Format {
             Format::Octonion => {
                 if (a ^ b) == c { OCTO_SIGN[a][b] } else { 0 }
             }
+            Format::UpperTri(n) => {
+                let (i, j) = ut_pair(n, a);
+                let (j2, k) = ut_pair(n, b);
+                let (i2, k2) = ut_pair(n, c);
+                (i == i2 && j == j2 && k == k2) as i32
+            }
         }
     }
 }
@@ -103,6 +143,7 @@ impl fmt::Display for Format {
         match *self {
             Format::MatMul { m, n, p } => write!(f, "{m}x{n}x{p}"),
             Format::Octonion => write!(f, "oct"),
+            Format::UpperTri(n) => write!(f, "uu{n}"),
         }
     }
 }
@@ -236,6 +277,15 @@ impl Scheme {
                     }
                 }
             }
+            Format::UpperTri(n) => {
+                for i in 0..n {
+                    for j in i..n {
+                        for k in j..n {
+                            terms.push([1u64 << ut_idx(n, i, j), 1u64 << ut_idx(n, j, k), 1u64 << ut_idx(n, i, k)]);
+                        }
+                    }
+                }
+            }
         }
         Scheme { fmt, ring, terms }
     }
@@ -271,6 +321,15 @@ impl Scheme {
                 for i in 0..8 {
                     for j in 0..8 {
                         t[i * db + j] ^= 1u64 << (i ^ j);
+                    }
+                }
+            }
+            Format::UpperTri(n) => {
+                for i in 0..n {
+                    for j in i..n {
+                        for k in j..n {
+                            t[ut_idx(n, i, j) * db + ut_idx(n, j, k)] ^= 1u64 << ut_idx(n, i, k);
+                        }
                     }
                 }
             }
@@ -314,6 +373,15 @@ impl Scheme {
                 for i in 0..8 {
                     for j in 0..8 {
                         t[(i * db + j) * dc + (i ^ j)] -= OCTO_SIGN[i][j];
+                    }
+                }
+            }
+            Format::UpperTri(n) => {
+                for i in 0..n {
+                    for j in i..n {
+                        for k in j..n {
+                            t[(ut_idx(n, i, j) * db + ut_idx(n, j, k)) * dc + ut_idx(n, i, k)] -= 1;
+                        }
                     }
                 }
             }
@@ -559,5 +627,24 @@ mod tests {
         let mut bad = s.clone();
         bad.terms[9][2] = zt::pack(zt::neg(bad.terms[9][2]), zt::pos(bad.terms[9][2]));
         assert!(bad.verify().is_err());
+    }
+
+    #[test]
+    fn upper_tri_schemes() {
+        for (n, dim, rk) in [(4, 10, 20), (5, 15, 35), (6, 21, 56)] {
+            let f = Format::parse(&format!("uu{n}")).unwrap();
+            assert_eq!(f.dims(), [dim, dim, dim]);
+            assert_eq!(f.naive_rank(), rk);
+            for ring in [Ring::F2, Ring::ZT, Ring::F3] {
+                let s = Scheme::naive_in(f, ring);
+                assert_eq!(s.rank(), rk);
+                s.verify().unwrap();
+                assert_eq!(Scheme::parse(&s.to_text("uu", "test")).unwrap(), s);
+            }
+            for idx in 0..dim {
+                let (i, j) = ut_pair(n, idx);
+                assert_eq!(ut_idx(n, i, j), idx);
+            }
+        }
     }
 }
