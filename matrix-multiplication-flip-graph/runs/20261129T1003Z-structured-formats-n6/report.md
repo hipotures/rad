@@ -43,6 +43,15 @@ F2 numbers for `s`, `k`, `w` structures are not ranks over Z (signs vanish mod 2
 * Sparsest Z_T rank-49 scheme (`nnz = 473`): independently verified by `verify_struct_zt.py` (built from the matrix definition, no fmm code): 0 mismatches over all tensor entries; `fmm verify` also OK. The verifier flags a deliberately corrupted copy.
 * Comparison: our `uu6` is 50 (run 20261129T0925Z). `ut` and `uu` coincide at n = 5 (32 in the catalog); at n = 6 we now see 49 for `ut6` against 50 for `uu6`. No published n = 6 value is known to us; we did not search the literature for it.
 
+## F3 + 3-adic lift for the signed structures: `st5` rank 35 (calibration) and `st6` rank 63 over Q
+
+Policy tuning on n = 5 did not close the catalog gaps: four policies (P/PD/S = 500/4/4, 1000/4/6, 5000/0/6, 2000/2/8, 40 s each) gave `st5` ZT 40 and `ug5` F2 64-65 (data: [`results/summary-tuning-f3.jsonl`](results/summary-tuning-f3.jsonl), tags `tune-n5/*`). Changing the ring did: 30 s F2 `st5` 39, **F3 `st5` 35** (`ug5`: F2 65, F3 73).
+
+* **`st5` (calibration, matches the catalog's 35):** F3 harvest (`--harvest 35`, 60 s, P1000 PD4 S4) gave 1,065 exact rational rank-35 schemes. Sparsest-denominator one: [`results/st5_r35_q.scheme.txt`](results/st5_r35_q.scheme.txt), independently verified over Q by `code/verify_struct_zt.py` (0 mismatches, nnz = 373, denominators up to 64 from free factor scaling). Reproduces a known rank; not a new result.
+* **`st6` (uncharted):** F3 from the naive start stalls (`st6` 69, `wt6` 92, `kt6` 62 in 45 s), as for octonions. Starting F3 from the best ZT scheme (header `field=` rewritten ZT -> F3; `st6` 67, `wt6` 69, `kt6` 57) gave F3 ranks `st6` 63, `wt6` 68, `kt6` 57 in 40 s. F3 harvest on `st6` from the ZT rank-67 start (`--harvest 64`, 90 s kernel time, 305 s wall including lift queue): 9,564 unique schemes tested, **482 exact rational rank-63 schemes over Q** and 1 of rank 64 (the 107k skipped / 4k dropped at stop are queue overflow, not failures). Sparsest-denominator rank-63 scheme: [`results/st6_r63_q.scheme.txt`](results/st6_r63_q.scheme.txt), independently verified over Q (0 mismatches over all tensor entries, nnz = 733, denominators up to at least 14 incl. 5 and 7; the maximum is 320 for this file). So `st6` <= 63 over Q against naive 126 and our ZT 67.
+* Not lifted / not claimed: `wt6` 68 and `kt6` 57 are F3 ranks only (no lift attempted); the Z-valid ZT results for those are 69 and 57.
+* Caveat: the catalog stops at n = 5 and we did not search the literature for n = 6 values, so `st6` = 63 is only "not in the catalog", not "new".
+
 ## Operational note: GPU idle gap with `--harvest` (RTX 4070 Ti, `ut6` F2, 30 s each)
 
 Prompted by a 4090 run showing ~87% GPU utilisation instead of ~100%. Script: [`../../code/gap_ab.sh`](../../code/gap_ab.sh); data: [`results/summary-gap-ab.jsonl`](results/summary-gap-ab.jsonl). Gap = (`seconds` - `kernel_seconds`) per launch (`--launch-steps 50000`).
@@ -69,5 +78,5 @@ Prompted by a 4090 run showing ~87% GPU utilisation instead of ~100%. Script: [`
 ## Next steps
 
 1. Many short seeds (rather than few long runs) for `ut6` 49/48 and `uu6` 49 on the RTX 4090, using `--harvest-every 5`.
-2. Longer ZT runs for `st`/`wt`/`kt` at n = 5 to close the calibration gap, then n = 6.
+2. F3 + lift for `wt6`/`kt6` and a longer, multi-seed `st6` attack (target < 63); F3 for `ut6` and `uu6` is also untried.
 3. F2 + lift for `ug6`/`gt6` once the 36-entry lifting path is checked.
