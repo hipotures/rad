@@ -1110,41 +1110,43 @@ pub fn block6_s40_main(args: &[String]) -> i32 {
     }
 }
 
-/// `fmm block8 (uu|ut|st|kt|wt) (q|f3) DIAG4.txt XG4.txt [GT4.txt]`: builds exact 2x(4x4) block
-/// `n=8` structured scheme over Q (or Z) or F3, verified against `build(op, 8)`.
+/// `fmm block8 (uu|ut|st|kt|wt|uu10) (q|f2|f3) DIAG.txt XG.txt [GT.txt]`: builds exact 2x(m x m)
+/// block structured scheme (`m=4` -> `n=8`, or `uu10` -> `m=5, n=10`) over Q/Z, F2, or F3.
 pub fn block8_main(args: &[String]) -> i32 {
     if args.len() < 4 || args.len() > 5 {
-        eprintln!("usage: fmm block8 (uu|ut|st|kt|wt) (q|f3) DIAG4.txt XG4.txt [GT4.txt]");
+        eprintln!("usage: fmm block8 (uu|ut|st|kt|wt|uu10) (q|f2|f3) DIAG.txt XG.txt [GT.txt]");
         return 2;
     }
-    let (op, mode, diag_p, xg_p) = (&args[0], &args[1], &args[2], &args[3]);
+    let (raw_op, mode, diag_p, xg_p) = (&args[0], &args[1], &args[2], &args[3]);
     let gt_p = args.get(4);
     let run = || -> Result<String, String> {
-        let xg_op = match op.as_str() {
+        let (op, m) = if raw_op == "uu10" { ("uu", 5usize) } else { (raw_op.as_str(), 4usize) };
+        let n = 2 * m;
+        let xg_op = match op {
             "uu" | "ut" => "ug",
             "st" => "sg",
             "kt" => "kg",
             "wt" => "wg",
-            _ => return Err(format!("unsupported block8 op {op:?}")),
+            _ => return Err(format!("unsupported block8 op {raw_op:?}")),
         };
-        let d_terms = load_terms(op, 4, &std::fs::read_to_string(diag_p).map_err(|e| format!("{diag_p}: {e}"))?)?;
-        let xg_terms = load_terms(xg_op, 4, &std::fs::read_to_string(xg_p).map_err(|e| format!("{xg_p}: {e}"))?)?;
+        let d_terms = load_terms(op, m, &std::fs::read_to_string(diag_p).map_err(|e| format!("{diag_p}: {e}"))?)?;
+        let xg_terms = load_terms(xg_op, m, &std::fs::read_to_string(xg_p).map_err(|e| format!("{xg_p}: {e}"))?)?;
         let gt_terms = if op != "uu" {
-            let p = gt_p.ok_or_else(|| format!("block8 {op} requires GT4.txt"))?;
-            load_terms("gt", 4, &std::fs::read_to_string(p).map_err(|e| format!("{p}: {e}"))?)?
+            let p = gt_p.ok_or_else(|| format!("block8 {op} requires GT{m}.txt"))?;
+            load_terms("gt", m, &std::fs::read_to_string(p).map_err(|e| format!("{p}: {e}"))?)?
         } else {
             Vec::new()
         };
-        let dims = mode_dims(op, 8);
+        let dims = mode_dims(op, n);
         let kind = op.as_bytes()[0];
-        let u4_pair = |idx: usize| fmm::scheme::ut_pair(4, idx);
+        let u_pair = |idx: usize| fmm::scheme::ut_pair(m, idx);
         let k4_pair = |idx: usize| -> (usize, usize) { [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)][idx] };
-        let x4_pair = |idx: usize| if kind == b'k' { k4_pair(idx) } else { u4_pair(idx) };
-        let p8 = |bi: usize, bj: usize, r: usize, c: usize| -> (usize, i128) {
-            pol(kind, 8, bi * 4 + r, bj * 4 + c).expect("non-zero block8 entry")
+        let x_pair = |idx: usize| if kind == b'k' { k4_pair(idx) } else { u_pair(idx) };
+        let pn = |bi: usize, bj: usize, r: usize, c: usize| -> (usize, i128) {
+            pol(kind, n, bi * m + r, bj * m + c).expect("non-zero block entry")
         };
-        let c8 = |bi: usize, bj: usize, r: usize, c: usize| -> (usize, i128) {
-            (sym_idx(8, bi * 4 + r, bj * 4 + c), 1)
+        let cn = |bi: usize, bj: usize, r: usize, c: usize| -> (usize, i128) {
+            (sym_idx(n, bi * m + r, bj * m + c), 1)
         };
         let mut out: Vec<[Vec<Q>; 3]> = Vec::new();
         let mut push_mapped = |src: &[[Vec<Q>; 3]],
@@ -1167,82 +1169,82 @@ pub fn block8_main(args: &[String]) -> i32 {
                 out.push([va, vb, vc]);
             }
         };
-        // Diagonal blocks C00 and C11 from DIAG4:
+        // Diagonal blocks C00 and C11 from DIAG:
         for bi in 0..2 {
             push_mapped(
                 &d_terms, false,
-                &|i| { let (r, c) = x4_pair(i); p8(bi, bi, r, c) },
-                &|i| { let (r, c) = x4_pair(i); p8(bi, bi, r, c) },
-                &|i| { let (r, c) = u4_pair(i); c8(bi, bi, r, c) },
+                &|i| { let (r, c) = x_pair(i); pn(bi, bi, r, c) },
+                &|i| { let (r, c) = x_pair(i); pn(bi, bi, r, c) },
+                &|i| { let (r, c) = u_pair(i); cn(bi, bi, r, c) },
             );
         }
-        match op.as_str() {
+        match op {
             "uu" => {
                 // C01 = X00*Y01 + X01*Y11
                 push_mapped(
                     &xg_terms, false,
-                    &|i| { let (r, c) = u4_pair(i); p8(0, 0, r, c) },
-                    &|i| p8(0, 1, i / 4, i % 4),
-                    &|i| c8(0, 1, i / 4, i % 4),
+                    &|i| { let (r, c) = u_pair(i); pn(0, 0, r, c) },
+                    &|i| pn(0, 1, i / m, i % m),
+                    &|i| cn(0, 1, i / m, i % m),
                 );
-                // X01*Y11 via order-reversal: A[r,c]=Y11[3-c,3-r] (upper), B[r,c]=X01[3-c,3-r], C[r,c]=(X01*Y11)[3-c,3-r]
+                // X01*Y11 via order-reversal: A[r,c]=Y11[m-1-c,m-1-r] (upper), B[r,c]=X01[m-1-c,m-1-r]
                 push_mapped(
                     &xg_terms, true,
-                    &|i| p8(0, 1, 3 - (i % 4), 3 - (i / 4)),
-                    &|i| { let (r, c) = u4_pair(i); p8(1, 1, 3 - c, 3 - r) },
-                    &|i| c8(0, 1, 3 - (i % 4), 3 - (i / 4)),
+                    &|i| pn(0, 1, m - 1 - (i % m), m - 1 - (i / m)),
+                    &|i| { let (r, c) = u_pair(i); pn(1, 1, m - 1 - c, m - 1 - r) },
+                    &|i| cn(0, 1, m - 1 - (i % m), m - 1 - (i / m)),
                 );
             }
             "ut" => {
-                // C00 += X01*Y01^T (gt4)
+                // C00 += X01*Y01^T (gt)
                 push_mapped(
                     &gt_terms, false,
-                    &|i| p8(0, 1, i / 4, i % 4),
-                    &|i| p8(0, 1, i / 4, i % 4),
-                    &|i| { let (r, c) = u4_pair(i); c8(0, 0, r, c) },
+                    &|i| pn(0, 1, i / m, i % m),
+                    &|i| pn(0, 1, i / m, i % m),
+                    &|i| { let (r, c) = u_pair(i); cn(0, 0, r, c) },
                 );
-                // C01 = X01*Y11^T = (Y11*X01^T)^T (ug4 with swapped A/B)
+                // C01 = X01*Y11^T = (Y11*X01^T)^T (ug with swapped A/B)
                 push_mapped(
                     &xg_terms, true,
-                    &|i| p8(0, 1, i % 4, i / 4),
-                    &|i| { let (r, c) = u4_pair(i); p8(1, 1, r, c) },
-                    &|i| c8(0, 1, i % 4, i / 4),
+                    &|i| pn(0, 1, i % m, i / m),
+                    &|i| { let (r, c) = u_pair(i); pn(1, 1, r, c) },
+                    &|i| cn(0, 1, i % m, i / m),
                 );
             }
             "st" | "kt" | "wt" => {
                 let eps: i128 = if kind == b's' { 1 } else { -1 };
-                // C00 += X01*Y01^T (gt4)
+                // C00 += X01*Y01^T (gt)
                 push_mapped(
                     &gt_terms, false,
-                    &|i| p8(0, 1, i / 4, i % 4),
-                    &|i| p8(0, 1, i / 4, i % 4),
-                    &|i| { let (r, c) = u4_pair(i); c8(0, 0, r, c) },
+                    &|i| pn(0, 1, i / m, i % m),
+                    &|i| pn(0, 1, i / m, i % m),
+                    &|i| { let (r, c) = u_pair(i); cn(0, 0, r, c) },
                 );
-                // C11 += X01^T*Y01 (gt4 with transposed inputs)
+                // C11 += X01^T*Y01 (gt with transposed inputs)
                 push_mapped(
                     &gt_terms, false,
-                    &|i| p8(0, 1, i % 4, i / 4),
-                    &|i| p8(0, 1, i % 4, i / 4),
-                    &|i| { let (r, c) = u4_pair(i); c8(1, 1, r, c) },
+                    &|i| pn(0, 1, i % m, i / m),
+                    &|i| pn(0, 1, i % m, i / m),
+                    &|i| { let (r, c) = u_pair(i); cn(1, 1, r, c) },
                 );
                 // C01 = eps*X00*Y01 + (Y11*X01^T)^T
                 push_mapped(
                     &xg_terms, false,
-                    &|i| { let (r, c) = x4_pair(i); p8(0, 0, r, c) },
-                    &|i| p8(0, 1, i / 4, i % 4),
-                    &|i| { let (j, s) = c8(0, 1, i / 4, i % 4); (j, s * eps) },
+                    &|i| { let (r, c) = x_pair(i); pn(0, 0, r, c) },
+                    &|i| pn(0, 1, i / m, i % m),
+                    &|i| { let (j, s) = cn(0, 1, i / m, i % m); (j, s * eps) },
                 );
                 push_mapped(
                     &xg_terms, true,
-                    &|i| p8(0, 1, i % 4, i / 4),
-                    &|i| { let (r, c) = x4_pair(i); p8(1, 1, r, c) },
-                    &|i| c8(0, 1, i % 4, i / 4),
+                    &|i| pn(0, 1, i % m, i / m),
+                    &|i| { let (r, c) = x_pair(i); pn(1, 1, r, c) },
+                    &|i| cn(0, 1, i % m, i / m),
                 );
             }
             _ => unreachable!(),
         }
-        // Verify exact Q Brent equations against build(op, 8)!
-        let want = build(op, 8)?;
+        // Verify exact Q Brent equations against build(op, n)!
+        let want = build(op, n)?;
         let mut got: Tensor = HashMap::new();
         for [a, b, c] in &out {
             let nz = |v: &Vec<Q>| v.iter().enumerate().filter(|x| x.1.n != 0).map(|(i, &q)| (i, q)).collect::<Vec<_>>();
@@ -1259,10 +1261,10 @@ pub fn block8_main(args: &[String]) -> i32 {
         }
         got.retain(|_, v| v.n != 0);
         if got != want {
-            return Err(format!("block8 {op}8 exact Q verification failed!"));
+            return Err(format!("block8 {op}{n} exact Q verification failed!"));
         }
         if mode == "f2" {
-            let fmt = fmm::scheme::Format::parse(&format!("{op}8"))?;
+            let fmt = fmm::scheme::Format::parse(&format!("{op}{n}"))?;
             let mut terms = Vec::with_capacity(out.len());
             for [a, b, c] in &out {
                 let mut tp = [0u64; 3];
@@ -1277,10 +1279,10 @@ pub fn block8_main(args: &[String]) -> i32 {
             }
             let s = fmm::scheme::Scheme { fmt, ring: fmm::scheme::Ring::F2, terms, neg: Vec::new() };
             s.verify()?;
-            return Ok(s.to_text(&format!("{op}8_block_r{}", s.rank()), "fmm block8"));
+            return Ok(s.to_text(&format!("{op}{n}_block_r{}", s.rank()), "fmm block8"));
         }
         if mode == "f3" {
-            let fmt = fmm::scheme::Format::parse(&format!("{op}8"))?;
+            let fmt = fmm::scheme::Format::parse(&format!("{op}{n}"))?;
             let (mut terms, mut neg) = (Vec::with_capacity(out.len()), Vec::with_capacity(out.len()));
             for [a, b, c] in &out {
                 let (mut tp, mut tn) = ([0u64; 3], [0u64; 3]);
@@ -1301,9 +1303,9 @@ pub fn block8_main(args: &[String]) -> i32 {
             }
             let s = fmm::scheme::Scheme { fmt, ring: fmm::scheme::Ring::F3, terms, neg };
             s.verify()?;
-            return Ok(s.to_text(&format!("{op}8_block_r{}", s.rank()), "fmm block8"));
+            return Ok(s.to_text(&format!("{op}{n}_block_r{}", s.rank()), "fmm block8"));
         }
-        let mut s = format!("# name={op}8_r{}_q\n# rank={}\n# field=Q\n# source=fmm block8 (2x(4x4))\nshape={op}8\n", out.len(), out.len());
+        let mut s = format!("# name={op}{n}_r{}_q\n# rank={}\n# field=Q\n# source=fmm block8 (2x({m}x{m}))\nshape={op}{n}\n", out.len(), out.len());
         let fmt_vec = |v: &Vec<Q>| -> String {
             v.iter().map(|q| if q.d == 1 { format!("{}", q.n) } else { format!("{}/{}", q.n, q.d) }).collect::<Vec<_>>().join(",")
         };
