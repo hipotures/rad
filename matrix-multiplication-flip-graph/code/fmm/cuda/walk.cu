@@ -96,9 +96,9 @@ constexpr uint32_t kCyclic = 4u, kSmem = 8u;
 // a random one for tie-breaking) and pick the valid one minimizing exact 3-term output nnz.
 // kOverlapPlus: in do_plus(), after picking term x, all 32 lanes inspect a random live slot in
 // parallel and pick partner y minimizing 3-mode Hamming/projective distance to x (all 3 rings).
-// kHalfOverlap: with kOverlapPlus, apply nearest-neighbor partner selection 50% of the time and
-// uniform random partner 50% of the time (combining fast 67->58 descent with non-local 58->57 jumps).
-constexpr uint32_t kShuffle = 16u, kBurstPlus = 32u, kAutoProbe = 64u, kSparseLam = 128u, kAnnealLam = 256u, kSparsePlus = 512u, kOverlapPlus = 1024u, kHalfOverlap = 2048u;
+// kSplitOverlap: with kOverlapPlus, even walks (w & 1 == 0) run 100% kOverlapPlus while odd walks
+// (w & 1 == 1) run 100% unbiased random do_plus() — heterogeneous specialist pool.
+constexpr uint32_t kShuffle = 16u, kBurstPlus = 32u, kAutoProbe = 64u, kSparseLam = 128u, kAnnealLam = 256u, kSparsePlus = 512u, kOverlapPlus = 1024u, kSplitOverlap = 2048u;
 
 struct Counters {
   unsigned long long flips, misses, plus, resets, reductions, groups;
@@ -748,7 +748,8 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
 
   const bool sparse_plus = (p.flags & kSparsePlus) != 0;
   const bool overlap_plus = (p.flags & kOverlapPlus) != 0;
-  const bool half_ov = (p.flags & kHalfOverlap) != 0;
+  const bool split_ov = (p.flags & kSplitOverlap) != 0;
+  const bool use_ov = overlap_plus && (!split_ov || ((w & 1) == 0));
   auto do_plus = [&]() -> bool {
     if (rank + 1 > best + slack) return false;
     const int nl = __popc(live);
@@ -762,7 +763,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       const int s1 = kCompact ? static_cast<int>(below(ws, __popc(m1))) : nth_bit(m1, static_cast<int>(below(ws, __popc(m1))));
       const Tri<F> x = bcast_term<F>(t, s1, L1);
       int L2, s2;
-      if (overlap_plus && (!half_ov || (xs(ws) & 1u))) {
+      if (use_ov) {
 #ifdef FMM_LEAN_LANE
         const int my_ks = nl ? static_cast<int>((static_cast<unsigned long long>(xs32(ls32)) * nl) >> 32) : 0;
 #else
