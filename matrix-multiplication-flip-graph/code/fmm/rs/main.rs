@@ -52,8 +52,9 @@ struct HarvestQueue {
     per_rank: std::collections::HashMap<usize, usize>,
     seq: u64,
     closed: bool,
-    /// After close, queued schemes of rank <= keep_rank are still tested.
+    /// After close, queued schemes of rank <= keep_rank are still tested (bounded by drain_left).
     keep_rank: usize,
+    drain_left: usize,
 }
 
 impl Harvester {
@@ -77,11 +78,15 @@ impl Harvester {
                             let (m, cv) = &*shared;
                             let mut q = m.lock().unwrap();
                             loop {
-                                if q.closed && q.heap.peek().is_none_or(|top| top.0.0 > q.keep_rank) {
-                                    return;
+                                if q.closed {
+                                    let have_best = by_rank.lock().unwrap().range(..=q.keep_rank).map(|(_, e)| e[3]).sum::<u64>();
+                                    if q.heap.peek().is_none_or(|top| top.0.0 > q.keep_rank) || q.drain_left == 0 || have_best >= 5 {
+                                        return;
+                                    }
                                 }
                                 if let Some(std::cmp::Reverse((rank, id))) = q.heap.pop() {
                                     *q.per_rank.get_mut(&rank).unwrap() -= 1;
+                                    if q.closed { q.drain_left = q.drain_left.saturating_sub(1); }
                                     break q.items.remove(&id).unwrap();
                                 }
                                 q = cv.wait(q).unwrap();
@@ -206,6 +211,7 @@ impl Harvester {
             let mut q = m.lock().unwrap();
             q.closed = true;
             q.keep_rank = keep_rank;
+            q.drain_left = 32;
             cv.notify_all();
         }
         for w in self.workers.drain(..) {
