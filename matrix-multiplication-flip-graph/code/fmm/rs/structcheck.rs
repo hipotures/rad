@@ -1324,6 +1324,167 @@ pub fn block8_main(args: &[String]) -> i32 {
     }
 }
 
+/// `fmm border OP N (q|zt|f2|f3) BASE.txt`: embeds an exact `(OP, N-1)` scheme into `(OP, N)`
+/// and appends minimal `(a, b)`-grouped exact rank-1 border terms for row/column `N-1`.
+pub fn border_main(args: &[String]) -> i32 {
+    if args.len() != 4 {
+        eprintln!("usage: fmm border OP N (q|zt|f2|f3) BASE.txt");
+        return 2;
+    }
+    let (op, n_s, mode, base_p) = (args[0].as_str(), args[1].as_str(), args[2].as_str(), args[3].as_str());
+    let run = || -> Result<String, String> {
+        let n: usize = n_s.parse().map_err(|e| format!("N: {e}"))?;
+        if n < 3 {
+            return Err("border requires N >= 3".into());
+        }
+        let b = op.as_bytes();
+        if b.len() != 2 {
+            return Err(format!("unsupported border op {op:?}"));
+        }
+        let kinds = if op == "uu" {
+            [b'u', b'u', b'u']
+        } else if b[1] == b't' {
+            [b[0], b[0], b's']
+        } else {
+            [b[0], b[1], b'g']
+        };
+        let m = n - 1;
+        let d_old = mode_dims(op, m);
+        let d_new = mode_dims(op, n);
+        let mut map = [vec![usize::MAX; d_old[0]], vec![usize::MAX; d_old[1]], vec![usize::MAX; d_old[2]]];
+        for mode_i in 0..3 {
+            for r in 0..m {
+                for c in 0..m {
+                    if let Some((oi, os)) = pol(kinds[mode_i], m, r, c) {
+                        let (ni, ns) = pol(kinds[mode_i], n, r, c).ok_or("embedding mismatch")?;
+                        if os != ns {
+                            return Err("embedding sign mismatch".into());
+                        }
+                        map[mode_i][oi] = ni;
+                    }
+                }
+            }
+            if map[mode_i].contains(&usize::MAX) {
+                return Err(format!("incomplete embedding for mode {mode_i}"));
+            }
+        }
+        let base_terms = load_terms(op, m, &std::fs::read_to_string(base_p).map_err(|e| format!("{base_p}: {e}"))?)?;
+        let mut out: Vec<[Vec<Q>; 3]> = Vec::with_capacity(base_terms.len() + 140);
+        for [a, b_v, c] in &base_terms {
+            let (mut va, mut vb, mut vc) = (vec![Q::ZERO; d_new[0]], vec![Q::ZERO; d_new[1]], vec![Q::ZERO; d_new[2]]);
+            for (i, &q) in a.iter().enumerate() { if q.n != 0 { va[map[0][i]] = q; } }
+            for (i, &q) in b_v.iter().enumerate() { if q.n != 0 { vb[map[1][i]] = q; } }
+            for (i, &q) in c.iter().enumerate() { if q.n != 0 { vc[map[2][i]] = q; } }
+            out.push([va, vb, vc]);
+        }
+        let expand = |terms: &[[Vec<Q>; 3]]| -> Tensor {
+            let mut got: Tensor = HashMap::new();
+            for [a, b_v, c] in terms {
+                let nz = |v: &Vec<Q>| v.iter().enumerate().filter(|x| x.1.n != 0).map(|(i, &q)| (i, q)).collect::<Vec<_>>();
+                let (ia, ib, ic) = (nz(a), nz(b_v), nz(c));
+                for &(x, vx) in &ia {
+                    for &(y, vy) in &ib {
+                        let xy = vx * vy;
+                        for &(z, vz) in &ic {
+                            let e = got.entry((x, y, z)).or_insert(Q::ZERO);
+                            *e = *e + xy * vz;
+                        }
+                    }
+                }
+            }
+            got.retain(|_, v| v.n != 0);
+            got
+        };
+        let want = build(op, n)?;
+        let got_base = expand(&out);
+        let mut by_ab: std::collections::BTreeMap<(usize, usize), Vec<(usize, Q)>> = std::collections::BTreeMap::new();
+        for (&(x, y, z), &wv) in &want {
+            let gv = got_base.get(&(x, y, z)).copied().unwrap_or(Q::ZERO);
+            let diff = wv + (-gv);
+            if diff.n != 0 {
+                by_ab.entry((x, y)).or_default().push((z, diff));
+            }
+        }
+        for (&(x, y, z), &gv) in &got_base {
+            if !want.contains_key(&(x, y, z)) && gv.n != 0 {
+                by_ab.entry((x, y)).or_default().push((z, -gv));
+            }
+        }
+        for ((x, y), cs) in by_ab {
+            let (mut va, mut vb, mut vc) = (vec![Q::ZERO; d_new[0]], vec![Q::ZERO; d_new[1]], vec![Q::ZERO; d_new[2]]);
+            va[x] = Q::ONE;
+            vb[y] = Q::ONE;
+            for (z, v) in cs {
+                vc[z] = vc[z] + v;
+            }
+            out.push([va, vb, vc]);
+        }
+        if expand(&out) != want {
+            return Err(format!("border {op}{n} exact Q verification failed!"));
+        }
+        if mode == "f2" {
+            let fmt = fmm::scheme::Format::parse(&format!("{op}{n}"))?;
+            let mut terms = Vec::with_capacity(out.len());
+            for [a, b_v, c] in &out {
+                let mut tp = [0u64; 3];
+                for (d, v) in [a, b_v, c].iter().enumerate() {
+                    for (i, &q) in v.iter().enumerate() {
+                        if q.n == 0 { continue; }
+                        if q.d % 2 == 0 { return Err(format!("even den {}", q.d)); }
+                        if q.n.rem_euclid(2) != 0 { tp[d] |= 1u64 << i; }
+                    }
+                }
+                if tp[0] != 0 && tp[1] != 0 && tp[2] != 0 { terms.push(tp); }
+            }
+            let s = fmm::scheme::Scheme { fmt, ring: fmm::scheme::Ring::F2, terms, neg: Vec::new() };
+            s.verify()?;
+            return Ok(s.to_text(&format!("{op}{n}_border_r{}", s.rank()), "fmm border"));
+        }
+        if mode == "zt" || mode == "f3" {
+            let fmt = fmm::scheme::Format::parse(&format!("{op}{n}"))?;
+            let (mut terms, mut neg) = (Vec::with_capacity(out.len()), Vec::with_capacity(out.len()));
+            for [a, b_v, c] in &out {
+                let (mut tp, mut tn) = ([0u64; 3], [0u64; 3]);
+                for (d, v) in [a, b_v, c].iter().enumerate() {
+                    for (i, &q) in v.iter().enumerate() {
+                        if q.n == 0 { continue; }
+                        if mode == "zt" {
+                            if q.d != 1 || q.n.abs() != 1 { return Err(format!("non-ternary entry {}/{}", q.n, q.d)); }
+                            if q.n == 1 { tp[d] |= 1u64 << i; } else { tn[d] |= 1u64 << i; }
+                        } else {
+                            let dd = q.d.rem_euclid(3);
+                            if dd == 0 { return Err(format!("den {} div by 3", q.d)); }
+                            match (q.n * dd).rem_euclid(3) {
+                                1 => tp[d] |= 1u64 << i,
+                                2 => tn[d] |= 1u64 << i,
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                terms.push(tp);
+                neg.push(tn);
+            }
+            let ring = if mode == "zt" { fmm::scheme::Ring::ZT } else { fmm::scheme::Ring::F3 };
+            let s = fmm::scheme::Scheme { fmt, ring, terms, neg };
+            s.verify()?;
+            return Ok(s.to_text(&format!("{op}{n}_border_r{}", s.rank()), "fmm border"));
+        }
+        let mut s = format!("# name={op}{n}_r{}_q\n# rank={}\n# field=Q\n# source=fmm border ({op}{m}+1)\nshape={op}{n}\n", out.len(), out.len());
+        let fmt_vec = |v: &Vec<Q>| -> String {
+            v.iter().map(|q| if q.d == 1 { format!("{}", q.n) } else { format!("{}/{}", q.n, q.d) }).collect::<Vec<_>>().join(",")
+        };
+        for (i, [a, b_v, c]) in out.iter().enumerate() {
+            s.push_str(&format!("{i}: {} | {} | {}\n", fmt_vec(a), fmt_vec(b_v), fmt_vec(c)));
+        }
+        Ok(s)
+    };
+    match run() {
+        Ok(s) => { print!("{s}"); 0 }
+        Err(e) => { eprintln!("border: {e}"); 2 }
+    }
+}
+
 /// Returns 0 when the scheme matches the tensor, 1 otherwise (printed summary line as before).
 pub fn main(args: &[String]) -> i32 {
     let [op, n, path] = args else {
