@@ -423,6 +423,7 @@ fn main() {
         "to-f3" => std::process::exit(structcheck::to_f3_main(&args[2..])),
         "block6" => std::process::exit(structcheck::block6_main(&args[2..])),
         "block6-s40" => std::process::exit(structcheck::block6_s40_main(&args[2..])),
+        "block8" => std::process::exit(structcheck::block8_main(&args[2..])),
         "mpl-to-f3" => std::process::exit(structcheck::mpl_to_f3_main(&args[2..])),
         "struct-symmetry" => std::process::exit(structcheck::symmetry_main(&args[2..])),
         "koszul-bound" => std::process::exit(structcheck::koszul_main(&args[2..])),
