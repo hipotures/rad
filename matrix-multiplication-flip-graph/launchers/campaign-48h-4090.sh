@@ -199,7 +199,7 @@ seed_best uu 9  "$RES/uu9_r150_q.scheme.txt"
 seed_best sg 8  "$RES/sg8_r292_zt.scheme.txt"
 seed_best wg 8  "$RES/wg8_r291_zt.scheme.txt"
 seed_best kg 8  "$RES/kg8_r291_zt.scheme.txt"
-seed_best ss 8  "$RES/ss8_r295_zt.scheme.txt"
+seed_best ss 8  "$RES/ss8_r286_zt.scheme.txt"
 seed_best sw 8  "$RES/sw8_r284_zt.scheme.txt"
 seed_best ww 8  "$RES/ww8_r273_zt.scheme.txt"
 seed_best sk 8  "$RES/sk8_r244_zt.scheme.txt"
@@ -438,15 +438,17 @@ for cyc in 1 2 3 4 5 6; do
   run_f3_job "c${cyc}_37_sw6"  sw 6  233       3072 8 1000  450 $((BASE_SEED + 37))
   run_f3_job "c${cyc}_38_ww6"  ww 6  233       3072 8 1000  450 $((BASE_SEED + 38))
 
-  # --- Track 5: Octonions deep hunt (25->24 Q across diverse starts + <30 Z_T, ~45m/cycle) ---
+  # --- Track 5: Octonions deep hunt (~45m/cycle) ---
+  # Note: The 8-variable octonion norm form is isotropic over Q_p for every prime p
+  # (so O tensor Q_p is always split octonions). Therefore we allocate 2/3 of Track 5
+  # to direct Z_T (< 30, pure integers, no p-adic split branch) and 1/3 to local F3
+  # perturbations starting from liftable rank-25 division-octonion schemes.
   if [ "$NUM_OCT" -gt 0 ]; then
-    O1="${OCT_LIST[$(( (cyc * 2 - 2) % NUM_OCT ))]}"
-    O2="${OCT_LIST[$(( (cyc * 2 - 1) % NUM_OCT ))]}"
-    run_oct_job "c${cyc}_39_oct_f3a" F3 "$O1" 233 12 1000 900 $((BASE_SEED + 39))
-    run_oct_job "c${cyc}_40_oct_f3b" F3 "$O2" 233 16  500 900 $((BASE_SEED + 40))
+    O1="${OCT_LIST[$(( (cyc - 1) % NUM_OCT ))]}"
+    run_oct_job "c${cyc}_39_oct_f3" F3 "$O1" 233 14 1000 900 $((BASE_SEED + 39))
   fi
-  OCT_ZT_FL=$(( cyc % 2 == 1 ? 29 : 541 ))
-  run_oct_job "c${cyc}_41_oct_zt" ZT "$OCT30" "$OCT_ZT_FL" 16 1000 900 $((BASE_SEED + 41))
+  run_oct_job "c${cyc}_40_oct_zta" ZT "$OCT30"  29 16 1000 900 $((BASE_SEED + 40))
+  run_oct_job "c${cyc}_41_oct_ztb" ZT "$OCT30" 541 12  500 900 $((BASE_SEED + 41))
 done
 
 log "=== ALL 6 CYCLES (~48h) COMPLETE! Run launchers/harvest-48h.sh to inspect all winners. ==="

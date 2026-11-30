@@ -2,7 +2,29 @@
 
 Self-contained, **reboot-resumable** 48-hour campaign for `gpu-neon` (RTX 4090, 16 CPU cores, 62 GiB RAM, 0 Swap).
 
-## Quick Start on `gpu-neon`
+## Option A: Full Automatic Resume After Host Reboot (`systemd --user`, Recommended)
+
+`gpu-neon` already has `Linger=yes` enabled for `user`, so a user systemd unit starts automatically on boot without requiring an SSH login (and includes `MemoryHigh=48G` / `MemoryMax=54G` guards for the 62 GiB / 0 Swap server):
+
+```bash
+cd ~/DEV/rad/matrix-multiplication-flip-graph
+git pull --ff-only origin main
+mkdir -p ~/.config/systemd/user
+cp launchers/fmm-campaign-48h.service.txt ~/.config/systemd/user/fmm-campaign-48h.service
+systemctl --user daemon-reload
+systemctl --user enable --now fmm-campaign-48h.service
+```
+
+Check status or stop/disable when finished:
+
+```bash
+systemctl --user status fmm-campaign-48h.service
+systemctl --user disable --now fmm-campaign-48h.service
+```
+
+## Option B: Manual Start & Manual Resume After Reboot (`nohup`)
+
+`nohup` survives SSH disconnects, and after a physical reboot re-running the exact same command resumes from the last `.done` checkpoint:
 
 ```bash
 cd ~/DEV/rad/matrix-multiplication-flip-graph
@@ -15,21 +37,13 @@ nohup bash launchers/campaign-48h-4090.sh </dev/null >> work/raw/campaign-48h-40
 
 > **Note:** Check `nvidia-smi` before launching so no older campaign (`campaign-v20-4090` / `campaign-v21-4090`) competes for the GPU.
 
-## Resuming After a Reboot or Crash
+## How Resume & Memory Safety Work
 
-Just run the **exact same command again**:
-
-```bash
-cd ~/DEV/rad/matrix-multiplication-flip-graph
-mkdir -p work/raw/campaign-48h-4090
-nohup bash launchers/campaign-48h-4090.sh </dev/null >> work/raw/campaign-48h-4090/nohup.log 2>&1 &
-```
-
-How resume works:
 - **Locking (`flock`)**: `work/raw/campaign-48h-4090/campaign.lock` prevents accidental double launches; released automatically on reboot.
 - **Checkpoints**: every finished job writes `work/raw/campaign-48h-4090/done/<job_id>.done` and is skipped on resume.
 - **Crash recovery**: if a job was interrupted mid-run by a reboot, the script harvests and verifies any partial lifted/ZT schemes found before re-running that job.
 - **Automatic best-scheme chaining**: every newly verified record (`fmm verify-struct`, `mismatches=0`) is promoted to `work/raw/campaign-48h-4090/best/<fmt>.scheme.txt`, logged to `WINNERS.tsv`, and automatically used as the starting point for all later cycles (including automatic `wg8 -> kg8` projection).
+- **RAM budget (62 GiB / 0 Swap)**: the sparse row-op tape `f3lift` uses only a few MiB per thread; `fmm gpu` with `--lift-threads 12` was observed at ~0.4–1.5 GiB RSS on `st9`/`st10`/`wt9`/`ss8` (~60 GiB free). The systemd unit additionally caps memory at `MemoryHigh=48G` / `MemoryMax=54G`.
 
 ## Checking Live Progress & Harvesting Winners
 

@@ -1,0 +1,18 @@
+[Unit]
+Description=RTX 4090 48-hour structured MM & Octonion flip-graph campaign
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/DEV/rad/matrix-multiplication-flip-graph
+ExecStart=/usr/bin/env bash %h/DEV/rad/matrix-multiplication-flip-graph/launchers/campaign-48h-4090.sh
+Restart=on-failure
+RestartSec=30
+# Safety cap for 62 GiB RAM / 0 Swap server (fmm + 12 sparse lift threads normally use < 2 GiB).
+MemoryHigh=48G
+MemoryMax=54G
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target
