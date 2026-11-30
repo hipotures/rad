@@ -1,0 +1,13 @@
+{
+  "run_id": "20261130T1300Z-paper-verification",
+  "date": "2026-11-30",
+  "base_commit": "ac74e712c",
+  "checker": "fmm verify-struct (code/fmm, built --release --no-default-features, this run's structcheck.rs)",
+  "inputs": {
+    "schemes": ["runs/20261129T1003Z-structured-formats-n6/results/*.scheme.txt", "runs/20261129T0925Z-structured-uu6/results/uu6_r50_zt.scheme.txt", "runs/20261129T0855Z-octonion-r25-z12/results/octonion_r25_z12.txt"],
+    "published": {"repo": "https://github.com/khoruzhii/flip-cpd", "commit": "9eeb17f487f14103d7128cf290ae61535d8983b1", "path": "data/schemes_paper/", "local": "work/inputs/flip-cpd-9eeb17f4/schemes_paper/ (ignored)", "hashes": "results/published-flipcpd-sha256.txt"}
+  },
+  "lean": {"repo": "https://github.com/hipotures/conjectures", "branch": "paper7-draft", "commit": "68e8e2a", "toolchain": "leanprover/lean4:v4.36.0", "host": "gpu-neon, nice -n 19, one module at a time"},
+  "papers": {"paper6_branch": "paper6-v1.5", "paper6_commits": ["76a7c3f", "bf5b448"]},
+  "seeds": "none (no search was run)"
+}
