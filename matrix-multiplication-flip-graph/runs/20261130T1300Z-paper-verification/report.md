@@ -91,3 +91,15 @@ is `runs/20261129T1003Z-structured-formats-n6/results/gt6_r110_zt.scheme.txt`, m
 `ug6_r110_zt` by exchanging the factors u and w (no index renumbering; `T_gt_eq_TP_ug`);
 `verify-struct gt 6` gives `mismatches=0`. Paper 7 draft updated in conjectures commit `531a623`
 (86 scheme files, all re-verified with `mismatches=0`).
+
+## kk8 = 270 and review fixes (2026-11-30)
+
+`kk8_r270_zt` (commit `6587d1d20`, projection of `ww8_r272_zt`) re-verified (`mismatches=0`,
+`naive=392`); catalog row `kk 8` changes from 280 over `Z[1/2]` (integer 286) to 270 over Z.
+Conjectures `paper7-draft` commit `176dd73`: 85 scheme files (all `mismatches=0`); `Iso.lean`
+generalized to `dropL_le`/`dropR_le` (delete the diagonal of a w-type first or second factor of
+any `xy_n`), with `kg_le_wg` and new `kk_le_ww` for 2 <= n <= 10, axioms `propext`, `Quot.sound`
+only; `wt -> kt` not formalized. Paper 6 fixes after v1.5.0 on the re-created branch
+`paper6-v1.5`, commit `0816e76` (not released). The pooling note uses the recorded settings:
+the 16 runs of `20261129T0915Z-octonion-r24-attack` have `pool_delta=0`; the 30 -> 21 F3
+descent (`20261129T0840Z-gpu-f3-octonion`, E1) used pool D2 N5.
