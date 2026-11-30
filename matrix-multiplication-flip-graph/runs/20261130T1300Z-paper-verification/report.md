@@ -50,11 +50,13 @@ arXiv:2511.10786) for the *same* tensors as ours?
   lifts (25,494 den 2, 3,234 den 4, 1 den 8)" in an external prompt; the only recorded count is 472.
   "Rank <= 21 over F3 lifting to Q3" is not established (only a lift correct modulo 3^25).
 
-## Paper 6 draft v1.5.0 (conjectures branch `paper6-v1.5`, commits `76a7c3f`, `bf5b448`)
+## Paper 6 v1.5.0 (released 2026-11-30, doi:10.5281/zenodo.24687588)
 
 Adds Section 5: `O ⊗ Q_l` is split for every prime l (8 >= 5 variables), so
 `R_Q(T_O) >= R_{Q_l}(T_O) = R_{Q_l}(T_split)`; p-adic lifting cannot distinguish the octonions from
-the split octonions. States `18 <= R_R <= R_Q <= R_{Z[1/2]} <= 25` explicitly. Not formalized; not released.
+the split octonions. States `18 <= R_R <= R_Q <= R_{Z[1/2]} <= 25` explicitly. Not formalized.
+Text commits `76a7c3f`, `bf5b448` (fast-forwarded to conjectures `main`); release commit `b70eddc`
+(tag `v1.5.0`), DOI commit `f8e30b2`. Lean proofs unchanged from v1.4.0.
 
 ## Status of the 48 h campaign
 
