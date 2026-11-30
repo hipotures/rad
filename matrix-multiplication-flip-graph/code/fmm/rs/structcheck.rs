@@ -1261,6 +1261,24 @@ pub fn block8_main(args: &[String]) -> i32 {
         if got != want {
             return Err(format!("block8 {op}8 exact Q verification failed!"));
         }
+        if mode == "f2" {
+            let fmt = fmm::scheme::Format::parse(&format!("{op}8"))?;
+            let mut terms = Vec::with_capacity(out.len());
+            for [a, b, c] in &out {
+                let mut tp = [0u64; 3];
+                for (d, v) in [a, b, c].iter().enumerate() {
+                    for (i, &q) in v.iter().enumerate() {
+                        if q.n == 0 { continue; }
+                        if q.d % 2 == 0 { return Err(format!("even den {}", q.d)); }
+                        if q.n.rem_euclid(2) != 0 { tp[d] |= 1u64 << i; }
+                    }
+                }
+                if tp[0] != 0 && tp[1] != 0 && tp[2] != 0 { terms.push(tp); }
+            }
+            let s = fmm::scheme::Scheme { fmt, ring: fmm::scheme::Ring::F2, terms, neg: Vec::new() };
+            s.verify()?;
+            return Ok(s.to_text(&format!("{op}8_block_r{}", s.rank()), "fmm block8"));
+        }
         if mode == "f3" {
             let fmt = fmm::scheme::Format::parse(&format!("{op}8"))?;
             let (mut terms, mut neg) = (Vec::with_capacity(out.len()), Vec::with_capacity(out.len()));
