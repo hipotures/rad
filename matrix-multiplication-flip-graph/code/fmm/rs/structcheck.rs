@@ -1485,6 +1485,205 @@ pub fn border_main(args: &[String]) -> i32 {
     }
 }
 
+/// `fmm block8-wide (ug|gt|ul) (q|f2|f3) SUB4.txt [UL4.txt]`: 2x(4x4) block construction using
+/// exact 4x4 Strassen (49 Z_T) plus 4x4 structured sub-schemes (`ug4=34`, `gt4=34`, `ul4=25`).
+pub fn block8_wide_main(args: &[String]) -> i32 {
+    if args.len() < 3 || args.len() > 4 {
+        eprintln!("usage: fmm block8-wide (ug|gt|ul) (q|f2|f3) SUB4.txt [UL4.txt]");
+        return 2;
+    }
+    let (op, mode, sub_p) = (args[0].as_str(), args[1].as_str(), args[2].as_str());
+    let ul4_p = args.get(3);
+    let run = || -> Result<String, String> {
+        let m = 4usize;
+        let n = 8usize;
+        // Exact 2x2 Strassen (7 terms), row-major [00, 01, 10, 11], then Kronecker product -> 4x4 (49 terms).
+        let s2: [([i128; 4], [i128; 4], [i128; 4]); 7] = [
+            ([1, 0, 0, 1], [1, 0, 0, 1], [1, 0, 0, 1]),
+            ([0, 0, 1, 1], [1, 0, 0, 0], [0, 0, 1, -1]),
+            ([1, 0, 0, 0], [0, 1, 0, -1], [0, 1, 0, 1]),
+            ([0, 0, 0, 1], [-1, 0, 1, 0], [1, 0, 1, 0]),
+            ([1, 1, 0, 0], [0, 0, 0, 1], [-1, 1, 0, 0]),
+            ([-1, 0, 1, 0], [1, 1, 0, 0], [0, 0, 0, 1]),
+            ([0, 1, 0, -1], [0, 0, 1, 1], [1, 0, 0, 0]),
+        ];
+        let mut s4: Vec<[Vec<Q>; 3]> = Vec::with_capacity(49);
+        for (a1, b1, c1) in &s2 {
+            for (a2, b2, c2) in &s2 {
+                let (mut va, mut vb, mut vc) = (vec![Q::ZERO; 16], vec![Q::ZERO; 16], vec![Q::ZERO; 16]);
+                for r1 in 0..2 { for c_1 in 0..2 { for r2 in 0..2 { for c_2 in 0..2 {
+                    let idx = (r1 * 2 + r2) * 4 + (c_1 * 2 + c_2);
+                    va[idx] = Q::new(a1[r1 * 2 + c_1] * a2[r2 * 2 + c_2], 1);
+                    vb[idx] = Q::new(b1[r1 * 2 + c_1] * b2[r2 * 2 + c_2], 1);
+                    vc[idx] = Q::new(c1[r1 * 2 + c_1] * c2[r2 * 2 + c_2], 1);
+                }}}}
+                s4.push([va, vb, vc]);
+            }
+        }
+        let dims = mode_dims(op, n);
+        let u_pair = |idx: usize| fmm::scheme::ut_pair(m, idx);
+        let l_pair = |idx: usize| { let (r, c) = fmm::scheme::ut_pair(m, idx); (c, r) };
+        let mut out: Vec<[Vec<Q>; 3]> = Vec::new();
+        let mut push = |src: &[[Vec<Q>; 3]],
+                        swap_ab: bool,
+                        fa: &dyn Fn(usize) -> (usize, i128),
+                        fb: &dyn Fn(usize) -> (usize, i128),
+                        fc: &dyn Fn(usize) -> (usize, i128)| {
+            for [a, b, c] in src {
+                let (mut va, mut vb, mut vc) = (vec![Q::ZERO; dims[0]], vec![Q::ZERO; dims[1]], vec![Q::ZERO; dims[2]]);
+                let (sa, sb) = if swap_ab { (b, a) } else { (a, b) };
+                for (i, &q) in sa.iter().enumerate() { if q.n != 0 { let (j, s) = fa(i); va[j] = va[j] + Q::new(q.n * s, q.d); } }
+                for (i, &q) in sb.iter().enumerate() { if q.n != 0 { let (j, s) = fb(i); vb[j] = vb[j] + Q::new(q.n * s, q.d); } }
+                for (i, &q) in c.iter().enumerate() { if q.n != 0 { let (j, s) = fc(i); vc[j] = vc[j] + Q::new(q.n * s, q.d); } }
+                out.push([va, vb, vc]);
+            }
+        };
+        let gn = |bi: usize, bj: usize, r: usize, c: usize| -> (usize, i128) { ((bi * m + r) * n + (bj * m + c), 1) };
+        let un = |bi: usize, bj: usize, r: usize, c: usize| -> (usize, i128) { pol(b'u', n, bi * m + r, bj * m + c).unwrap() };
+        let ln = |bi: usize, bj: usize, r: usize, c: usize| -> (usize, i128) { pol(b'l', n, bi * m + r, bj * m + c).unwrap() };
+        let sn = |bi: usize, bj: usize, r: usize, c: usize| -> (usize, i128) { (sym_idx(n, bi * m + r, bj * m + c), 1) };
+        match op {
+            "ug" => {
+                let ug4 = load_terms("ug", m, &std::fs::read_to_string(sub_p).map_err(|e| format!("{sub_p}: {e}"))?)?;
+                for bj in 0..2 {
+                    // C_{0,bj} = U00*B_{0,bj} + G01*B_{1,bj}
+                    push(&ug4, false,
+                        &|i| { let (r, c) = u_pair(i); un(0, 0, r, c) },
+                        &|i| gn(0, bj, i / m, i % m),
+                        &|i| gn(0, bj, i / m, i % m));
+                    push(&s4, false,
+                        &|i| un(0, 1, i / m, i % m),
+                        &|i| gn(1, bj, i / m, i % m),
+                        &|i| gn(0, bj, i / m, i % m));
+                    // C_{1,bj} = U11*B_{1,bj}
+                    push(&ug4, false,
+                        &|i| { let (r, c) = u_pair(i); un(1, 1, r, c) },
+                        &|i| gn(1, bj, i / m, i % m),
+                        &|i| gn(1, bj, i / m, i % m));
+                }
+            }
+            "gt" => {
+                let gt4 = load_terms("gt", m, &std::fs::read_to_string(sub_p).map_err(|e| format!("{sub_p}: {e}"))?)?;
+                for bi in 0..2 {
+                    for bk in 0..2 {
+                        push(&gt4, false,
+                            &|i| gn(bi, bk, i / m, i % m),
+                            &|i| gn(bi, bk, i / m, i % m),
+                            &|i| { let (r, c) = u_pair(i); sn(bi, bi, r, c) });
+                    }
+                }
+                // C01 = A00*B10^T + A01*B11^T
+                for bk in 0..2 {
+                    push(&s4, false,
+                        &|i| gn(0, bk, i / m, i % m),
+                        &|i| gn(1, bk, i % m, i / m),
+                        &|i| sn(0, 1, i / m, i % m));
+                }
+            }
+            "ul" => {
+                let ug4 = load_terms("ug", m, &std::fs::read_to_string(sub_p).map_err(|e| format!("{sub_p}: {e}"))?)?;
+                let p = ul4_p.ok_or("block8-wide ul requires UL4.txt")?;
+                let ul4 = load_terms("ul", m, &std::fs::read_to_string(p).map_err(|e| format!("{p}: {e}"))?)?;
+                // C00 = U00*L00 + G01*G10, C11 = U11*L11
+                for bi in 0..2 {
+                    push(&ul4, false,
+                        &|i| { let (r, c) = u_pair(i); un(bi, bi, r, c) },
+                        &|i| { let (r, c) = l_pair(i); ln(bi, bi, r, c) },
+                        &|i| gn(bi, bi, i / m, i % m));
+                }
+                push(&s4, false,
+                    &|i| un(0, 1, i / m, i % m),
+                    &|i| ln(1, 0, i / m, i % m),
+                    &|i| gn(0, 0, i / m, i % m));
+                // C10 = U11*G10
+                push(&ug4, false,
+                    &|i| { let (r, c) = u_pair(i); un(1, 1, r, c) },
+                    &|i| ln(1, 0, i / m, i % m),
+                    &|i| gn(1, 0, i / m, i % m));
+                // C01 = G01*L11 = (L11^T * G01^T)^T (ug4 with transposed inputs/output and swapped A/B)
+                push(&ug4, true,
+                    &|i| un(0, 1, i % m, i / m),
+                    &|i| { let (r, c) = u_pair(i); ln(1, 1, c, r) },
+                    &|i| gn(0, 1, i % m, i / m));
+            }
+            _ => return Err(format!("unsupported block8-wide op {op:?}")),
+        }
+        let want = build(op, n)?;
+        let mut got: Tensor = HashMap::new();
+        for [a, b, c] in &out {
+            let nz = |v: &Vec<Q>| v.iter().enumerate().filter(|x| x.1.n != 0).map(|(i, &q)| (i, q)).collect::<Vec<_>>();
+            let (ia, ib, ic) = (nz(a), nz(b), nz(c));
+            for &(x, vx) in &ia {
+                for &(y, vy) in &ib {
+                    let xy = vx * vy;
+                    for &(z, vz) in &ic {
+                        let e = got.entry((x, y, z)).or_insert(Q::ZERO);
+                        *e = *e + xy * vz;
+                    }
+                }
+            }
+        }
+        got.retain(|_, v| v.n != 0);
+        if got != want {
+            return Err(format!("block8-wide {op}8 exact Q verification failed!"));
+        }
+        if mode == "f2" {
+            let fmt = fmm::scheme::Format::parse(&format!("{op}8"))?;
+            let mut terms = Vec::with_capacity(out.len());
+            for [a, b, c] in &out {
+                let mut tp = [0u64; 3];
+                for (d, v) in [a, b, c].iter().enumerate() {
+                    for (i, &q) in v.iter().enumerate() {
+                        if q.n == 0 { continue; }
+                        if q.d % 2 == 0 { return Err(format!("even den {}", q.d)); }
+                        if q.n.rem_euclid(2) != 0 { tp[d] |= 1u64 << i; }
+                    }
+                }
+                if tp[0] != 0 && tp[1] != 0 && tp[2] != 0 { terms.push(tp); }
+            }
+            let s = fmm::scheme::Scheme { fmt, ring: fmm::scheme::Ring::F2, terms, neg: Vec::new() };
+            s.verify()?;
+            return Ok(s.to_text(&format!("{op}8_block_r{}", s.rank()), "fmm block8-wide"));
+        }
+        if mode == "f3" {
+            let fmt = fmm::scheme::Format::parse(&format!("{op}8"))?;
+            let (mut terms, mut neg) = (Vec::with_capacity(out.len()), Vec::with_capacity(out.len()));
+            for [a, b, c] in &out {
+                let (mut tp, mut tn) = ([0u64; 3], [0u64; 3]);
+                for (d, v) in [a, b, c].iter().enumerate() {
+                    for (i, &q) in v.iter().enumerate() {
+                        if q.n == 0 { continue; }
+                        let dd = q.d.rem_euclid(3);
+                        if dd == 0 { return Err(format!("den {} div by 3", q.d)); }
+                        match (q.n * dd).rem_euclid(3) {
+                            1 => tp[d] |= 1u64 << i,
+                            2 => tn[d] |= 1u64 << i,
+                            _ => {}
+                        }
+                    }
+                }
+                terms.push(tp);
+                neg.push(tn);
+            }
+            let s = fmm::scheme::Scheme { fmt, ring: fmm::scheme::Ring::F3, terms, neg };
+            s.verify()?;
+            return Ok(s.to_text(&format!("{op}8_block_r{}", s.rank()), "fmm block8-wide"));
+        }
+        let mut s = format!("# name={op}8_r{}_z\n# rank={}\n# field=Q\n# source=fmm block8-wide (2x(4x4) + Strassen 49)\nshape={op}8\n", out.len(), out.len());
+        let fmt_vec = |v: &Vec<Q>| -> String {
+            v.iter().map(|q| if q.d == 1 { format!("{}", q.n) } else { format!("{}/{}", q.n, q.d) }).collect::<Vec<_>>().join(",")
+        };
+        for (i, [a, b, c]) in out.iter().enumerate() {
+            s.push_str(&format!("{i}: {} | {} | {}\n", fmt_vec(a), fmt_vec(b), fmt_vec(c)));
+        }
+        Ok(s)
+    };
+    match run() {
+        Ok(s) => { print!("{s}"); 0 }
+        Err(e) => { eprintln!("block8-wide: {e}"); 2 }
+    }
+}
+
 /// Returns 0 when the scheme matches the tensor, 1 otherwise (printed summary line as before).
 pub fn main(args: &[String]) -> i32 {
     let [op, n, path] = args else {
