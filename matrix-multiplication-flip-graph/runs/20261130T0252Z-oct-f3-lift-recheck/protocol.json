@@ -1,0 +1,13 @@
+{
+  "run_id": "20261130T0252Z-oct-f3-lift-recheck",
+  "purpose": "Re-check the 3-adic lifting claims of runs/20261129T0840Z-gpu-f3-octonion (table 'full-variable 3-adic lift') with a committed, independent tool, during the pre-release audit of the octonion paper (conjectures, paper 6).",
+  "tool": "fmm lift-oct FILE 24 (code/fmm/rs/octlift.rs): tensor built by Cayley-Dickson doubling; all 24r coordinates free; step s solves J(x mod 3) delta = -F(x)/3^s (mod 3) by RREF; free variables set to 0; F(x) == 0 mod 3^s re-checked on the integer vector at every step; i128 arithmetic.",
+  "build": "cargo build --release --no-default-features (CPU only), rustc stable, local workstation, single job",
+  "inputs": {
+    "oct_r21_37369e2b83aa36d0": "runs/20261129T0840Z-gpu-f3-octonion/results/ (committed); identical to conjectures results/octonion-multiplication-rank-25/data/oct_r21_f3.scheme.txt",
+    "oct_r22/r23/r27/r28/r29": "work/raw/oct-f3-from30/e1/ (ignored); copied to results/schemes/ so this run is self-contained",
+    "sha256": "listed per scheme in results/lift-oct.txt"
+  },
+  "steps": 24,
+  "seeds": "none (deterministic)"
+}

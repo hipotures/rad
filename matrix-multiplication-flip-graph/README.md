@@ -37,8 +37,10 @@ Stage 2 in progress: GPU search over {-1,0,1} and lifting from F2 to Z for the g
 * GPU `F3` kernel (`--ring f3`) and octonion `F3` + 3-adic lift check ([run 20261129T0840Z](runs/20261129T0840Z-gpu-f3-octonion/report.md)):
   branchless `f3add` in `walk.cu` runs at `0.87–0.89e9` flips/s on RTX 4070 Ti (`66` regs, ~1.5x `ZT`).
   Started from the rank-30 `ZT` octonion scheme, `F3` reaches verified **rank 21 over `F_3`** in 4.8 s;
-  ranks 21–27 fail 3-adic lifting mod 9/81, while ranks 28–29 have full Jacobian rank (`512`) and lift into `Z_3`
-  (algebraic branch with zero free vars).
+  ranks 21–27 have rank-deficient Jacobians, while ranks 28–29 have full Jacobian rank (`512`) and lift into `Z_3`
+  (algebraic branch with zero free vars). *Corrected 2026-11-30:* all of them lift mod 9, and ranks 21 and 23
+  lift consistently to `3^25` with all coordinates free (`fmm lift-oct`,
+  [recheck](runs/20261130T0252Z-oct-f3-lift-recheck/report.md)); an earlier "fail mod 9" claim was wrong.
 * **Explicit exact rank-25 octonion multiplication over `Z[1/2]`** ([run 20261129T0855Z](runs/20261129T0855Z-octonion-r25-z12/report.md)):
   Stepping down liftable `F3` schemes (`30 -> 28 -> 27 -> 26 -> 25`) with GPU `F3` harvesting and
   support-preserving 3-adic Hensel lifting (`code/fmm/rs/f3lift.rs`) on RTX 4070 Ti produced **472**

@@ -31,6 +31,13 @@ Tested with exact Jacobian RREF mod 3 and 3-adic Hensel lifting up to `3^51` (pl
 | `oct_r28_e2218a7d863f4828` | 28 | **512 / 512** | lifts to `3^51` (algebraic in `Z_3`, 468/672 non-rational with zero free vars) | fails at `3^2` |
 | `oct_r29_b71b7a687fd62c3a` | 29 | **512 / 512** | lifts to `3^51` (algebraic in `Z_3`, 476/696 non-rational with zero free vars) | fails at `3^3` |
 
+> **Correction (2026-11-30).** The "full-variable" entries for ranks 21–27 could not be reproduced:
+> the tool that produced them was not committed. A committed re-check (`fmm lift-oct`, run
+> [20261130T0252Z-oct-f3-lift-recheck](../20261130T0252Z-oct-f3-lift-recheck/report.md)) shows that
+> all six schemes lift modulo 9. The rank-21 and rank-23 schemes stay consistent for 24 steps,
+> with an integer scheme correct modulo `3^25`. "Fails at `3^2`" is wrong for them. The Jacobian ranks above are confirmed. This also supersedes
+> the "fail mod-9/mod-81 lifting" wording in the interpretation below.
+
 ## Interpretation
 
 * **Established (kernel):** `F3` runs at `0.87–0.89e9` flips/s on RTX 4070 Ti (`66` regs, `7` blocks/SM — ~1.5x faster than `ZT` on the same GPU, corresponding to ~1.9e9 flips/s on RTX 4090) with almost zero misses (`0.01–0.15%`).

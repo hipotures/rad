@@ -34,6 +34,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+mod octlift;
 mod structcheck;
 
 /// Background ternary-lift testing of harvested F2 schemes. Lower ranks are tested first; each rank
@@ -433,6 +434,7 @@ fn main() {
         "mpl-to-f3" => std::process::exit(structcheck::mpl_to_f3_main(&args[2..])),
         "struct-symmetry" => std::process::exit(structcheck::symmetry_main(&args[2..])),
         "koszul-bound" => std::process::exit(structcheck::koszul_main(&args[2..])),
+        "lift-oct" => std::process::exit(octlift::main(&args[2..])),
         "emit-lean" => std::process::exit(structcheck::lean_main(&args[2..])),
         "showcase-struct" => std::process::exit(structcheck::showcase_main(&args[2..])),
         "showcase-oct" => std::process::exit(structcheck::showcase_oct_main(&args[2..])),
