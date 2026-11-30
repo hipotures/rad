@@ -108,3 +108,15 @@ Follow-up (paper7-draft `5c112a6`, paper6-v1.5 `7671aef`): `data/` of paper 7 ho
 schemes of Tables 1 and 2 (`st5_r35_q`, a reproduction in no table, removed). `kg6`, `kg7`, `kg8`
 share the v and w factors of `wg6`, `wg7`, `wg8` (checked by comparing the files), so they and
 `kk8` are restrictions, not separate searches. Paper 6 draft names release v1.5.1.
+
+## Releases (2026-11-30)
+
+* Paper 6 **v1.5.1**, doi:10.5281/zenodo.24688614 (conjectures release commit `9243c2f`, DOI commit
+  `b3c5230`): wording corrections to v1.5.0, no bound or Lean change.
+* Paper 7 **v1.6.0**, doi:10.5281/zenodo.24688884 (release commit `63394e8`, DOI commit `98e3b63`),
+  folder `results/structured-matrix-products-n4-10`. Before the release `lake build`,
+  `scripts/check_axioms.py` (66 theorems, standard axioms only) and `scripts/check_forbidden.py`
+  passed on the server, and GitHub CI (`verify.yml`) passed for the release commit.
+  Branches `paper6-v1.5` and `paper7-draft` are merged into conjectures `main` and deleted.
+* The tables of paper 7 are frozen at the state of rad commit `6587d1d20`; later records need a new
+  version.
