@@ -81,3 +81,13 @@ f3lift sparse row-op tape (only the subject of commit `0e32fcbc0`); a "mult-of-3
 condition; a lift to precision 3^38 with 0/21 reconstructions (no `lift.jsonl` entry reaches
 30-49 steps; the reconstruction bound in `f3lift.rs` is 29524). The f3lift module doc says
 3^20 while the code lifts to 3^24.
+
+## Catalog refresh after the v20/v21 records (commit `6f95c1f7f`)
+
+`code/catalog_table.sh` re-run; [`results/catalog.txt`](results/catalog.txt) changes in six rows:
+`sw8` 284 -> 272, `ww8` 273 -> 272, `sk8` 244 -> 243 (all over Z), `st9` 258 over `Z[1/2*5]` ->
+257 over `Z[1/2]`, `st10` 337 -> 336 (over `Z[1/2]`), and the best integer `gt6` 112 -> 110. The last
+is `runs/20261129T1003Z-structured-formats-n6/results/gt6_r110_zt.scheme.txt`, made from
+`ug6_r110_zt` by exchanging the factors u and w (no index renumbering; `T_gt_eq_TP_ug`);
+`verify-struct gt 6` gives `mismatches=0`. Paper 7 draft updated in conjectures commit `531a623`
+(86 scheme files, all re-verified with `mismatches=0`).
