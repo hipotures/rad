@@ -94,7 +94,9 @@ constexpr uint32_t kCyclic = 4u, kSmem = 8u;
 //   128+256 : full tempering (rank > best -> sparse diff < 0; rank == best -> heat diff > 0)
 // kSparsePlus: in ZT/F3 do_plus(), search all 12 (P, nP, nQ) mode/sign combinations (starting from
 // a random one for tie-breaking) and pick the valid one minimizing exact 3-term output nnz.
-constexpr uint32_t kShuffle = 16u, kBurstPlus = 32u, kAutoProbe = 64u, kSparseLam = 128u, kAnnealLam = 256u, kSparsePlus = 512u;
+// kOverlapPlus: in do_plus(), after picking term x, all 32 lanes inspect a random live slot in
+// parallel and pick partner y minimizing 3-mode Hamming/projective distance to x (all 3 rings).
+constexpr uint32_t kShuffle = 16u, kBurstPlus = 32u, kAutoProbe = 64u, kSparseLam = 128u, kAnnealLam = 256u, kSparsePlus = 512u, kOverlapPlus = 1024u;
 
 struct Counters {
   unsigned long long flips, misses, plus, resets, reductions, groups;
@@ -311,6 +313,18 @@ __device__ __forceinline__ bool sadd(F u, F v, F& r) {
   } else {
     return zadd(u, v, r);
   }
+}
+
+__device__ __forceinline__ int f2dist(uint32_t a, uint32_t b) { return __popc(a ^ b); }
+__device__ __forceinline__ int f2dist(uint64_t a, uint64_t b) { return __popcll(a ^ b); }
+
+template <bool kF3, typename F>
+__device__ __forceinline__ int zdist(F a, F b) {
+  int best = 999;
+  F r;
+  if (sadd<kF3>(a, b, r)) best = znnz(r);
+  if (sadd<kF3>(a, zneg(b), r)) { const int w = znnz(r); if (w < best) best = w; }
+  return best;
 }
 
 // Sign-canonical form (lowest non-zero coefficient +1); sgn = +1/-1 with u = sgn * key.
@@ -731,6 +745,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
   };
 
   const bool sparse_plus = (p.flags & kSparsePlus) != 0;
+  const bool overlap_plus = (p.flags & kOverlapPlus) != 0;
   auto do_plus = [&]() -> bool {
     if (rank + 1 > best + slack) return false;
     const int nl = __popc(live);
@@ -738,15 +753,46 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
     const uint32_t nonempty = __ballot_sync(kFull, nl > 0);
     if (!has_empty || !nonempty) return false;
     for (int tries = 0; tries < 8; ++tries) {
-      // two random live terms (only occupied slots are sampled)
+      // two live terms (only occupied slots are sampled)
       const int L1 = pick(nonempty, ws);
       const uint32_t m1 = __shfl_sync(kFull, live, L1);
       const int s1 = kCompact ? static_cast<int>(below(ws, __popc(m1))) : nth_bit(m1, static_cast<int>(below(ws, __popc(m1))));
-      const int L2 = pick(nonempty, ws);
-      const uint32_t m2 = __shfl_sync(kFull, live, L2);
-      const int s2 = kCompact ? static_cast<int>(below(ws, __popc(m2))) : nth_bit(m2, static_cast<int>(below(ws, __popc(m2))));
-      if (L1 == L2 && s1 == s2) continue;
-      const Tri<F> x = bcast_term<F>(t, s1, L1), y = bcast_term<F>(t, s2, L2);
+      const Tri<F> x = bcast_term<F>(t, s1, L1);
+      int L2, s2;
+      if (overlap_plus) {
+#ifdef FMM_LEAN_LANE
+        const int my_ks = nl ? static_cast<int>((static_cast<unsigned long long>(xs32(ls32)) * nl) >> 32) : 0;
+#else
+        const int my_ks = nl ? static_cast<int>(below(ls, nl)) : 0;
+#endif
+        const int my_s = nl ? (kCompact ? my_ks : nth_bit(live, my_ks)) : 0;
+        int sc = 1 << 20;
+        if (nl && !(lane == L1 && my_s == s1)) {
+          const Tri<F> cy = t.term(my_s);
+          if constexpr (kZT) {
+            if (!zeq(x.a, cy.a) && !zeq(x.b, cy.b) && !zeq(x.c, cy.c)) {
+              const int da = zdist<kF3>(x.a, cy.a);
+              const int db = zdist<kF3>(x.b, cy.b);
+              const int dc = zdist<kF3>(x.c, cy.c);
+              if (da < 999 && db < 999 && dc < 999) sc = da + db + dc;
+            }
+          } else {
+            if (x.a != cy.a && x.b != cy.b && x.c != cy.c) {
+              sc = f2dist(x.a, cy.a) + f2dist(x.b, cy.b) + f2dist(x.c, cy.c);
+            }
+          }
+        }
+        const int min_sc = __reduce_min_sync(kFull, sc);
+        if (min_sc >= (1 << 20)) continue;
+        L2 = pick(__ballot_sync(kFull, sc == min_sc), ws);
+        s2 = __shfl_sync(kFull, my_s, L2);
+      } else {
+        L2 = pick(nonempty, ws);
+        const uint32_t m2 = __shfl_sync(kFull, live, L2);
+        s2 = kCompact ? static_cast<int>(below(ws, __popc(m2))) : nth_bit(m2, static_cast<int>(below(ws, __popc(m2))));
+        if (L1 == L2 && s1 == s2) continue;
+      }
+      const Tri<F> y = bcast_term<F>(t, s2, L2);
       int P = static_cast<int>(below(ws, 3));
       int Q = (P + 1) % 3, R = (P + 2) % 3;
       Tri<F> mid, ynew;
