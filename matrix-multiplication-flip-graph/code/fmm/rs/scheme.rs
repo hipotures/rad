@@ -253,8 +253,8 @@ impl Format {
         } else {
             StructOp::Mul(k0, Kind::from_char(c1)?)
         };
-        if !(2..=8).contains(&n) {
-            return Some(Err(format!("bad format {t:?}: structured formats require 2 <= n <= 8")));
+        if !(2..=10).contains(&n) {
+            return Some(Err(format!("bad format {t:?}: structured formats require 2 <= n <= 10")));
         }
         match op {
             StructOp::Mul(Kind::U, Kind::U) => return Some(Ok(Format::UpperTri(n))),

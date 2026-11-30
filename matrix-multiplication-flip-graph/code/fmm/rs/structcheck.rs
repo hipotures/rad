@@ -1120,7 +1120,11 @@ pub fn block8_main(args: &[String]) -> i32 {
     let (raw_op, mode, diag_p, xg_p) = (&args[0], &args[1], &args[2], &args[3]);
     let gt_p = args.get(4);
     let run = || -> Result<String, String> {
-        let (op, m) = if raw_op == "uu10" { ("uu", 5usize) } else { (raw_op.as_str(), 4usize) };
+        let (op, m) = match raw_op.as_str() {
+            "uu10" => ("uu", 5usize),
+            "ut10" => ("ut", 5usize),
+            s => (s, 4usize),
+        };
         let n = 2 * m;
         let xg_op = match op {
             "uu" | "ut" => "ug",
