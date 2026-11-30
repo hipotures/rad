@@ -413,6 +413,19 @@ Method: `code/descent_screen.sh` on RTX 4090 (`work/builds/cargo-v11`, same `st6
 
 Measured finding and regime separation: on dense, low-rank `st6` (`S=3`, starting at 67), forcing `~0.4%` probe misses via `kAutoProbe` (`flags 73`/`105`) or multi-step burst pluses (`flags 41`) harms deep descent compared to clean `flags 9` (`6/10` rank 57, `0/10` stuck at 63). Conversely, on sparse high-rank block starts (`st8`, `kt8`, `wt8`, `ug6`, `gt6`), `kAutoProbe` + `kBurstPlus` breaks decoupled block boundaries rapidly — and adding **`kSparseLam`** (`flags` bit 7 = `128`) dramatically improves both descent and 3-adic lift rate (`50%` vs `19.5%` on `st8`, 21x–47x fewer resets on `st7`).
 
+## RTX 4090 `st6` descent-policy screen 6 (`kSparseLam`) and simulated tempering (`kAnnealLam`, 2026-11-30)
+
+Method: same 10-seed `st6` benchmark on RTX 4090 (`--walks 6144 --probes 16 --slack 8 --plateau 1000 --plus-denom 4 --pool-delta 2 --pool-every 30 --islands 1 --target 57`, 60 s cap). Data: [`results/summary-st6-descent-screen6-4090.jsonl`](results/summary-st6-descent-screen6-4090.jsonl).
+
+| variant | flags | median | stuck at 63 | <= 60 | <= 58 | <= 57 | seeds 1–10 best rank |
+|---|---|---:|---:|---:|---:|---:|---|
+| `s8_pe30` (screen 2 ref) | `9` | **57.0** | **0/10** | **9/10** | **7/10** | **6/10** | (see screen 2) |
+| `s8_pe30_sl` (`kSparseLam`) | `137` | 63.0 | 6/10 | 3/10 | 2/10 | 0/10 | 58, 60, 63, 63, 63, 58, 63, 63, 62, 63 |
+| `s8_pe30_bp_sl` | `169` | 63.0 | 7/10 | 2/10 | 1/10 | 0/10 | 58, 63, 60, 63, 63, 63, 63, 63, 61, 63 |
+| `s8_pe30_cyc_sl` | `141` | 62.5 | 5/10 | 0/10 | 0/10 | 0/10 | 63, 62, 63, 63, 61, 61, 63, 61, 62, 63 |
+
+Diagnosis and new mechanism (**`kAnnealLam`**, `flags` bit 8 = `256` in `code/fmm/cuda/walk.cu`): always-on `kSparseLam` (`diff < 0`) pulls `st6` into the sparse rank-63 local minimum (`0/30` hit 57 vs `6/10` for unbiased `flags 9`). Combining `kSparseLam | kAnnealLam` (`flags 393 = 9 + 128 + 256`) implements state-dependent **simulated tempering**: at `rank == best` it *heats* (`diff > 0`, preferring denser non-cancelling `lam` to escape sparse traps), while at `rank > best` it *cools* (`diff < 0`, preferring sparse cancelling `lam` to condense and trigger rank reductions). In the first local RTX 4070 Ti A/B screen (`seed 1`, where `flags 9`, `41`, `73`, `137`, and `265` all stalled at 63), `flags 393` hit **rank 57 in 25.5 s** (15.8k resets, 686M flips/s).
+
 ## Lean 4 kernel certificates for the upper bounds (`fmm emit-lean`)
 
 `fmm emit-lean OP N SCHEME.txt NAME` ([`../../code/fmm/rs/structcheck.rs`](../../code/fmm/rs/structcheck.rs)) writes a Lean 4 module (core library only, no Mathlib) for the `StructuredMM` library intended for github.com/hipotures/conjectures. Each rational term is scaled to integers, `c * U (x) V (x) W` with `c = D / (du dv dw)`, and the module states `IsScheme n kind tr dA dB dC D s`: indices in range and `sum c U(x)V(x)W = D * T` entrywise, where `T` is defined in `StructuredMM/Basic.lean` from the matrix definition alone (structured entry map `ent`, packed index `pk`, sums over `j`). The kernel checks it with `decide +kernel`.

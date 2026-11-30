@@ -87,12 +87,14 @@ constexpr uint32_t kCyclic = 4u, kSmem = 8u;
 // best+slack) instead of 1, escaping local minima where single pluses immediately collapse back.
 // kAutoProbe: per-warp adaptive probe count targeting 1..3 misses per 512 steps (~0.2-0.6%),
 // keeping miss-triggered plus active across all ranks and factor densities automatically.
-// kSparseLam: in F3, prefer whichever of lambda / -lambda produces strictly sparser (lower nnz)
-// updated factors (both are already computed in FMM_ZT_FAST). With kSoftSparse, apply 50% of the
-// time on strict wins (75% sparse overall, 25% dense for ergodicity).
+// kSparseLam (128) & kAnnealLam (256): in F3, use the already-computed c0/c1 registers to bias
+// lambda by Hamming weight diff = nnz(c1) - nnz(c0):
+//   128 only: always sparse (diff < 0)
+//   256 only: tempered (rank > best -> sparse diff < 0; rank == best -> unbiased)
+//   128+256 : full tempering (rank > best -> sparse diff < 0; rank == best -> heat diff > 0)
 // kSparsePlus: in ZT/F3 do_plus(), search all 12 (P, nP, nQ) mode/sign combinations (starting from
 // a random one for tie-breaking) and pick the valid one minimizing exact 3-term output nnz.
-constexpr uint32_t kShuffle = 16u, kBurstPlus = 32u, kAutoProbe = 64u, kSparseLam = 128u, kSoftSparse = 256u, kSparsePlus = 512u;
+constexpr uint32_t kShuffle = 16u, kBurstPlus = 32u, kAutoProbe = 64u, kSparseLam = 128u, kAnnealLam = 256u, kSparsePlus = 512u;
 
 struct Counters {
   unsigned long long flips, misses, plus, resets, reductions, groups;
@@ -822,7 +824,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
   const bool burst_plus = (p.flags & kBurstPlus) != 0;
   const bool auto_probe = (p.flags & kAutoProbe) != 0;
   const bool sparse_lam = (p.flags & kSparseLam) != 0;
-  const bool soft_sparse = (p.flags & kSoftSparse) != 0;
+  const bool anneal_lam = (p.flags & kAnnealLam) != 0;
   uint32_t eff_probes = p.probes;
   uint32_t win_misses = 0;
   for (unsigned long long step = 0; step < steps; ++step) {
@@ -932,10 +934,16 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
         if (!ok0 && !ok1) continue;  // not ternary for either lambda: probe again
         bool use1 = !ok0;
         if constexpr (kF3) {
-          if (sparse_lam && ok0 && ok1) {
+          if ((sparse_lam || anneal_lam) && ok0 && ok1) {
             const int d_me = (is_x || is_y) ? (znnz(c1) - znnz(c0)) : 0;
             const int diff = __shfl_sync(kFull, d_me, x) + __shfl_sync(kFull, d_me, y);
-            if (diff < 0 && (!soft_sparse || ((rl >> 1) & 1u))) use1 = true;
+            if (!anneal_lam) {
+              if (diff < 0) use1 = true;
+            } else if (rank > best) {
+              if (diff < 0) use1 = true;
+            } else if (sparse_lam) {
+              if (diff > 0) use1 = true;
+            }
           }
         }
         const F nv = use1 ? c1 : c0;
