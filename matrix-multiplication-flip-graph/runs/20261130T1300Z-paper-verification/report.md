@@ -103,3 +103,8 @@ only; `wt -> kt` not formalized. Paper 6 fixes after v1.5.0 on the re-created br
 `paper6-v1.5`, commit `0816e76` (not released). The pooling note uses the recorded settings:
 the 16 runs of `20261129T0915Z-octonion-r24-attack` have `pool_delta=0`; the 30 -> 21 F3
 descent (`20261129T0840Z-gpu-f3-octonion`, E1) used pool D2 N5.
+
+Follow-up (paper7-draft `5c112a6`, paper6-v1.5 `7671aef`): `data/` of paper 7 holds exactly the 84
+schemes of Tables 1 and 2 (`st5_r35_q`, a reproduction in no table, removed). `kg6`, `kg7`, `kg8`
+share the v and w factors of `wg6`, `wg7`, `wg8` (checked by comparing the files), so they and
+`kk8` are restrictions, not separate searches. Paper 6 draft names release v1.5.1.
