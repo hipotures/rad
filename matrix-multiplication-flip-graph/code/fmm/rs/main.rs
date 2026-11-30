@@ -68,7 +68,7 @@ impl Harvester {
         ));
         let shared = Arc::new((Mutex::new(HarvestQueue::default()), std::sync::Condvar::new()));
         let stats = Arc::new(Mutex::new([0u64; 7]));
-        let tested_by_rank = Arc::new(Mutex::new(std::collections::BTreeMap::new()));
+        let tested_by_rank = Arc::new(Mutex::new(std::collections::BTreeMap::<usize, [u64; 4]>::new()));
         let workers = (0..threads)
             .map(|_| {
                 let (shared, log, dir, stats, by_rank) = (shared.clone(), log.clone(), dir.clone(), stats.clone(), tested_by_rank.clone());
