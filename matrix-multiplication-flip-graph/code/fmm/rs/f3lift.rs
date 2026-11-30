@@ -296,8 +296,10 @@ fn f3_support_lift_order(s: &Scheme, order: [usize; 3]) -> F3LiftResult {
         }
     }
 
-    // Row-reduce [J | res] mod 3; only if consistent do we build U for higher steps.
+    // Single-pass row-reduction of [J | res] mod 3 while recording a compact row-operation tape.
+    // Replaces the O(m^2) dense inverse matrix U (~8.3 GB for st9) with a few MB of sparse ops.
     let mut piv_cols = Vec::with_capacity(n.min(m));
+    let mut ops: Vec<u64> = Vec::new();
     let mut rrow = 0usize;
     for col in 0..n {
         let Some(p) = (rrow..m).find(|&i| mat[i * stride + col] != 0) else {
@@ -307,6 +309,7 @@ fn f3_support_lift_order(s: &Scheme, order: [usize; 3]) -> F3LiftResult {
             for k in col..stride {
                 mat.swap(rrow * stride + k, p * stride + k);
             }
+            ops.push(((rrow as u64) << 31) | (p as u64)); // tag 0: swap
         }
         if mat[rrow * stride + col] == 2 {
             for k in col..stride {
@@ -315,6 +318,7 @@ fn f3_support_lift_order(s: &Scheme, order: [usize; 3]) -> F3LiftResult {
                     mat[rrow * stride + k] = 3 - v;
                 }
             }
+            ops.push((1u64 << 62) | ((rrow as u64) << 31)); // tag 1: neg
         }
         for i in 0..m {
             if i == rrow {
@@ -332,6 +336,7 @@ fn f3_support_lift_order(s: &Scheme, order: [usize; 3]) -> F3LiftResult {
                         mat[i * stride + k] = if x >= v { x - v } else { x + 3 - v };
                     }
                 }
+                ops.push((2u64 << 62) | ((i as u64) << 31) | (rrow as u64)); // tag 2: row[i] -= row[rrow]
             } else {
                 for k in col..stride {
                     let v = mat[rrow * stride + k];
@@ -340,6 +345,7 @@ fn f3_support_lift_order(s: &Scheme, order: [usize; 3]) -> F3LiftResult {
                         mat[i * stride + k] = if x >= 3 { x - 3 } else { x };
                     }
                 }
+                ops.push((3u64 << 62) | ((i as u64) << 31) | (rrow as u64)); // tag 3: row[i] += row[rrow]
             }
         }
         piv_cols.push(col);
@@ -355,96 +361,11 @@ fn f3_support_lift_order(s: &Scheme, order: [usize; 3]) -> F3LiftResult {
         }
     }
     out.supp_mod9 = true;
-
-    // Passed mod 9! Now compute full transformation U (m x m) once and lift to 3^20.
-    let mut jm = vec![0u8; m * n];
-    let mut u = vec![0u8; m * m];
-    for i in 0..m {
-        u[i * m + i] = 1;
-    }
-    for ia in 0..da {
-        for ib in 0..db {
-            for ic in 0..dc {
-                let e = (ia * db + ib) * dc + ic;
-                let row = &mut jm[e * n..(e + 1) * n];
-                for t in 0..r {
-                    let av = a[ia * r + t];
-                    let bv = b[ib * r + t];
-                    let cv = c[ic * r + t];
-                    let ca = a_col[ia * r + t];
-                    if ca != usize::MAX {
-                        row[ca] = (row[ca] + (bv * cv).rem_euclid(3) as u8) % 3;
-                    }
-                    let cb = b_col[ib * r + t];
-                    if cb != usize::MAX {
-                        row[cb] = (row[cb] + (av * cv).rem_euclid(3) as u8) % 3;
-                    }
-                    let cc = c_col[ic * r + t];
-                    if cc != usize::MAX {
-                        row[cc] = (row[cc] + (av * bv).rem_euclid(3) as u8) % 3;
-                    }
-                }
-            }
-        }
-    }
-    piv_cols.clear();
-    rrow = 0;
-    for col in 0..n {
-        let Some(p) = (rrow..m).find(|&i| jm[i * n + col] != 0) else {
-            continue;
-        };
-        if p != rrow {
-            for k in col..n {
-                jm.swap(rrow * n + k, p * n + k);
-            }
-            for k in 0..m {
-                u.swap(rrow * m + k, p * m + k);
-            }
-        }
-        if jm[rrow * n + col] == 2 {
-            for k in col..n {
-                let v = jm[rrow * n + k];
-                if v != 0 {
-                    jm[rrow * n + k] = 3 - v;
-                }
-            }
-            for k in 0..m {
-                let v = u[rrow * m + k];
-                if v != 0 {
-                    u[rrow * m + k] = 3 - v;
-                }
-            }
-        }
-        for i in 0..m {
-            if i == rrow {
-                continue;
-            }
-            let f = jm[i * n + col];
-            if f == 0 {
-                continue;
-            }
-            for k in col..n {
-                let v = jm[rrow * n + k];
-                if v != 0 {
-                    jm[i * n + k] = (jm[i * n + k] + 3 - (f * v) % 3) % 3;
-                }
-            }
-            for k in 0..m {
-                let v = u[rrow * m + k];
-                if v != 0 {
-                    u[i * m + k] = (u[i * m + k] + 3 - (f * v) % 3) % 3;
-                }
-            }
-        }
-        piv_cols.push(col);
-        rrow += 1;
-        if rrow == m {
-            break;
-        }
-    }
+    drop(mat);
 
     let mut modulus: i128 = 3;
     let max_steps: u32 = 23; // reaches 3^24 = 282_429_536_481 (balanced |v| <= 1.41e11, safe in i128)
+    let mut rhs = vec![0u8; m];
     for step in 1..=max_steps {
         for ia in 0..da {
             for ib in 0..db {
@@ -459,19 +380,36 @@ fn f3_support_lift_order(s: &Scheme, order: [usize; 3]) -> F3LiftResult {
                         if cv == 0 { continue; }
                         val += av * bv * cv;
                     }
-                    res[(ia * db + ib) * dc + ic] = (-(val / modulus)).rem_euclid(3) as u8;
+                    rhs[(ia * db + ib) * dc + ic] = (-(val / modulus)).rem_euclid(3) as u8;
                 }
             }
         }
-        // rhs = U * res mod 3
-        let mut rhs = vec![0u8; m];
-        for i in 0..m {
-            let mut acc = 0u32;
-            let urow = &u[i * m..(i + 1) * m];
-            for k in 0..m {
-                acc += (urow[k] as u32) * (res[k] as u32);
+        // Apply recorded row operations to rhs mod 3.
+        for &op in &ops {
+            let tag = op >> 62;
+            let dst = ((op >> 31) & 0x7fff_ffff) as usize;
+            let src = (op & 0x7fff_ffff) as usize;
+            match tag {
+                0 => rhs.swap(dst, src),
+                1 => {
+                    let v = rhs[dst];
+                    if v != 0 { rhs[dst] = 3 - v; }
+                }
+                2 => {
+                    let v = rhs[src];
+                    if v != 0 {
+                        let x = rhs[dst];
+                        rhs[dst] = if x >= v { x - v } else { x + 3 - v };
+                    }
+                }
+                _ => {
+                    let v = rhs[src];
+                    if v != 0 {
+                        let x = rhs[dst] + v;
+                        rhs[dst] = if x >= 3 { x - 3 } else { x };
+                    }
+                }
             }
-            rhs[i] = (acc % 3) as u8;
         }
         if rhs[rank_j..m].iter().any(|&v| v != 0) {
             return out;
