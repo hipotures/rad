@@ -1266,7 +1266,7 @@ void launch(const Handle* h, unsigned long long steps) {
 
 #define FMM_SLOTS_U32(X) X(1) X(2) X(3) X(4) X(5) X(6) X(7) X(8)
 #define FMM_SLOTS_U64(X) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(9) X(10) X(11) X(12) X(13) X(14) X(15) X(16) X(17)
-#define FMM_SLOTS_S64(X) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(9)
+#define FMM_SLOTS_S64(X) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(9) X(10) X(11) X(12) X(13) X(14)
 
 template <int S>
 void launch_zt(const Handle* h, unsigned long long steps) {
@@ -1342,7 +1342,7 @@ bool dispatch(const Handle* h, unsigned long long steps) {
   return false;
 }
 
-int max_slots(const FgParams& p) { return p.wide ? (p.ring ? 9 : 17) : 8; }
+int max_slots(const FgParams& p) { return p.wide ? (p.ring ? 14 : 17) : 8; }
 size_t word_bytes(const FgParams& p) { return (p.wide && p.ring) ? 16 : ((p.wide || p.ring) ? 8 : 4); }
 
 }  // namespace

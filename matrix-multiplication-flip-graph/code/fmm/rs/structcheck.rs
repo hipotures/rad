@@ -1123,6 +1123,9 @@ pub fn block8_main(args: &[String]) -> i32 {
         let (op, m) = match raw_op.as_str() {
             "uu10" => ("uu", 5usize),
             "ut10" => ("ut", 5usize),
+            "st10" => ("st", 5usize),
+            "kt10" => ("kt", 5usize),
+            "wt10" => ("wt", 5usize),
             s => (s, 4usize),
         };
         let n = 2 * m;
@@ -1144,8 +1147,19 @@ pub fn block8_main(args: &[String]) -> i32 {
         let dims = mode_dims(op, n);
         let kind = op.as_bytes()[0];
         let u_pair = |idx: usize| fmm::scheme::ut_pair(m, idx);
-        let k4_pair = |idx: usize| -> (usize, usize) { [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)][idx] };
-        let x_pair = |idx: usize| if kind == b'k' { k4_pair(idx) } else { u_pair(idx) };
+        let k_pair = |idx: usize| -> (usize, usize) {
+            let mut k = 0usize;
+            for r in 0..m {
+                for c in (r + 1)..m {
+                    if k == idx {
+                        return (r, c);
+                    }
+                    k += 1;
+                }
+            }
+            unreachable!("skew index out of range")
+        };
+        let x_pair = |idx: usize| if kind == b'k' { k_pair(idx) } else { u_pair(idx) };
         let pn = |bi: usize, bj: usize, r: usize, c: usize| -> (usize, i128) {
             pol(kind, n, bi * m + r, bj * m + c).expect("non-zero block entry")
         };
