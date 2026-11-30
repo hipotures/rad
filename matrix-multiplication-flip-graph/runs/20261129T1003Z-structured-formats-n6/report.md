@@ -373,7 +373,7 @@ Measured results on RTX 4070 Ti (60 s screens) and RTX 4090 (`wide6x6-4090`, `v1
   * **`uk6` (`21x15x36`, naive 105, block 94):** **rank 83 `Z_T`** ([`results/uk6_r83_zt.scheme.txt`](results/uk6_r83_zt.scheme.txt), `nnz=912`, `416M` flips/s) — 11 below block.
   * **`kk6` (`15x15x36`, naive 150, block 124):** 60 s on 4070 Ti gave **rank 102 `Z_T`** ([`results/kk6_r102_zt.scheme.txt`](results/kk6_r102_zt.scheme.txt)); 180 s on RTX 4090 (`726M` flips/s) broke 100 to **rank 99 `Z_T`** ([`results/kk6_r99_zt.scheme.txt`](results/kk6_r99_zt.scheme.txt), `nnz=1043`, `denominators=[1]`, `mismatches=0`) — **25 below block** and **51 below naive**.
   * **`sk6` (`21x15x36`, naive 180, block 134):** 60 s on 4070 Ti gave rank 101 `Z_T`; 180 s on RTX 4090 (`609M` flips/s) improved to **rank 100 `Z_T`** ([`results/sk6_r100_zt.scheme.txt`](results/sk6_r100_zt.scheme.txt), `nnz=1104`, `denominators=[1]`, `mismatches=0`, alongside our rank-89 Q scheme) — **34 below block**.
-  * **`sw6` (`21x21x36`, naive 216, block 148):** **rank 118 `Z_T`** ([`results/sw6_r118_zt.scheme.txt`](results/sw6_r118_zt.scheme.txt), `nnz=1387`, `227M` flips/s) — 30 below block.
+  * **`sw6` (`21x21x36`, naive 216, block 148):** **rank 118 `Z_T`** ([`results/sw6_r118_zt.scheme.txt`](results/sw6_r118_zt.scheme.txt), `nnz=1387`, `227M` flips/s) — 30 below block; `S64 F3` + `kSparseLam` (`flags 233`/`169`, 4070 Ti) improved this to **rank 117 over Q** (4 exact lifts; sparsest: [`results/sw6_r117_q.scheme.txt`](results/sw6_r117_q.scheme.txt), `nnz=1405`, `mismatches=0`) — **31 below block**.
   * **`ww6` (`21x21x36`, naive 216, block 148):** **rank 119 `Z_T`** ([`results/ww6_r119_zt.scheme.txt`](results/ww6_r119_zt.scheme.txt), `nnz=1329`, `224M` flips/s) — 29 below block.
   * **`sg6` (6x6 SYMM, `21x36x36`, naive 216, block 2x(3x3) 164 / `<3,3,6>` block 152):** **rank 126 `Z_T`** ([`results/sg6_r126_zt.scheme.txt`](results/sg6_r126_zt.scheme.txt), `nnz=1506`, `200M` flips/s) — 26 below `<3,3,6>` block and 90 below naive.
   * **`wg6` (`21x36x36`, naive 216, block 164 / 152):** **rank 126 `Z_T`** ([`results/wg6_r126_zt.scheme.txt`](results/wg6_r126_zt.scheme.txt), `nnz=1468`, `199M` flips/s) — 26 below `<3,3,6>` block and 90 below naive.
@@ -399,6 +399,19 @@ All five `n = 8` formats (`36x36x36` or `28x28x36`) fit in our 128-bit `S64` wid
 * **`kt8` (8x8 `K K^T`, `28x28x36`, naive 224, `2x(4x4)` block 170):** 60 s `S64 F3` (`flags 105`, `283M` flips/s) dropped 5 below block to **18 exact rational lifts of rank 165 over Q** (sparsest: [`results/kt8_r165_q.scheme.txt`](results/kt8_r165_q.scheme.txt), `rank=165`, `nnz=1874`, `mismatches=0`) — **5 below `2x(4x4)` block** and **59 below naive**.
 * **`st8` (8x8 `S S^T`, `36x36x36`, naive 288, `2x(4x4)` block 188):** 60 s `S64 F3` (`flags 105`, `245M` flips/s) dropped 9 below block to 15 exact lifts at rank 179 ([`results/st8_r179_q.scheme.txt`](results/st8_r179_q.scheme.txt), `nnz=1826`, `19.5%` lift rate). Enabling **`kSparseLam`** (`flags 233`, commit `b75adda39`, preferring the sparser of `lam/-lam` in `F3` using the already-computed `c0/c1` registers) dropped another 5 ranks in 30 s to **48+ exact rational lifts of rank 174 over Q** at a **50% (48/96) lift rate** (2.6x higher than without `kSparseLam`; sparsest: [`results/st8_r174_q.scheme.txt`](results/st8_r174_q.scheme.txt), `rank=174`, `nnz=1641`, `mismatches=0`) — **14 below `2x(4x4)` block** and **114 below naive**. On `st7` (from 100, 60 s on 4070 Ti), `kSparseLam` (`flags 233`/`169`) reached F3 rank `96` (vs `99` for `flags 105`) while cutting resets by 21x–47x (`12.9k–28.1k` vs `604.5k`).
 * **`wt8` (8x8 `W W^T`, `36x36x36`, naive 288, `2x(4x4)` block 192):** 60 s `S64 F3` (`flags 105`, `264M` flips/s) dropped 3 below block to **5 exact rational lifts of rank 189 over Q** (sparsest: [`results/wt8_r189_q.scheme.txt`](results/wt8_r189_q.scheme.txt), `rank=189`, `nnz=2224`, `mismatches=0`) — **3 below `2x(4x4)` block** and **99 below naive**.
+
+## RTX 4090 `st6` descent-policy screen 5: `kBurstPlus` (`flags 41`) and `kAutoProbe` (`flags 73`, `105`) (2026-11-30)
+
+Method: `code/descent_screen.sh` on RTX 4090 (`work/builds/cargo-v11`, same `st6` ZT-67 F3 start, `--walks 6144 --probes 16 --slack 8 --plateau 1000 --plus-denom 4 --pool-delta 2 --pool-every 30 --islands 1 --target 57`, 60 s cap, seeds 1–10). Data: [`results/summary-st6-descent-screen5-4090.jsonl`](results/summary-st6-descent-screen5-4090.jsonl).
+
+| variant | flags | median | stuck at 63 | <= 60 | <= 58 | <= 57 | seeds 1–10 best rank |
+|---|---|---:|---:|---:|---:|---:|---|
+| `s8_pe30` (screen 2 ref) | `9` | **57.0** | **0/10** | **9/10** | **7/10** | **6/10** | (see screen 2) |
+| `s8_pe30_bp` (`kBurstPlus`) | `41` | 61.0 | 4/10 | 5/10 | 3/10 | 1/10 | 63, 58, 57, 60, 63, 63, 60, 63, 58, 62 |
+| `s8_pe30_ap` (`kAutoProbe`) | `73` | 63.0 | 8/10 | 1/10 | 0/10 | 0/10 | 63, 63, 63, 63, 63, 63, 63, 62, 63, 60 |
+| `s8_pe30_bp_ap` | `105` | 63.0 | 7/10 | 3/10 | 1/10 | 1/10 | 59, 63, 63, 57, 63, 63, 63, 63, 60, 63 |
+
+Measured finding and regime separation: on dense, low-rank `st6` (`S=3`, starting at 67), forcing `~0.4%` probe misses via `kAutoProbe` (`flags 73`/`105`) or multi-step burst pluses (`flags 41`) harms deep descent compared to clean `flags 9` (`6/10` rank 57, `0/10` stuck at 63). Conversely, on sparse high-rank block starts (`st8`, `kt8`, `wt8`, `ug6`, `gt6`), `kAutoProbe` + `kBurstPlus` breaks decoupled block boundaries rapidly — and adding **`kSparseLam`** (`flags` bit 7 = `128`) dramatically improves both descent and 3-adic lift rate (`50%` vs `19.5%` on `st8`, 21x–47x fewer resets on `st7`).
 
 ## Lean 4 kernel certificates for the upper bounds (`fmm emit-lean`)
 
