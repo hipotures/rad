@@ -38,7 +38,7 @@ arXiv:2511.10786) for the *same* tensors as ours?
   19 formats at n = 6, 7, 8 and 5 at n = 9, 10 (67 rows for n >= 6). Exact rings from `lcmden`; e.g.
   `kk5` 47 over `Z[1/2]`, `sw5` 60 over `Z[1/2]` (not "Q" as some notes say), `ss5` 58 over
   `Z[1/2*5*7*19*31]`, `ww5` 66 over `Z[1/2*7*23*89]`, `uw5` 53, `wt5` 41, `sw4` 33 and `kt6` 55 over Z.
-* **Lean** (conjectures branch `paper7-draft`, commit `68e8e2a`): new certificates
+* **Lean** (conjectures branch `paper7-draft`, commit `68e8e2a`; paper draft, 86 scheme files and README in commit `25965af`, folder `results/structured-matrix-products-n4-10`): new certificates
   `kk5_rank_le_47`, `uw5_rank_le_53`, `ss5_rank_le_58`, `ww5_rank_le_66`, `sw5_rank_le_60`,
   `sw4_rank_le_33`, `kt6_rank_le_55` (3.5–26 s and at most 0.9 GB each);
   `T_gt_eq_TP_ug` (for every n, `T(gt_n)[x,y,z] = T(ug_n)[z,y,x]`) with `ug_gt_same_length`;
@@ -69,3 +69,13 @@ cd ../.. && code/catalog_table.sh work/builds/cargo-verify/release/fmm \
   runs/20261129T1003Z-structured-formats-n6/results runs/20261129T0925Z-structured-uu6/results
 # Lean (hipotures/conjectures, branch paper7-draft): cd lean && lake build && lake env lean Audit.lean
 ```
+
+## Claims from the external brief that were left out of the paper 7 draft
+
+The repository does not support these, so the draft does not state them: a "10x fewer resets"
+A/B table for `--flags 233` vs `1257` (only st6 screens with flags 9/1033/1545 exist, report
+lines 431-443 of run 20261129T1003Z); benchmark conditions for "14x faster, 500x less RAM" of the
+f3lift sparse row-op tape (only the subject of commit `0e32fcbc0`); a "mult-of-3 == 0" start
+condition; a lift to precision 3^38 with 0/21 reconstructions (no `lift.jsonl` entry reaches
+30-49 steps; the reconstruction bound in `f3lift.rs` is 29524). The f3lift module doc says
+3^20 while the code lifts to 3^24.
