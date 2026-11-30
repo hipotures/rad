@@ -436,6 +436,31 @@ fn main() {
         "struct-symmetry" => std::process::exit(structcheck::symmetry_main(&args[2..])),
         "koszul-bound" => std::process::exit(structcheck::koszul_main(&args[2..])),
         "lift-oct" => std::process::exit(octlift::main(&args[2..])),
+        "lift-f3" => {
+            let (mut out_dir, mut files) = (None::<String>, Vec::new());
+            let mut i = 2;
+            while i < args.len() {
+                if args[i] == "--out" { out_dir = Some(args[i + 1].clone()); i += 2; }
+                else { files.push(args[i].clone()); i += 1; }
+            }
+            for f in &files {
+                let text = std::fs::read_to_string(f).unwrap_or_else(|e| die(format!("{f}: {e}")));
+                let s = Scheme::parse(&text).and_then(|s| s.verify().map(|_| s)).unwrap_or_else(|e| die(format!("{f}: {e}")));
+                if s.ring != Ring::F3 { die(format!("{f}: lift-f3 needs an F3 scheme")); }
+                let t0 = Instant::now();
+                let res = fmm::f3lift::f3_support_lift(&s);
+                if let (Some(q), Some(dir)) = (&res.rational, &out_dir) {
+                    std::fs::create_dir_all(dir).unwrap_or_else(|e| die(format!("{dir}: {e}")));
+                    let name = format!("{}_r{}_{:016x}_q", s.fmt, s.rank(), s.fingerprint());
+                    let txt = fmm::f3lift::format_rational_scheme(&s, q, &name);
+                    std::fs::write(format!("{dir}/{name}.txt"), txt).unwrap_or_else(|e| die(e.to_string()));
+                }
+                println!(
+                    "{{\"file\":\"{f}\",\"format\":\"{}\",\"rank\":{},\"supp_mod9\":{},\"lifted_steps\":{},\"exact_zt\":{},\"lifted\":{},\"max_den\":{},\"recon_fails\":{},\"verify_failed\":{},\"seconds\":{:.3}}}",
+                    s.fmt, s.rank(), res.supp_mod9, res.lifted_steps, res.exact_zt, res.rational.is_some(), res.max_den, res.recon_fails, res.verify_failed, t0.elapsed().as_secs_f64()
+                );
+            }
+        }
         "emit-lean" => std::process::exit(structcheck::lean_main(&args[2..])),
         "showcase-struct" => std::process::exit(structcheck::showcase_main(&args[2..])),
         "showcase-oct" => std::process::exit(structcheck::showcase_oct_main(&args[2..])),

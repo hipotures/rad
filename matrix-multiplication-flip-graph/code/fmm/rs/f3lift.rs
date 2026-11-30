@@ -15,6 +15,8 @@ pub struct F3LiftResult {
     pub supp_mod9: bool,
     pub lifted_steps: u32,
     pub max_den: i64,
+    pub recon_fails: usize,
+    pub verify_failed: bool,
     /// Exact verified rational decomposition `terms[t][mode][entry] = (num, den)` with `den > 0`.
     pub rational: Option<Vec<[Vec<(i64, i64)>; 3]>>,
 }
@@ -47,12 +49,31 @@ fn rat_add(a: (i128, i128), b: (i128, i128)) -> Option<(i128, i128)> {
     Some((num / g2, den / g2))
 }
 
+fn balanced(v: i128, m: i128) -> i128 {
+    let r = v.rem_euclid(m);
+    if r > m / 2 { r - m } else { r }
+}
+
+fn isqrt_i128(n: i128) -> i128 {
+    if n <= 0 {
+        return 0;
+    }
+    let mut x = (n as f64).sqrt() as i128;
+    while (x + 1).saturating_mul(x + 1) <= n {
+        x += 1;
+    }
+    while x.saturating_mul(x) > n {
+        x -= 1;
+    }
+    x
+}
+
 fn rat_recon(a: i128, modulus: i128) -> Option<(i64, i64)> {
     let a = a.rem_euclid(modulus);
     if a == 0 {
         return Some((0, 1));
     }
-    let lim: i128 = 29_524; // < sqrt(3^20) / 2
+    let lim: i128 = isqrt_i128(modulus / 2);
     let (mut r0, mut r1) = (modulus, a);
     let (mut t0, mut t1) = (0i128, 1i128);
     while r1 > lim {
@@ -122,8 +143,27 @@ pub fn verify_rational(s: &Scheme, q: &[[Vec<(i64, i64)>; 3]]) -> bool {
     true
 }
 
-/// Fast exact-Z check + support-preserving 3-adic Hensel lift (`mod 3 -> 3^20`).
+/// Fast exact-Z check + support-preserving 3-adic Hensel lift (`mod 3 -> 3^24`).
+/// Tries C-first column ordering (maximizes linear pivots in mode C, avoiding quadratic A*B roots),
+/// then falls back to A-first if rational reconstruction fails.
 pub fn f3_support_lift(s: &Scheme) -> F3LiftResult {
+    let mut best = f3_support_lift_order(s, [2, 0, 1]);
+    if best.rational.is_some() || !best.supp_mod9 {
+        return best;
+    }
+    if best.recon_fails > 0 || best.verify_failed {
+        let alt = f3_support_lift_order(s, [0, 1, 2]);
+        if alt.rational.is_some() {
+            return alt;
+        }
+        if alt.lifted_steps > best.lifted_steps {
+            best = alt;
+        }
+    }
+    best
+}
+
+fn f3_support_lift_order(s: &Scheme, order: [usize; 3]) -> F3LiftResult {
     debug_assert_eq!(s.ring, Ring::F3);
     let mut out = F3LiftResult::default();
     if s.residual_z() == 0 {
@@ -161,32 +201,42 @@ pub fn f3_support_lift(s: &Scheme) -> F3LiftResult {
         }
     }
 
-    // Collect non-zero support indices: (mode, entry, term)
+    // Collect non-zero support indices in `order` of modes: (mode, entry, term)
     let mut supp = Vec::new();
     let mut a_col = vec![usize::MAX; da * r];
     let mut b_col = vec![usize::MAX; db * r];
     let mut c_col = vec![usize::MAX; dc * r];
-    for i in 0..da {
-        for t in 0..r {
-            if a[i * r + t] != 0 {
-                a_col[i * r + t] = supp.len();
-                supp.push((0usize, i, t));
+    for &m_idx in &order {
+        match m_idx {
+            0 => {
+                for i in 0..da {
+                    for t in 0..r {
+                        if a[i * r + t] != 0 {
+                            a_col[i * r + t] = supp.len();
+                            supp.push((0usize, i, t));
+                        }
+                    }
+                }
             }
-        }
-    }
-    for j in 0..db {
-        for t in 0..r {
-            if b[j * r + t] != 0 {
-                b_col[j * r + t] = supp.len();
-                supp.push((1usize, j, t));
+            1 => {
+                for j in 0..db {
+                    for t in 0..r {
+                        if b[j * r + t] != 0 {
+                            b_col[j * r + t] = supp.len();
+                            supp.push((1usize, j, t));
+                        }
+                    }
+                }
             }
-        }
-    }
-    for k in 0..dc {
-        for t in 0..r {
-            if c[k * r + t] != 0 {
-                c_col[k * r + t] = supp.len();
-                supp.push((2usize, k, t));
+            _ => {
+                for k in 0..dc {
+                    for t in 0..r {
+                        if c[k * r + t] != 0 {
+                            c_col[k * r + t] = supp.len();
+                            supp.push((2usize, k, t));
+                        }
+                    }
+                }
             }
         }
     }
@@ -394,14 +444,20 @@ pub fn f3_support_lift(s: &Scheme) -> F3LiftResult {
     }
 
     let mut modulus: i128 = 3;
-    let max_steps: u32 = 19; // reaches 3^20 = 3_486_784_401
+    let max_steps: u32 = 23; // reaches 3^24 = 282_429_536_481 (balanced |v| <= 1.41e11, safe in i128)
     for step in 1..=max_steps {
         for ia in 0..da {
             for ib in 0..db {
                 for ic in 0..dc {
                     let mut val = -(s.fmt.target_entry(ia, ib, ic) as i128);
                     for t in 0..r {
-                        val += a[ia * r + t] * b[ib * r + t] * c[ic * r + t];
+                        let av = a[ia * r + t];
+                        if av == 0 { continue; }
+                        let bv = b[ib * r + t];
+                        if bv == 0 { continue; }
+                        let cv = c[ic * r + t];
+                        if cv == 0 { continue; }
+                        val += av * bv * cv;
                     }
                     res[(ia * db + ib) * dc + ic] = (-(val / modulus)).rem_euclid(3) as u8;
                 }
@@ -432,13 +488,10 @@ pub fn f3_support_lift(s: &Scheme) -> F3LiftResult {
             }
             let (mode, entry, t) = supp[col];
             match mode {
-                0 => a[entry * r + t] = (a[entry * r + t] + modulus * dv).rem_euclid(next_mod),
-                1 => b[entry * r + t] = (b[entry * r + t] + modulus * dv).rem_euclid(next_mod),
-                _ => c[entry * r + t] = (c[entry * r + t] + modulus * dv).rem_euclid(next_mod),
+                0 => a[entry * r + t] = balanced(a[entry * r + t] + modulus * dv, next_mod),
+                1 => b[entry * r + t] = balanced(b[entry * r + t] + modulus * dv, next_mod),
+                _ => c[entry * r + t] = balanced(c[entry * r + t] + modulus * dv, next_mod),
             }
-        }
-        for v in a.iter_mut().chain(b.iter_mut()).chain(c.iter_mut()) {
-            *v = v.rem_euclid(next_mod);
         }
         modulus = next_mod;
         out.lifted_steps = step;
@@ -447,30 +500,40 @@ pub fn f3_support_lift(s: &Scheme) -> F3LiftResult {
     // Attempt rational reconstruction
     let mut q_terms = Vec::with_capacity(r);
     let mut max_den = 1i64;
+    let mut recon_fails = 0usize;
     for t in 0..r {
         let mut va = Vec::with_capacity(da);
         let mut vb = Vec::with_capacity(db);
         let mut vc = Vec::with_capacity(dc);
         for i in 0..da {
-            let Some((p, q)) = rat_recon(a[i * r + t], modulus) else { return out; };
-            max_den = max_den.max(q);
-            va.push((p, q));
+            match rat_recon(a[i * r + t], modulus) {
+                Some((p, q)) => { max_den = max_den.max(q); va.push((p, q)); }
+                None => { recon_fails += 1; va.push((0, 1)); }
+            }
         }
         for j in 0..db {
-            let Some((p, q)) = rat_recon(b[j * r + t], modulus) else { return out; };
-            max_den = max_den.max(q);
-            vb.push((p, q));
+            match rat_recon(b[j * r + t], modulus) {
+                Some((p, q)) => { max_den = max_den.max(q); vb.push((p, q)); }
+                None => { recon_fails += 1; vb.push((0, 1)); }
+            }
         }
         for k in 0..dc {
-            let Some((p, q)) = rat_recon(c[k * r + t], modulus) else { return out; };
-            max_den = max_den.max(q);
-            vc.push((p, q));
+            match rat_recon(c[k * r + t], modulus) {
+                Some((p, q)) => { max_den = max_den.max(q); vc.push((p, q)); }
+                None => { recon_fails += 1; vc.push((0, 1)); }
+            }
         }
         q_terms.push([va, vb, vc]);
+    }
+    out.recon_fails = recon_fails;
+    if recon_fails > 0 {
+        return out;
     }
     if verify_rational(s, &q_terms) {
         out.max_den = max_den;
         out.rational = Some(q_terms);
+    } else {
+        out.verify_failed = true;
     }
     out
 }
