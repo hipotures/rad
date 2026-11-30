@@ -1606,6 +1606,38 @@ pub fn block8_wide_main(args: &[String]) -> i32 {
                     &|i| { let (r, c) = u_pair(i); ln(1, 1, c, r) },
                     &|i| gn(0, 1, i % m, i / m));
             }
+            "kk" => {
+                let kg4 = load_terms("kg", m, &std::fs::read_to_string(sub_p).map_err(|e| format!("{sub_p}: {e}"))?)?;
+                let p = ul4_p.ok_or("block8-wide kk requires KK4.txt")?;
+                let kk4 = load_terms("kk", m, &std::fs::read_to_string(p).map_err(|e| format!("{p}: {e}"))?)?;
+                let k4_pair = |idx: usize| -> (usize, usize) { [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)][idx] };
+                let kn = |bi: usize, bj: usize, r: usize, c: usize| -> (usize, i128) { pol(b'k', n, bi * m + r, bj * m + c).unwrap() };
+                // C00 = K00*K'00 + G01*(-G'01^T), C11 = (-G01^T)*G'01 + K11*K'11
+                for bi in 0..2 {
+                    push(&kk4, false,
+                        &|i| { let (r, c) = k4_pair(i); kn(bi, bi, r, c) },
+                        &|i| { let (r, c) = k4_pair(i); kn(bi, bi, r, c) },
+                        &|i| gn(bi, bi, i / m, i % m));
+                    push(&s4, false,
+                        &|i| kn(bi, 1 - bi, i / m, i % m),
+                        &|i| kn(1 - bi, bi, i / m, i % m),
+                        &|i| gn(bi, bi, i / m, i % m));
+                }
+                // C01 = K00*G'01 + G01*K'11; C10 = (-G01^T)*K'00 + K11*(-G'01^T)
+                for bi in 0..2 {
+                    let bj = 1 - bi;
+                    // K_{bi,bi} * B_{bi,bj}
+                    push(&kg4, false,
+                        &|i| { let (r, c) = k4_pair(i); kn(bi, bi, r, c) },
+                        &|i| kn(bi, bj, i / m, i % m),
+                        &|i| gn(bi, bj, i / m, i % m));
+                    // A_{bi,bj} * K'_{bj,bj} = -(K'_{bj,bj} * A_{bi,bj}^T)^T
+                    push(&kg4, true,
+                        &|i| kn(bi, bj, i % m, i / m),
+                        &|i| { let (r, c) = k4_pair(i); let (j, s) = kn(bj, bj, r, c); (j, -s) },
+                        &|i| gn(bi, bj, i % m, i / m));
+                }
+            }
             _ => return Err(format!("unsupported block8-wide op {op:?}")),
         }
         let want = build(op, n)?;
