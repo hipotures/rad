@@ -435,7 +435,12 @@ Observation: standard `do_plus()` picks two uniformly random terms `(x, y)` whil
 Local RTX 4070 Ti screening on `st6` (`--walks 2880 --slack 8 --plateau 1000 --plus-denom 4 --pool-delta 2`, 60 s per run; baseline `flags 9` on 4070 Ti stalls at `63` on seeds 1–3):
 * **`flags 1033` (`9 + kOverlapPlus`, 11 runs across `pe=30/10/5`, `probes=16/32`, `islands=1/8`):** **`0/11` stuck at rank 63**, **`11/11 <= 60` (100%)**, **`10/11 <= 58` (91%)**, and **`1/11` hit rank 57 (`52.6 s` with `--pool-every 5`)**; seed 4 skipped rank 63 completely (`65 -> 62 -> 60 -> 58` in `19.1 s` on the 4070 Ti).
 * **`flags 1545` (`kOverlapPlus + kSparsePlus`, 4 runs):** `1/4 <= 58`, `2/4 <= 60`, `3x` more resets (`321k–614k` vs `93k–333k`), confirming that pairing structurally close terms (`kOverlapPlus`) while preserving random sign/mode orientation beats deterministic sparse sign selection.
-* Promoted for controlled 10-seed RTX 4090 `st6` screen 8 and deep target campaigns once `campaign-v12-4090` completes.
+* **Controlled 10-seed RTX 4090 `st6` screen 8** ([`results/summary-st6-descent-screen8-4090.jsonl`](results/summary-st6-descent-screen8-4090.jsonl), `--walks 6144 --slack 8 --plateau 1000 --plus-denom 4 --pool-delta 2 --target 57`, 60 s cap):
+  * **`s8_pe30_ov` (`flags 1033`, `pe30`, `probes 16`):** **`9/10 <= 58`** (new all-time best `<= 58` rate, vs `7/10` for `flags 9`!), `9/10 <= 60`, `1/10` stuck at 63, `2/10` hit 57, median `58.0`.
+  * **`s8_pe5_ov` (`flags 1033`, `pe5`, `probes 16`):** **`8/10 <= 58`**, `4/10` hit 57, `2/10` stuck at 63, median `58.0` (dominating `flags 9 pe5`'s `5/10` stuck at 63 and `3/10` rank 57).
+  * **`s8_pe5_cyc_ov_p32` (`flags 1037`, `pe5`, `probes 32`):** `6/10 <= 58`, `4/10` hit 57, `4/10` stuck at 63, median `58.0`.
+  * Interpretation: `kOverlapPlus` overwhelmingly wins the `67 -> 58` descent (`9/10 <= 58`), while pure random `do_plus()` (`flags 9`) converts `58 -> 57` more often (`6/7` vs `2/9` at `pe30`), directly motivating a stochastic hybrid (e.g. 50% `kOverlapPlus` + 50% random `do_plus()`).
+* **Local 4070 Ti `kAllSlotOverlap` (`flags 3085`, 100% full-scheme scan, seeds 1–5):** `57 (56.9 s), 60, 59, 63, 61` (slower/weaker than 32-candidate `kOverlapPlus` `flags 1037` on seeds 6–10: `57 (32.2 s), 58, 58, 58, 63`), showing that stochastic 32-candidate sampling beats deterministic full-scheme nearest-neighbor selection.
 
 ## Lean 4 kernel certificates for the upper bounds (`fmm emit-lean`)
 
