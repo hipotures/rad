@@ -90,7 +90,9 @@ constexpr uint32_t kCyclic = 4u, kSmem = 8u;
 // kSparseLam: in F3, prefer whichever of lambda / -lambda produces strictly sparser (lower nnz)
 // updated factors (both are already computed in FMM_ZT_FAST). With kSoftSparse, apply 50% of the
 // time on strict wins (75% sparse overall, 25% dense for ergodicity).
-constexpr uint32_t kShuffle = 16u, kBurstPlus = 32u, kAutoProbe = 64u, kSparseLam = 128u, kSoftSparse = 256u;
+// kSparsePlus: in ZT/F3 do_plus(), search all 12 (P, nP, nQ) mode/sign combinations (starting from
+// a random one for tie-breaking) and pick the valid one minimizing exact 3-term output nnz.
+constexpr uint32_t kShuffle = 16u, kBurstPlus = 32u, kAutoProbe = 64u, kSparseLam = 128u, kSoftSparse = 256u, kSparsePlus = 512u;
 
 struct Counters {
   unsigned long long flips, misses, plus, resets, reductions, groups;
@@ -726,6 +728,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
     ++cnt.resets;
   };
 
+  const bool sparse_plus = (p.flags & kSparsePlus) != 0;
   auto do_plus = [&]() -> bool {
     if (rank + 1 > best + slack) return false;
     const int nl = __popc(live);
@@ -742,13 +745,33 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       const int s2 = kCompact ? static_cast<int>(below(ws, __popc(m2))) : nth_bit(m2, static_cast<int>(below(ws, __popc(m2))));
       if (L1 == L2 && s1 == s2) continue;
       const Tri<F> x = bcast_term<F>(t, s1, L1), y = bcast_term<F>(t, s2, L2);
-      const int P = static_cast<int>(below(ws, 3)), Q = (P + 1) % 3, R = (P + 2) % 3;
+      int P = static_cast<int>(below(ws, 3));
+      int Q = (P + 1) % 3, R = (P + 2) % 3;
       Tri<F> mid, ynew;
       F xP = zero_f<F>();
       if constexpr (kZT) {
         if (zeq(x.a, y.a) || zeq(x.b, y.b) || zeq(x.c, y.c)) continue;
         const uint32_t r = xs(ws);
-        const bool nP = r & 1u, nQ = (r >> 1) & 1u;  // y' flips the signs of modes P, Q (and R if odd)
+        bool nP = (r & 1u) != 0, nQ = ((r >> 1) & 1u) != 0;  // y' flips the signs of modes P, Q (and R if odd)
+        if (sparse_plus) {
+          int best_w = 1 << 20;
+          const int p0 = P, s0 = static_cast<int>(r & 3u);
+#pragma unroll 1
+          for (int k = 0; k < 12; ++k) {
+            const int pc = (p0 + (k >> 2)) % 3, qc = (pc + 1) % 3, rc = (pc + 2) % 3;
+            const int sc = (s0 + (k & 3)) & 3;
+            const bool bp = (sc & 1) != 0, bq = (sc & 2) != 0;
+            const F tyP = bp ? zneg(y.get(pc)) : y.get(pc);
+            const F tyQ = bq ? zneg(y.get(qc)) : y.get(qc);
+            const F tyR = (bp != bq) ? zneg(y.get(rc)) : y.get(rc);
+            F txP, tmQ, tyRn;
+            if (!sadd<kF3>(x.get(pc), zneg(tyP), txP) || !sadd<kF3>(x.get(qc), zneg(tyQ), tmQ) || !sadd<kF3>(x.get(rc), tyR, tyRn)) continue;
+            const int w = znnz(txP) + znnz(tmQ) + znnz(tyRn) + znnz(x.get(rc)) - znnz(x.get(pc)) + znnz(y.get(pc)) - znnz(y.get(rc));
+            if (w < best_w) { best_w = w; P = pc; nP = bp; nQ = bq; }
+          }
+          if (best_w == (1 << 20)) continue;
+          Q = (P + 1) % 3; R = (P + 2) % 3;
+        }
         const F yP = nP ? zneg(y.get(P)) : y.get(P), yQ = nQ ? zneg(y.get(Q)) : y.get(Q);
         const F yR = (nP != nQ) ? zneg(y.get(R)) : y.get(R);
         F mQ, yRn;
