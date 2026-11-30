@@ -87,7 +87,10 @@ constexpr uint32_t kCyclic = 4u, kSmem = 8u;
 // best+slack) instead of 1, escaping local minima where single pluses immediately collapse back.
 // kAutoProbe: per-warp adaptive probe count targeting 1..3 misses per 512 steps (~0.2-0.6%),
 // keeping miss-triggered plus active across all ranks and factor densities automatically.
-constexpr uint32_t kShuffle = 16u, kBurstPlus = 32u, kAutoProbe = 64u;
+// kSparseLam: in F3, prefer whichever of lambda / -lambda produces strictly sparser (lower nnz)
+// updated factors (both are already computed in FMM_ZT_FAST). With kSoftSparse, apply 50% of the
+// time on strict wins (75% sparse overall, 25% dense for ergodicity).
+constexpr uint32_t kShuffle = 16u, kBurstPlus = 32u, kAutoProbe = 64u, kSparseLam = 128u, kSoftSparse = 256u;
 
 struct Counters {
   unsigned long long flips, misses, plus, resets, reductions, groups;
@@ -259,6 +262,8 @@ __device__ __forceinline__ Tri<F> bcast_term(const T& t, int s, int L) {
 // ---- packed ternary factors (narrow u64: pos | neg << 32; wide S64: {pos, neg}) ----
 __device__ __forceinline__ uint64_t zneg(uint64_t u) { return (u >> 32) | (u << 32); }
 __device__ __forceinline__ S64 zneg(S64 u) { return S64{u.n, u.p}; }
+__device__ __forceinline__ int znnz(uint64_t u) { return __popcll(u); }
+__device__ __forceinline__ int znnz(S64 u) { return __popcll(u.p) + __popcll(u.n); }
 
 // r = u + v if every coefficient stays in {-1,0,1}.
 __device__ __forceinline__ bool zadd(uint64_t u, uint64_t v, uint64_t& r) {
@@ -793,6 +798,8 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
   const bool shuffle = (p.flags & kShuffle) != 0;
   const bool burst_plus = (p.flags & kBurstPlus) != 0;
   const bool auto_probe = (p.flags & kAutoProbe) != 0;
+  const bool sparse_lam = (p.flags & kSparseLam) != 0;
+  const bool soft_sparse = (p.flags & kSoftSparse) != 0;
   uint32_t eff_probes = p.probes;
   uint32_t win_misses = 0;
   for (unsigned long long step = 0; step < steps; ++step) {
@@ -885,7 +892,8 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
         const bool is_x = lane == x, is_y = lane == y;
         const F me = t.get(s, e), mf = t.get(s, f), md = t.get(s, d);
         const F got = shfl_f(kFull, is_x ? mf : me, is_x ? y : x);
-        const int lam = (xs(ws) & 1u) ? 1 : -1;
+        const uint32_t rl = xs(ws);
+        const int lam = (rl & 1u) ? 1 : -1;
         F c0 = zero_f<F>(), c1 = zero_f<F>();
         bool o0 = false, o1 = false;
         if (is_x) {  // x[e] += lam*sigma*y[e]
@@ -899,7 +907,15 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
         const bool ok0 = (__ballot_sync(kFull, o0) & both) == both;
         const bool ok1 = (__ballot_sync(kFull, o1) & both) == both;
         if (!ok0 && !ok1) continue;  // not ternary for either lambda: probe again
-        const F nv = ok0 ? c0 : c1;
+        bool use1 = !ok0;
+        if constexpr (kF3) {
+          if (sparse_lam && ok0 && ok1) {
+            const int d_me = (is_x || is_y) ? (znnz(c1) - znnz(c0)) : 0;
+            const int diff = __shfl_sync(kFull, d_me, x) + __shfl_sync(kFull, d_me, y);
+            if (diff < 0 && (!soft_sparse || ((rl >> 1) & 1u))) use1 = true;
+          }
+        }
+        const F nv = use1 ? c1 : c0;
         if (is_x) t.set(s, e, nv);
         if (is_y) t.set(s, f, nv);
         ++cnt.flips;
