@@ -85,7 +85,9 @@ constexpr uint32_t kCyclic = 4u, kSmem = 8u;
 // terms that share a lane (and therefore never meet in a probe) get separated.
 // kBurstPlus: on a plateau at rank == best, apply 1..4 consecutive plus transitions (up to
 // best+slack) instead of 1, escaping local minima where single pluses immediately collapse back.
-constexpr uint32_t kShuffle = 16u, kBurstPlus = 32u;
+// kAutoProbe: per-warp adaptive probe count targeting 1..3 misses per 512 steps (~0.2-0.6%),
+// keeping miss-triggered plus active across all ranks and factor densities automatically.
+constexpr uint32_t kShuffle = 16u, kBurstPlus = 32u, kAutoProbe = 64u;
 
 struct Counters {
   unsigned long long flips, misses, plus, resets, reductions, groups;
@@ -790,6 +792,9 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
   const bool cyclic = (p.flags & kCyclic) != 0;
   const bool shuffle = (p.flags & kShuffle) != 0;
   const bool burst_plus = (p.flags & kBurstPlus) != 0;
+  const bool auto_probe = (p.flags & kAutoProbe) != 0;
+  uint32_t eff_probes = p.probes;
+  uint32_t win_misses = 0;
   for (unsigned long long step = 0; step < steps; ++step) {
     if (check_found && (step & 255u) == 0) {
       // one lane reads, the warp agrees (all lanes must leave together before collectives)
@@ -818,7 +823,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
     }
     bool flipped = false;
     int dc = cyclic ? static_cast<int>(below(ws, 3)) : 0;
-    for (uint32_t k = 0; k < p.probes; ++k) {
+    for (uint32_t k = 0; k < eff_probes; ++k) {
       if (cyclic && k) dc = dc == 2 ? 0 : dc + 1;
       const int d = cyclic ? dc : static_cast<int>(below(ws, 3));
       const int nl = __popc(live);
@@ -1006,8 +1011,14 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
     }
     if (!flipped) {
       ++cnt.misses;
+      ++win_misses;
       ++since;
       if (p.plus_denom && below(ws, p.plus_denom) == 0) do_plus();
+    }
+    if (auto_probe && (step & 511u) == 511u) {
+      if (win_misses == 0 && eff_probes > 2u) --eff_probes;
+      else if (win_misses >= 4u && eff_probes < 32u) ++eff_probes;
+      win_misses = 0;
     }
     if (p.plateau && since >= p.plateau) {
       since = 0;
