@@ -101,6 +101,30 @@ project_wg8_to_kg8() {
   maybe_promote "kg" "8" "$tmp" "${job_id}_proj"
 }
 
+# Project ww8 -> kk8 (drop diagonal entries of modes A and B) and promote if better.
+project_ww8_to_kk8() {
+  local src="$1" job_id="$2"
+  local tmp="$OUT/starts/kk8_proj_tmp.scheme.txt"
+  awk '
+  BEGIN { split("1 9 16 22 27 31 34 36", d, " "); for (k in d) diag[d[k]] = 1; cnt = 0; }
+  /^#/ { if ($0 !~ /^# rank=/) print; next }
+  /^shape=/ { print "shape=kk8"; next }
+  /^[0-9]+:/ {
+    a = $2; b = $3; oa = ""; ob = ""; nza = 0; nzb = 0;
+    for (i = 1; i <= length(a); i++) {
+      if (!(i in diag)) {
+        ca = substr(a, i, 1); oa = oa ca; if (ca != "0") nza = 1;
+        cb = substr(b, i, 1); ob = ob cb; if (cb != "0") nzb = 1;
+      }
+    }
+    if (nza && nzb) { lines[cnt] = cnt ": " oa " " ob " " $4; cnt++; }
+    next
+  }
+  END { for (i = 0; i < cnt; i++) print lines[i]; }
+  ' "$src" > "$tmp"
+  maybe_promote "kk" "8" "$tmp" "${job_id}_proj"
+}
+
 # Promote FILE into $OUT/best/${fmt}.scheme.txt if verified and strictly lower rank
 # (or equal rank and strictly cleaner/smaller nnz if initial seed not yet present).
 maybe_promote() {
@@ -125,6 +149,9 @@ maybe_promote() {
     fi
     if [ "$fmt" = "wg8" ] && grep -q '^# field=ZT$' "$best_file" 2>/dev/null; then
       project_wg8_to_kg8 "$best_file" "$job_id" || true
+    fi
+    if [ "$fmt" = "ww8" ] && grep -q '^# field=ZT$' "$best_file" 2>/dev/null; then
+      project_ww8_to_kk8 "$best_file" "$job_id" || true
     fi
     return 0
   fi
@@ -203,7 +230,7 @@ seed_best ss 8  "$RES/ss8_r286_zt.scheme.txt"
 seed_best sw 8  "$RES/sw8_r272_zt.scheme.txt"
 seed_best ww 8  "$RES/ww8_r272_zt.scheme.txt"
 seed_best sk 8  "$RES/sk8_r243_zt.scheme.txt"
-seed_best kk 8  "$RES/kk8_r280_q.scheme.txt"
+seed_best kk 8  "$RES/kk8_r270_zt.scheme.txt"
 seed_best wt 8  "$RES/wt8_r172_q.scheme.txt"
 seed_best st 8  "$RES/st8_r174_q.scheme.txt"
 seed_best kt 8  "$RES/kt8_r157_q.scheme.txt"
