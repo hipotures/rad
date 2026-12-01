@@ -521,6 +521,7 @@ pub fn main(args: &[String]) -> i32 {
     let mut seconds = 30.0f64;
     let mut threads = 8usize;
     let mut slack = 2usize; // in orbits!
+    let mut stale_lim = 2000u64;
     let mut seed0 = 77001u64;
     let mut hensel_rank = 0usize;
     let mut lift_targets: Vec<(Format, usize)> = Vec::new();
@@ -532,6 +533,7 @@ pub fn main(args: &[String]) -> i32 {
             "--seconds" => { seconds = args[i + 1].parse().unwrap_or(30.0); i += 2; }
             "--threads" => { threads = args[i + 1].parse().unwrap_or(8); i += 2; }
             "--slack" => { slack = args[i + 1].parse().unwrap_or(2); i += 2; }
+            "--stale" => { stale_lim = args[i + 1].parse().unwrap_or(2000); i += 2; }
             "--seed" => { seed0 = args[i + 1].parse().unwrap_or(77001); i += 2; }
             "--hensel-rank" => { hensel_rank = args[i + 1].parse().unwrap_or(0); i += 2; }
             "--out" => { out_dir = Some(args[i + 1].clone().into()); i += 2; }
@@ -676,9 +678,18 @@ pub fn main(args: &[String]) -> i32 {
                     } else {
                         stale += 50;
                     }
-                    if stale >= 8000 {
+                    if stale >= stale_lim {
                         let rk = orbits.len() * act.g + fixed.len();
-                        if rk + act.g <= local_best + slack * act.g && plus_orbit(&act, &mut orbits, &mut canon, &mut fixed, &mut dirty, &mut rng) {
+                        let mut did_plus = false;
+                        if rk + act.g <= local_best + slack * act.g {
+                            for _ in 0..8 {
+                                if plus_orbit(&act, &mut orbits, &mut canon, &mut fixed, &mut dirty, &mut rng) {
+                                    did_plus = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if did_plus {
                             stale = 0;
                         } else {
                             // Restart from global best or local best

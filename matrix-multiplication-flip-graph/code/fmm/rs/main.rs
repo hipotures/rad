@@ -323,6 +323,7 @@ struct Opts {
     islands: usize,
     ring: Ring,
     harvest: usize,
+    harvest_min: usize,
     harvest_every: u64,
     lift_threads: usize,
     lift_budget: u64,
@@ -355,6 +356,7 @@ fn parse_opts(args: &[String]) -> Opts {
         islands: 1,
         ring: Ring::F2,
         harvest: 0,
+        harvest_min: 0,
         harvest_every: 1,
         lift_threads: 4,
         lift_budget: 1 << 20,
@@ -391,6 +393,7 @@ fn parse_opts(args: &[String]) -> Opts {
             "--pool-every" => o.pool_every = num(val()),
             "--islands" => o.islands = num(val()).max(1) as usize,
             "--harvest" => o.harvest = num(val()) as usize,
+            "--harvest-min" => o.harvest_min = num(val()) as usize,
             "--harvest-every" => o.harvest_every = num(val()).max(1),
             "--lift-threads" => o.lift_threads = num(val()).max(1) as usize,
             "--lift-budget" => o.lift_budget = num(val()),
@@ -933,7 +936,7 @@ fn gpu_main(args: &[String]) {
         {
             for sch in g.all_schemes(false).unwrap_or_else(|e| die(e)) {
                 let fp = sch.fingerprint();
-                if sch.rank() <= harvest_cap && !seen.contains(&fp) && h.submit(sch, t0.elapsed().as_secs_f64()) {
+                if sch.rank() <= harvest_cap && sch.rank() >= o.harvest_min && !seen.contains(&fp) && h.submit(sch, t0.elapsed().as_secs_f64()) {
                     seen.insert(fp);
                 }
             }
