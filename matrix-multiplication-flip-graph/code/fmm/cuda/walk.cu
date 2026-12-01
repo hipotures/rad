@@ -103,7 +103,14 @@ constexpr uint32_t kCyclic = 4u, kSmem = 8u;
 // factor split x[P] = u + v aligned with a live term y[P] (preferring exact u == +-y[P]).
 // kMinModeOverlap (8192): with kOverlapPlus, rank candidate pairs lexicographically by
 // min(da, db, dc) first, then da + db + dc.
-constexpr uint32_t kShuffle = 16u, kBurstPlus = 32u, kAutoProbe = 64u, kSparseLam = 128u, kAnnealLam = 256u, kSparsePlus = 512u, kOverlapPlus = 1024u, kAdaptiveOverlap = 2048u, kSplitPlus = 4096u, kMinModeOverlap = 8192u;
+// kDualOrient (16384): on ZT/F3 flips, test both orientations (e,f) and (f,e); rescues single-
+// orientation ZT overflows and picks the strictly sparser orientation (or tempered with
+// kAnnealLam 256 / kSparseLam 128) when both orientations are valid.
+// kTrueSplit (32768): non-self-merging aligned split (fixes kSplitPlus instant re-merge in settle):
+// exact containment u == +-y[P] immediately fuses split + min-nnz flip with y (never self-merges);
+// partial overlap splits x=(u+v,xQ,xR) without calling settle between L1 and E.
+// kBigBurst (65536): on plateau at rank == best, burst 2..8 pluses (up to best+slack) instead of 1..4.
+constexpr uint32_t kShuffle = 16u, kBurstPlus = 32u, kAutoProbe = 64u, kSparseLam = 128u, kAnnealLam = 256u, kSparsePlus = 512u, kOverlapPlus = 1024u, kAdaptiveOverlap = 2048u, kSplitPlus = 4096u, kMinModeOverlap = 8192u, kDualOrient = 16384u, kTrueSplit = 32768u, kBigBurst = 65536u;
 
 struct Counters {
   unsigned long long flips, misses, plus, resets, reductions, groups;
@@ -584,7 +591,6 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
     // With full settle no two terms agree in two modes, so a pair is never dependent.
     if (g < (kFullSettle ? 3 : 2)) return false;
     if constexpr (kZT) {
-      if constexpr (!kF3) return false;
       const int m = g < 4 ? g : 4;
       int Ls[4];
       uint32_t rem0 = G;
@@ -598,7 +604,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
         }
       }
       // Decode lane index z in 0..24 -> weights w[0..4] in {-1, 0, +1} covering all
-      // weight-3 (z = 0..15) and weight-4 (z = 16..23) F3 dependencies up to overall sign.
+      // weight-3 (z = 0..15) and weight-4 (z = 16..23) dependencies up to overall sign.
       auto weights = [](int z, int w[4]) {
         const int s1 = (z & 2) ? -1 : 1, s2 = (z & 1) ? -1 : 1;
         if (z < 4) { w[0] = 1; w[1] = s1; w[2] = s2; w[3] = 0; }
@@ -611,6 +617,81 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
         }
       };
       const int axis0 = static_cast<int>(xs(ws) & 1u);
+      if constexpr (!kF3) {
+        // Exact 3-way ZT reduction: for ternary b_i, b_a + w_b*b_b + w_c*b_c == 0 over Z
+        // iff zadd(b_a, w_b*b_b) succeeds without overflow and equals -w_c*b_c.
+        const bool active = lane < (m == 3 ? 4 : 16);
+        int lw[4] = {0, 0, 0, 0};
+        if (active) weights(lane, lw);
+        int i0 = 0, i1 = 1, i2 = 2;
+        if (active) {
+          if (lane < 4) { i0 = 0; i1 = 1; i2 = 2; }
+          else if (lane < 8) { i0 = 0; i1 = 1; i2 = 3; }
+          else if (lane < 12) { i0 = 0; i1 = 2; i2 = 3; }
+          else { i0 = 1; i1 = 2; i2 = 3; }
+        }
+#pragma unroll
+        for (int ax = 0; ax < 2; ++ax) {
+          const int axis = axis0 ^ ax;
+          const int e = (d + 1 + axis) % 3, f = (d + 2 - axis) % 3;
+          const F mine = sg_own > 0 ? t.get(s_own, e) : zneg(t.get(s_own, e));
+          const F mine_f = t.get(s_own, f);
+          F b[4], cf[4];
+#pragma unroll
+          for (int i = 0; i < 4; ++i) {
+            b[i] = shfl_f(kFull, mine, Ls[i]);
+            cf[i] = shfl_f(kFull, mine_f, Ls[i]);
+          }
+          int my_k = -1;
+          if (active) {
+            F s01 = zero_f<F>();
+            const F b1s = lw[i1] > 0 ? b[i1] : zneg(b[i1]);
+            const F want = lw[i2] > 0 ? zneg(b[i2]) : b[i2];
+            if (zadd(b[i0], b1s, s01) && zeq(s01, want) == 1) {
+              const int idx3[3] = {i0, i1, i2};
+              for (int tki = 0; tki < 3; ++tki) {
+                const int kk = idx3[tki];
+                const int j1 = idx3[(tki + 1) % 3], j2 = idx3[(tki + 2) % 3];
+                const F ck = cf[kk];
+                const F a1 = (-lw[kk] * lw[j1] > 0) ? ck : zneg(ck);
+                const F a2 = (-lw[kk] * lw[j2] > 0) ? ck : zneg(ck);
+                F r1 = zero_f<F>(), r2 = zero_f<F>();
+                if (zadd(cf[j1], a1, r1) && zadd(cf[j2], a2, r2)) { my_k = kk; break; }
+              }
+            }
+          }
+          const uint32_t zb = __ballot_sync(kFull, my_k >= 0);
+          if (zb) {
+            const int z = __ffs(zb) - 1;
+            const int kdep = __shfl_sync(kFull, my_k, z);
+            int w[4];
+            weights(z, w);
+            const int lk = Ls[kdep], wk_sgn = w[kdep];
+            const F ck = shfl_f(kFull, mine_f, lk);
+            bool upd = false;
+            for (int i = 0; i < m; ++i) {
+              if (i != kdep && w[i] != 0 && lane == Ls[i]) {
+                const F addv = (-wk_sgn * w[i] > 0) ? ck : zneg(ck);
+                F nv = zero_f<F>();
+                zadd(t.get(s_own, f), addv, nv);
+                t.set(s_own, f, nv);
+                upd = true;
+              }
+            }
+            if (lane == lk) { t.put_term(s_own, Tri<F>{zero_f<F>(), zero_f<F>(), zero_f<F>()}); live &= ~(1u << s_own); }
+            --rank;
+            ++cnt.groups;
+            uint32_t todo = __ballot_sync(kFull, upd);
+            while (todo) {
+              const int L = __ffs(todo) - 1;
+              todo &= todo - 1;
+              touch(L, __shfl_sync(kFull, s_own, L));
+            }
+            return true;
+          }
+        }
+        return false;
+      } else {
       const bool active = lane < (m == 3 ? 4 : 24);
       int lw[4] = {0, 0, 0, 0};
       if (active) weights(lane, lw);
@@ -660,6 +741,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
         }
       }
       return false;
+      }
     } else {
     if (g > kMaxGroup) return false;
     const int axis0 = static_cast<int>(xs(ws) & 1u);
@@ -778,8 +860,9 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
   const bool adapt_ov = (p.flags & kAdaptiveOverlap) != 0;
   const bool split_plus = (p.flags & kSplitPlus) != 0;
   const bool min_mode_ov = (p.flags & kMinModeOverlap) != 0;
+  const bool true_split = (p.flags & kTrueSplit) != 0;
   auto do_split = [&]() -> bool {
-    if constexpr (!kZT) return false;
+    if constexpr (!kZT) { return false; } else {
     if (rank + 1 > best + slack) return false;
     const int nl = __popc(live);
     const uint32_t has_empty = __ballot_sync(kFull, nl < S);
@@ -815,7 +898,29 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       const int L2 = pick(__ballot_sync(kFull, sc == max_sc), ws);
       const F u = shfl_f(kFull, my_u, L2);
       const F v = shfl_f(kFull, my_v, L2);
-      uint32_t cand = has_empty & ~(1u << L1);
+      const int s2 = __shfl_sync(kFull, my_s, L2);
+      int fused_cfg = -1, fe = 0, ff = 0;
+      F nxe = zero_f<F>(), nyf = zero_f<F>();
+      if (true_split && max_sc >= 1000) {
+        const Tri<F> y = bcast_term<F>(t, s2, L2);
+        const int sig = zeq(u, y.get(P));
+        const int Q = (P + 1) % 3, R = (P + 2) % 3;
+        int best_w = 1 << 20;
+        const int c0 = static_cast<int>(xs(ws) & 3u);
+#pragma unroll 1
+        for (int ci = 0; ci < 4; ++ci) {
+          const int cfg = (c0 + ci) & 3;
+          const int o = (cfg >> 1) & 1, lam = (cfg & 1) ? -1 : 1;
+          const int ce = o ? R : Q, cf = o ? Q : R;
+          F txe = zero_f<F>(), tyf = zero_f<F>();
+          if (sadd<kF3>(x.get(ce), sig * lam > 0 ? y.get(ce) : zneg(y.get(ce)), txe) &&
+              sadd<kF3>(y.get(cf), lam > 0 ? zneg(x.get(cf)) : x.get(cf), tyf)) {
+            const int w = znnz(txe) + znnz(tyf);
+            if (w < best_w) { best_w = w; fused_cfg = cfg; fe = ce; ff = cf; nxe = txe; nyf = tyf; }
+          }
+        }
+      }
+      uint32_t cand = has_empty & ~((1u << L1) | (fused_cfg >= 0 ? (1u << L2) : 0u));
       if (!cand) cand = has_empty;
       const int load = ((cand >> lane) & 1u) ? nl : 99;
       const int min_load = __reduce_min_sync(kFull, load);
@@ -823,21 +928,30 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       const int hE = __shfl_sync(kFull, __ffs(~live & kAllSlots) - 1, E);
       Tri<F> xnew = x;
       if (P == 0) xnew.a = v; else if (P == 1) xnew.b = v; else xnew.c = v;
-      if (lane == L1) t.set(s1, P, u);
+      if (lane == L1) {
+        t.set(s1, P, u);
+        if (fused_cfg >= 0) t.set(s1, fe, nxe);
+      }
+      if (fused_cfg >= 0 && lane == L2) t.set(s2, ff, nyf);
       if (lane == E) { t.put_term(hE, xnew); live |= 1u << hE; }
       ++rank;
       ++cnt.plus;
-      wL0 = E; wS0 = hE;
-      touch(L1, s1);
-      touch(E, wS0);
-      wL0 = -1;
+      if (fused_cfg >= 0 || !true_split) {
+        wL0 = E; wS0 = hE;
+        if (fused_cfg >= 0) { wL1 = L2; wS1 = s2; }
+        touch(L1, s1);
+        touch(E, wS0);
+        if (fused_cfg >= 0) touch(L2, wS1);
+        wL0 = wL1 = -1;
+      }
       return true;
     }
     return false;
+    }
   };
   auto do_plus = [&]() -> bool {
     if constexpr (kZT) {
-      if (split_plus && ((xs(ws) & 1u) == 0)) {
+      if ((split_plus || true_split) && ((xs(ws) & 1u) == 0)) {
         if (do_split()) return true;
       }
     }
@@ -969,7 +1083,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       return true;
     }
     if constexpr (kZT) {
-      if (split_plus) return do_split();
+      if (split_plus || true_split) return do_split();
     }
     return false;
   };
@@ -981,6 +1095,8 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
   const bool auto_probe = (p.flags & kAutoProbe) != 0;
   const bool sparse_lam = (p.flags & kSparseLam) != 0;
   const bool anneal_lam = (p.flags & kAnnealLam) != 0;
+  const bool dual_orient = (p.flags & kDualOrient) != 0;
+  const bool big_burst = (p.flags & kBigBurst) != 0;
   uint32_t eff_probes = p.probes;
   uint32_t win_misses = 0;
   for (unsigned long long step = 0; step < steps; ++step) {
@@ -1064,45 +1180,69 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
 #else
       const int o = static_cast<int>(xs(ws) & 1u);
 #endif
-      const int e = (d + 1 + o) % 3, f = (d + 2 - o) % 3;
+      int e = (d + 1 + o) % 3, f = (d + 2 - o) % 3;
       if constexpr (kZT) {
         const int sigma = __shfl_sync(kFull, sg, x) * __shfl_sync(kFull, sg, y);
 #ifdef FMM_ZT_FAST
-        // One shuffle: x receives y[e], y receives x[f]. Each side tests both lambdas locally;
-        // two ballots tell whether both sides stay ternary (lambda first drawn, then -lambda).
+        // One shuffle per orientation: x receives y[e], y receives x[f]. With kDualOrient (16384),
+        // also evaluate the swapped orientation (f,e) to rescue single-orientation ZT overflows
+        // and select the strictly sparser (or tempered) orientation when both are valid.
         const bool is_x = lane == x, is_y = lane == y;
         const F me = t.get(s, e), mf = t.get(s, f), md = t.get(s, d);
-        const F got = shfl_f(kFull, is_x ? mf : me, is_x ? y : x);
         const uint32_t rl = xs(ws);
         const int lam = (rl & 1u) ? 1 : -1;
-        F c0 = zero_f<F>(), c1 = zero_f<F>();
-        bool o0 = false, o1 = false;
-        if (is_x) {  // x[e] += lam*sigma*y[e]
-          o0 = sadd<kF3>(me, sigma * lam > 0 ? got : zneg(got), c0);
-          o1 = sadd<kF3>(me, sigma * lam > 0 ? zneg(got) : got, c1);
-        } else if (is_y) {  // y[f] -= lam*x[f]
-          o0 = sadd<kF3>(mf, lam > 0 ? zneg(got) : got, c0);
-          o1 = sadd<kF3>(mf, lam > 0 ? got : zneg(got), c1);
-        }
         const uint32_t both = (1u << x) | (1u << y);
-        const bool ok0 = (__ballot_sync(kFull, o0) & both) == both;
-        const bool ok1 = (__ballot_sync(kFull, o1) & both) == both;
-        if (!ok0 && !ok1) continue;  // not ternary for either lambda: probe again
-        bool use1 = !ok0;
-        if constexpr (kF3) {
-          if ((sparse_lam || anneal_lam) && ok0 && ok1) {
-            const int d_me = (is_x || is_y) ? (znnz(c1) - znnz(c0)) : 0;
-            const int diff = __shfl_sync(kFull, d_me, x) + __shfl_sync(kFull, d_me, y);
-            if (!anneal_lam) {
-              if (diff < 0) use1 = true;
-            } else if (rank > best) {
-              if (diff < 0) use1 = true;
-            } else if (sparse_lam) {
-              if (diff > 0) use1 = true;
+        F best_nv = zero_f<F>(), best_got = zero_f<F>();
+        int best_oi = -1, best_d = 1 << 20;
+        const int n_orients = dual_orient ? 2 : 1;
+#pragma unroll 1
+        for (int oi = 0; oi < n_orients; ++oi) {
+          const F a_x = oi ? mf : me, a_y = oi ? me : mf;
+          const F g = shfl_f(kFull, (is_x ^ (oi != 0)) ? mf : me, is_x ? y : x);
+          F c0 = zero_f<F>(), c1 = zero_f<F>();
+          bool o0 = false, o1 = false;
+          if (is_x) {  // x[e] += lam*sigma*y[e]
+            o0 = sadd<kF3>(a_x, sigma * lam > 0 ? g : zneg(g), c0);
+            o1 = sadd<kF3>(a_x, sigma * lam > 0 ? zneg(g) : g, c1);
+          } else if (is_y) {  // y[f] -= lam*x[f]
+            o0 = sadd<kF3>(a_y, lam > 0 ? zneg(g) : g, c0);
+            o1 = sadd<kF3>(a_y, lam > 0 ? g : zneg(g), c1);
+          }
+          const bool ok0 = (__ballot_sync(kFull, o0) & both) == both;
+          const bool ok1 = (__ballot_sync(kFull, o1) & both) == both;
+          if (!ok0 && !ok1) continue;
+          bool use1 = !ok0;
+          if constexpr (kF3) {
+            if ((sparse_lam || anneal_lam) && ok0 && ok1) {
+              const int d_me = (is_x || is_y) ? (znnz(c1) - znnz(c0)) : 0;
+              const int diff = __shfl_sync(kFull, d_me, x) + __shfl_sync(kFull, d_me, y);
+              if (!anneal_lam) {
+                if (diff < 0) use1 = true;
+              } else if (rank > best) {
+                if (diff < 0) use1 = true;
+              } else if (sparse_lam) {
+                if (diff > 0) use1 = true;
+              }
             }
           }
+          const F cand_nv = use1 ? c1 : c0;
+          if (!dual_orient) {
+            best_oi = 0; best_nv = cand_nv; best_got = g;
+            break;
+          }
+          const int dm = is_x ? (znnz(cand_nv) - znnz(a_x)) : (is_y ? (znnz(cand_nv) - znnz(a_y)) : 0);
+          const int dd = __shfl_sync(kFull, dm, x) + __shfl_sync(kFull, dm, y);
+          bool take = best_oi < 0;
+          if (!take) {
+            if (!anneal_lam) take = dd < best_d;
+            else if (rank > best) take = dd < best_d;
+            else if (sparse_lam) take = dd > best_d;
+          }
+          if (take) { best_oi = oi; best_d = dd; best_nv = cand_nv; best_got = g; }
         }
-        const F nv = use1 ? c1 : c0;
+        if (best_oi < 0) continue;  // not ternary for either orientation/lambda: probe again
+        if (best_oi == 1) { const int tmp = e; e = f; f = tmp; }
+        const F nv = best_nv, got = best_got;
         if (is_x) t.set(s, e, nv);
         if (is_y) t.set(s, f, nv);
         ++cnt.flips;
@@ -1228,7 +1368,9 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       if (rank + 1 > best + slack) {
         reload();
       } else {
-        const int burst = (burst_plus && rank == best) ? (1 + static_cast<int>(below(ws, 4))) : 1;
+        const int burst = (big_burst && rank == best)
+                              ? (2 + static_cast<int>(below(ws, 7)))
+                              : ((burst_plus && rank == best) ? (1 + static_cast<int>(below(ws, 4))) : 1);
         bool ok = false;
         for (int b = 0; b < burst && rank + 1 <= best + slack; ++b) {
           if (do_plus()) ok = true;
@@ -1376,7 +1518,10 @@ void launch(const Handle* h, unsigned long long steps) {
 
 template <int S>
 void launch_zt(const Handle* h, unsigned long long steps) {
-  if (h->p.flags & kSmem) return run<uint64_t, S, true, false, true, true, false>(h, steps);
+  if (h->p.flags & kSmem) {
+    if (h->p.flags & kGroupReduce) return run<uint64_t, S, true, true, true, true, false>(h, steps);
+    return run<uint64_t, S, true, false, true, true, false>(h, steps);
+  }
   run<uint64_t, S, true, false, true, false, false>(h, steps);
 }
 
@@ -1476,8 +1621,8 @@ int fg_create(const FgParams* params, const uint64_t* start, uint32_t start_rank
     delete h;
     return 1;
   }
-  if (h->p.ring == 1 && (h->p.flags & 3u) != kSettle) {
-    snprintf(g_err, sizeof g_err, "ZT kernels are built with full settle only (--flags bit 0 set, bit 1 clear)");
+  if (h->p.ring == 1 && ((h->p.flags & kSettle) == 0 || ((h->p.flags & kGroupReduce) && !(h->p.flags & kSmem)))) {
+    snprintf(g_err, sizeof g_err, "ZT kernels require kSettle (bit 0); ZT group reductions (bit 1) also require kSmem (bit 3)");
     delete h;
     return 1;
   }
