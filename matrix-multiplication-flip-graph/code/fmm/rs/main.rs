@@ -484,6 +484,7 @@ fn main() {
         "block6-s40" => std::process::exit(structcheck::block6_s40_main(&args[2..])),
         "block8" => std::process::exit(structcheck::block8_main(&args[2..])),
         "block8-wide" => std::process::exit(structcheck::block8_wide_main(&args[2..])),
+        "st-tower" => std::process::exit(structcheck::st_tower_main(&args[2..])),
         "border" => std::process::exit(structcheck::border_main(&args[2..])),
         "mpl-to-f3" => std::process::exit(structcheck::mpl_to_f3_main(&args[2..])),
         "struct-symmetry" => std::process::exit(structcheck::symmetry_main(&args[2..])),
