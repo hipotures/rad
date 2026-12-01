@@ -68,7 +68,7 @@ struct HarvestQueue {
 impl Harvester {
     const PER_RANK: usize = 4000;
 
-    fn new(dir: std::path::PathBuf, threads: usize, budget: u64, hensel_rank: usize, ternary_only: bool) -> Self {
+    fn new(dir: std::path::PathBuf, threads: usize, budget: u64, hensel_rank: usize, ternary_only: bool, lift_targets: Vec<(Format, usize)>) -> Self {
         std::fs::create_dir_all(dir.join("lifted")).unwrap_or_else(|e| die(e.to_string()));
         std::fs::create_dir_all(dir.join("mod4")).unwrap_or_else(|e| die(e.to_string()));
         let log = Arc::new(Mutex::new(
@@ -77,9 +77,10 @@ impl Harvester {
         let shared = Arc::new((Mutex::new(HarvestQueue::default()), std::sync::Condvar::new()));
         let stats = Arc::new(Mutex::new([0u64; 7]));
         let tested_by_rank = Arc::new(Mutex::new(std::collections::BTreeMap::<usize, [u64; 4]>::new()));
+        let targets = Arc::new(lift_targets);
         let workers = (0..threads)
             .map(|_| {
-                let (shared, log, dir, stats, by_rank) = (shared.clone(), log.clone(), dir.clone(), stats.clone(), tested_by_rank.clone());
+                let (shared, log, dir, stats, by_rank, targets) = (shared.clone(), log.clone(), dir.clone(), stats.clone(), tested_by_rank.clone(), targets.clone());
                 std::thread::spawn(move || {
                     loop {
                         let (s, t) = {
@@ -140,55 +141,64 @@ impl Harvester {
                             e[3] += r.rational.is_some() as u64;
                             continue;
                         }
-                        let (gen4, r, hj) = if ternary_only {
-                            let r = fmm::lift::ternary_lift(&s, budget, fp);
-                            (r.mod4_consistent, r, "null".into())
-                        } else {
-                            let gen4 = fmm::lift::general_mod4(&s);
-                            // A ternary lift is a special 2-adic lift (d = sign bits on the support, 0
-                            // elsewhere), so failing the general mod-4 test rules it out as well.
-                            let r = if gen4 { fmm::lift::ternary_lift(&s, budget, fp) } else { fmm::lift::LiftReport::default() };
-                            let hj = if gen4 && s.rank() <= hensel_rank {
-                                let h = hensel_json(&s, Some(&dir.join("lifted")), &name);
-                                if h.starts_with("\"lifted") {
-                                    eprintln!("[{t:9.3}s] RATIONAL LIFT: {name} {h}");
-                                }
-                                h
+                        for &(tgt_fmt, max_r) in targets.iter() {
+                            if s.rank() > max_r {
+                                continue;
+                            }
+                            let t_tgt = Instant::now();
+                            let mut s2 = s.clone();
+                            s2.fmt = tgt_fmt;
+                            let name2 = format!("{tgt_fmt}_r{}_{fp:016x}", s2.rank());
+                            let (gen4, r, hj) = if ternary_only {
+                                let r = fmm::lift::ternary_lift(&s2, budget, fp);
+                                (r.mod4_consistent, r, "null".into())
                             } else {
-                                "null".into()
+                                let gen4 = fmm::lift::general_mod4(&s2);
+                                // A ternary lift is a special 2-adic lift (d = sign bits on the support, 0
+                                // elsewhere), so failing the general mod-4 test rules it out as well.
+                                let r = if gen4 { fmm::lift::ternary_lift(&s2, budget, fp) } else { fmm::lift::LiftReport::default() };
+                                let hj = if gen4 && s2.rank() <= hensel_rank {
+                                    let h = hensel_json(&s2, Some(&dir.join("lifted")), &name2);
+                                    if h.starts_with("\"lifted") {
+                                        eprintln!("[{t:9.3}s] RATIONAL LIFT: {name2} {h}");
+                                    }
+                                    h
+                                } else {
+                                    "null".into()
+                                };
+                                (gen4, r, hj)
                             };
-                            (gen4, r, hj)
-                        };
-                        if r.mod4_consistent || gen4 {
-                            std::fs::write(dir.join("mod4").join(format!("{name}.scheme.txt")), s.to_text(&name, "fmm gpu harvest"))
-                                .unwrap_or_else(|e| die(e.to_string()));
+                            if r.mod4_consistent || gen4 {
+                                std::fs::write(dir.join("mod4").join(format!("{name2}.scheme.txt")), s2.to_text(&name2, "fmm gpu harvest"))
+                                    .unwrap_or_else(|e| die(e.to_string()));
+                            }
+                            if let Some(z) = &r.lifted {
+                                eprintln!("[{t:9.3}s] LIFT: {name2} has a ternary lift over Z");
+                                std::fs::write(dir.join("lifted").join(format!("{name2}_zt.scheme.txt")), z.to_text(&format!("{name2}_zt"), "fmm gpu harvest + lift"))
+                                    .unwrap_or_else(|e| die(e.to_string()));
+                            }
+                            let line = format!(
+                                "{{\"t\":{t:.3},\"format\":\"{tgt_fmt}\",\"fingerprint\":\"{fp:016x}\",\"rank\":{},\"general_mod4\":{gen4},\"hensel\":{hj},\"ternary_mod4\":{},\"vars\":{},\"dim\":{},\"hard_positions\":{},\"best_violations\":{},\"exhaustive\":{},\"lifted\":{},\"lift_ms\":{:.1}}}\n",
+                                s2.rank(), r.mod4_consistent, r.vars, r.dim, r.hard_positions,
+                                if r.mod4_consistent { r.best_violations as i64 } else { -1 }, r.exhaustive, r.lifted.is_some(),
+                                t_tgt.elapsed().as_secs_f64() * 1e3
+                            );
+                            {
+                                use std::io::Write;
+                                log.lock().unwrap().write_all(line.as_bytes()).unwrap_or_else(|e| die(e.to_string()));
+                            }
+                            let mut st = stats.lock().unwrap();
+                            st[2] += 1;
+                            st[3] += gen4 as u64;
+                            st[4] += r.mod4_consistent as u64;
+                            st[5] += r.lifted.is_some() as u64;
+                            let mut br = by_rank.lock().unwrap();
+                            let e = br.entry(s2.rank()).or_insert([0u64; 4]);
+                            e[0] += 1;
+                            e[1] += gen4 as u64;
+                            e[2] += r.mod4_consistent as u64;
+                            e[3] += r.lifted.is_some() as u64;
                         }
-                        if let Some(z) = &r.lifted {
-                            eprintln!("[{t:9.3}s] LIFT: {name} has a ternary lift over Z");
-                            std::fs::write(dir.join("lifted").join(format!("{name}_zt.scheme.txt")), z.to_text(&format!("{name}_zt"), "fmm gpu harvest + lift"))
-                                .unwrap_or_else(|e| die(e.to_string()));
-                        }
-                        let line = format!(
-                            "{{\"t\":{t:.3},\"fingerprint\":\"{fp:016x}\",\"rank\":{},\"general_mod4\":{gen4},\"hensel\":{hj},\"ternary_mod4\":{},\"vars\":{},\"dim\":{},\"hard_positions\":{},\"best_violations\":{},\"exhaustive\":{},\"lifted\":{},\"lift_ms\":{:.1}}}\n",
-                            s.rank(), r.mod4_consistent, r.vars, r.dim, r.hard_positions,
-                            if r.mod4_consistent { r.best_violations as i64 } else { -1 }, r.exhaustive, r.lifted.is_some(),
-                            t1.elapsed().as_secs_f64() * 1e3
-                        );
-                        {
-                            use std::io::Write;
-                            log.lock().unwrap().write_all(line.as_bytes()).unwrap_or_else(|e| die(e.to_string()));
-                        }
-                        let mut st = stats.lock().unwrap();
-                        st[2] += 1;
-                        st[3] += gen4 as u64;
-                        st[4] += r.mod4_consistent as u64;
-                        st[5] += r.lifted.is_some() as u64;
-                        let mut br = by_rank.lock().unwrap();
-                        let e = br.entry(s.rank()).or_insert([0u64; 4]);
-                        e[0] += 1;
-                        e[1] += gen4 as u64;
-                        e[2] += r.mod4_consistent as u64;
-                        e[3] += r.lifted.is_some() as u64;
                     }
                 })
             })
@@ -299,6 +309,7 @@ struct Opts {
     lift_budget: u64,
     hensel_rank: usize,
     ternary_only: bool,
+    lift_as: Vec<(Format, Option<usize>)>,
     trace: Option<std::path::PathBuf>,
     trace_sample: usize,
 }
@@ -330,6 +341,7 @@ fn parse_opts(args: &[String]) -> Opts {
         lift_budget: 1 << 20,
         hensel_rank: 0,
         ternary_only: false,
+        lift_as: Vec::new(),
         trace: None,
         trace_sample: 32,
     };
@@ -365,6 +377,21 @@ fn parse_opts(args: &[String]) -> Opts {
             "--lift-budget" => o.lift_budget = num(val()),
             "--hensel-rank" => o.hensel_rank = num(val()) as usize,
             "--ternary-only" => o.ternary_only = true,
+            "--lift-as" => {
+                o.lift_as = val()
+                    .split(',')
+                    .filter(|p| !p.is_empty())
+                    .map(|p| {
+                        if let Some((fs, rs)) = p.split_once(':') {
+                            let fmt = Format::parse(fs).unwrap_or_else(|e| die(format!("--lift-as {fs}: {e}")));
+                            let max_r = rs.parse::<usize>().unwrap_or_else(|e| die(format!("--lift-as {p}: {e}")));
+                            (fmt, Some(max_r))
+                        } else {
+                            (Format::parse(p).unwrap_or_else(|e| die(format!("--lift-as {p}: {e}"))), None)
+                        }
+                    })
+                    .collect();
+            }
             "--ring" => o.ring = Ring::parse(&val()).unwrap_or_else(|e| die(e)),
             "--out" => o.out = Some(val().into()),
             "--trace" => o.trace = Some(val().into()),
@@ -781,12 +808,31 @@ fn gpu_main(args: &[String]) {
         "gpu: ring {} format {} start rank {} walks {} slots {} probes {} plateau {} plus-denom {} slack {} flags {} target {} seed {:#x}",
         start.ring.name(), start.fmt, start.rank(), o.walks, g.slots, p.probes, p.plateau, p.plus_denom, p.slack, p.flags, p.target, p.seed
     );
-    let harvester = (o.harvest > 0).then(|| {
+    let lift_targets: Vec<(Format, usize)> = if o.lift_as.is_empty() {
+        vec![(start.fmt, o.harvest)]
+    } else {
+        if start.ring != Ring::F2 {
+            die("--lift-as is only supported for F2 searches");
+        }
+        o.lift_as
+            .iter()
+            .map(|&(fmt, opt_r)| {
+                let mut probe = start.clone();
+                probe.fmt = fmt;
+                if let Err(e) = probe.verify() {
+                    die(format!("--lift-as {fmt}: start scheme is not a valid F2 scheme for {fmt}: {e}"));
+                }
+                (fmt, opt_r.unwrap_or(o.harvest))
+            })
+            .collect()
+    };
+    let harvest_cap = lift_targets.iter().map(|&(_, r)| r).max().unwrap_or(o.harvest).max(o.harvest);
+    let harvester = (harvest_cap > 0).then(|| {
         if start.ring == Ring::ZT {
             die("--harvest needs an F2 or F3 search");
         }
         let dir = o.out.clone().unwrap_or_else(|| die("--harvest needs --out DIR"));
-        Harvester::new(dir, o.lift_threads, o.lift_budget, o.hensel_rank, o.ternary_only)
+        Harvester::new(dir, o.lift_threads, o.lift_budget, o.hensel_rank, o.ternary_only, lift_targets)
     });
     let mut seen = std::collections::HashSet::new();
     let mut stopped = false;
@@ -864,7 +910,7 @@ fn gpu_main(args: &[String]) {
         {
             for sch in g.all_schemes(false).unwrap_or_else(|e| die(e)) {
                 let fp = sch.fingerprint();
-                if sch.rank() <= o.harvest && !seen.contains(&fp) && h.submit(sch, t0.elapsed().as_secs_f64()) {
+                if sch.rank() <= harvest_cap && !seen.contains(&fp) && h.submit(sch, t0.elapsed().as_secs_f64()) {
                     seen.insert(fp);
                 }
             }
@@ -883,7 +929,7 @@ fn gpu_main(args: &[String]) {
             let el = t0.elapsed().as_secs_f64();
             eprintln!("[{el:9.3}s] walk {}: rank {best} (verified)", r.best_walk);
             if let Some(h) = &harvester
-                && best <= o.harvest
+                && best <= harvest_cap
                 && seen.insert(s.fingerprint())
             {
                 // Make sure every new best scheme is lift-tested, even between harvest launches.
