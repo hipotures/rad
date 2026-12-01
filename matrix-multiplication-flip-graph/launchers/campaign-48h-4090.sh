@@ -216,8 +216,8 @@ seed_best() {
 
 log "Seeding baseline best schemes into $OUT/best/ ..."
 seed_best st 10 "$RES/st10_r334_q.scheme.txt"
-seed_best kt 10 "$RES/kt10_r326_z.scheme.txt"
-seed_best wt 10 "$RES/wt10_r356_q.scheme.txt"
+seed_best kt 10 "$RES/kt10_r322_q.scheme.txt"
+seed_best wt 10 "$RES/wt10_r355_q.scheme.txt"
 seed_best st 9  "$RES/st9_r253_q.scheme.txt"
 seed_best wt 9  "$RES/wt9_r265_q.scheme.txt"
 seed_best kt 9  "$RES/kt9_r243_q.scheme.txt"
