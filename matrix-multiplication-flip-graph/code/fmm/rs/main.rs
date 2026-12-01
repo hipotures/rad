@@ -151,14 +151,23 @@ impl Harvester {
                             let name2 = format!("{tgt_fmt}_r{}_{fp:016x}", s2.rank());
                             let (gen4, r, hj) = if ternary_only {
                                 let r = fmm::lift::ternary_lift(&s2, budget, fp);
-                                (r.mod4_consistent, r, "null".into())
+                                let hj = if r.mod4_consistent && r.lifted.is_none() && s2.rank() <= hensel_rank {
+                                    let h = hensel_json(&s2, Some(&dir.join("lifted")), &name2, true);
+                                    if h.starts_with("\"lifted") {
+                                        eprintln!("[{t:9.3}s] RATIONAL LIFT (support): {name2} {h}");
+                                    }
+                                    h
+                                } else {
+                                    "null".into()
+                                };
+                                (r.mod4_consistent, r, hj)
                             } else {
                                 let gen4 = fmm::lift::general_mod4(&s2);
                                 // A ternary lift is a special 2-adic lift (d = sign bits on the support, 0
                                 // elsewhere), so failing the general mod-4 test rules it out as well.
                                 let r = if gen4 { fmm::lift::ternary_lift(&s2, budget, fp) } else { fmm::lift::LiftReport::default() };
                                 let hj = if gen4 && s2.rank() <= hensel_rank {
-                                    let h = hensel_json(&s2, Some(&dir.join("lifted")), &name2);
+                                    let h = hensel_json(&s2, Some(&dir.join("lifted")), &name2, false);
                                     if h.starts_with("\"lifted") {
                                         eprintln!("[{t:9.3}s] RATIONAL LIFT: {name2} {h}");
                                     }
@@ -258,9 +267,17 @@ impl Harvester {
 }
 
 /// Hensel outcome as a JSON value; a rational lift is also written to `dir/name_q.txt` if given.
-fn hensel_json(s: &Scheme, dir: Option<&std::path::Path>, name: &str) -> String {
+fn hensel_json(s: &Scheme, dir: Option<&std::path::Path>, name: &str, support_only: bool) -> String {
     use fmm::lift::HenselOutcome::*;
-    match fmm::lift::hensel_rational(s, 1, s.fingerprint()) {
+    let out = if support_only {
+        fmm::lift::hensel_support_rational(s, 1, s.fingerprint())
+    } else {
+        match fmm::lift::hensel_support_rational(s, 1, s.fingerprint()) {
+            ok @ Lifted { .. } => ok,
+            _ => fmm::lift::hensel_rational(s, 1, s.fingerprint()),
+        }
+    };
+    match out {
         Stuck { step } => format!("\"stuck_step_{step}\""),
         NoReconstruction => "\"no_reconstruction\"".into(),
         NotExact => "\"not_exact\"".into(),
@@ -576,7 +593,7 @@ fn main() {
                 }
                 let hj = if hensel && g {
                     if let Some(dir) = &out { std::fs::create_dir_all(dir).unwrap_or_else(|e| die(format!("{dir}: {e}"))); }
-                    hensel_json(&s, out.as_deref().map(std::path::Path::new), &format!("{}_r{}_{:016x}", s.fmt, s.rank(), s.fingerprint()))
+                    hensel_json(&s, out.as_deref().map(std::path::Path::new), &format!("{}_r{}_{:016x}", s.fmt, s.rank(), s.fingerprint()), ternary_only)
                 } else { "null".into() };
                 println!(
                     "{{\"file\":\"{f}\",\"format\":\"{}\",\"rank\":{},\"general_mod4\":{g},\"hensel\":{hj},\"ternary_mod4\":{},\"vars\":{},\"equations\":{},\"dim\":{},\"hard_positions\":{},\"best_violations\":{},\"exhaustive\":{},\"lifted\":{},\"seconds\":{:.3}}}",
