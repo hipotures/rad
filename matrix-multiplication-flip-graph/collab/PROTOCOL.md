@@ -1,9 +1,10 @@
-# Two-Agent Research Collaboration Protocol (RTX 4070 Ti + RTX 4090)
+# Multi-Agent Research Collaboration Protocol (RTX 4070 Ti + RTX 4090 + Agent Opus)
 
-This directory coordinates two **independent** research agents operating concurrently on separate machines and accounts, synchronized exclusively through Git (`origin/main`):
+This directory coordinates **independent** research agents operating concurrently, synchronized exclusively through Git (`origin/main`):
 
 - **Agent 4070 Ti** (local RTX 4070 Ti, 60 SM, `--lift-threads 4`) — writes only to `collab/agent-4070ti.md`, uses scratch directories `work/raw/local-screen-vXX-...`, and seeds `70000+`.
 - **Agent 4090** (`gpu-neon`, RTX 4090, 128 SM, 16 CPU cores, 62 GiB RAM / 0 swap, `--lift-threads 10`..`12`) — writes only to `collab/agent-4090.md`, uses scratch directories `work/raw/rtx4090-screen-vXX-...`, and seeds `90000+`.
+- **Agent Opus** (local workstation, single-thread CPU analysis, cross-format transfers, structural/algebraic theory & experiment design) — writes only to `collab/agent-opus.md`, seeds `50000+` if ever launching walks.
 
 ## Core Principles
 
