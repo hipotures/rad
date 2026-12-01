@@ -43,6 +43,7 @@ use std::time::Instant;
 
 mod octlift;
 mod octlm;
+mod orbit;
 mod structcheck;
 
 /// Background ternary-lift testing of harvested F2 schemes. Lower ranks are tested first; each rank
@@ -510,6 +511,7 @@ fn main() {
         "koszul-bound" => std::process::exit(structcheck::koszul_main(&args[2..])),
         "lift-oct" => std::process::exit(octlift::main(&args[2..])),
         "oct-lm" => std::process::exit(octlm::main(&args[2..])),
+        "orbit-walk" => std::process::exit(orbit::main(&args[2..])),
         "lift-f3" => {
             let (mut out_dir, mut files) = (None::<String>, Vec::new());
             let mut i = 2;
