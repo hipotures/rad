@@ -11,7 +11,8 @@
 //! walk/bench options: --threads N (default 4) --seconds S --target R --probes K
 //!   --plateau L --slack S --seed X --out DIR (walk/gpu: improvements are written there)
 //! gpu options: --walks W (default 4096) --plus-denom N (0 = off) --launch-steps N (steps per
-//!   walk per kernel launch, default 200000); --plateau 0 disables plateau-triggered plus;
+//!   walk per kernel launch, default 200000; --launch-ramp N starts at N steps and grows 1.25x per
+//!   launch up to --launch-steps); --plateau 0 disables plateau-triggered plus;
 //!   --ring F2|ZT|F3 (naive start in that ring; a start file carries its own field=);
 //!   --launches N: stop after N kernel launches (deterministic runs for A/B identity checks);
 //!   --flags F: bit 0 full settle after every move (default 1), bit 1 group reductions, bit 2
@@ -27,6 +28,12 @@
 //!   workers (budget --lift-budget); one JSON line per scheme in OUT/lift.jsonl, lifts in OUT/lifted/.
 //!   --hensel-rank H: schemes of rank <= H that pass the general mod-4 test also get a full Hensel
 //!   lift with rational reconstruction (exact rational lifts written as OUT/lifted/*_q.txt).
+//!   --trace FILE: search-history JSONL for visualisation. One "start" line, then after every
+//!   launch a "d" line per walk whose best rank dropped (t, launch l, walk w, from, r, nnz of its
+//!   best scheme), a "c" line per pool copy (walk w restarted from walk src at rank r) and, for the
+//!   first --trace-sample walks (default 32), a "p" line with the rank and nnz of the current
+//!   scheme, plus the best scheme itself ("s", rows joined by semicolons) on every drop; "end"
+//!   closes the file.
 
 use fmm::scheme::{Format, Ring, Scheme, Term};
 use fmm::walk::{WalkParams, WalkStats, Walker};
@@ -273,6 +280,7 @@ struct Opts {
     walks: u32,
     plus_denom: u32,
     launch_steps: u64,
+    launch_ramp: u64,
     max_launches: u64,
     flags: u32,
     pool_delta: usize,
@@ -284,6 +292,8 @@ struct Opts {
     lift_threads: usize,
     lift_budget: u64,
     hensel_rank: usize,
+    trace: Option<std::path::PathBuf>,
+    trace_sample: usize,
 }
 
 fn parse_opts(args: &[String]) -> Opts {
@@ -300,6 +310,7 @@ fn parse_opts(args: &[String]) -> Opts {
         walks: 4096,
         plus_denom: 0,
         launch_steps: 200_000,
+        launch_ramp: 0,
         max_launches: 0,
         flags: 1,
         pool_delta: 0,
@@ -311,6 +322,8 @@ fn parse_opts(args: &[String]) -> Opts {
         lift_threads: 4,
         lift_budget: 1 << 20,
         hensel_rank: 0,
+        trace: None,
+        trace_sample: 32,
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -332,6 +345,7 @@ fn parse_opts(args: &[String]) -> Opts {
             "--walks" => o.walks = num(val()) as u32,
             "--plus-denom" => o.plus_denom = num(val()) as u32,
             "--launch-steps" => o.launch_steps = num(val()),
+            "--launch-ramp" => o.launch_ramp = num(val()),
             "--launches" => o.max_launches = num(val()),
             "--flags" => o.flags = num(val()) as u32,
             "--pool-delta" => o.pool_delta = num(val()) as usize,
@@ -344,6 +358,8 @@ fn parse_opts(args: &[String]) -> Opts {
             "--hensel-rank" => o.hensel_rank = num(val()) as usize,
             "--ring" => o.ring = Ring::parse(&val()).unwrap_or_else(|e| die(e)),
             "--out" => o.out = Some(val().into()),
+            "--trace" => o.trace = Some(val().into()),
+            "--trace-sample" => o.trace_sample = num(val()) as usize,
             "--start" => o.start = Some(val()),
             "--format" => o.format = Some(Format::parse(&val()).unwrap_or_else(|e| die(e))),
             _ => die(format!("unknown option {a}")),
@@ -680,6 +696,46 @@ fn main() {
     }
 }
 
+/// Number of nonzero coefficients of a scheme (F2: set bits; ZT/F3: +1 and -1 entries).
+#[cfg(feature = "gpu")]
+fn scheme_nnz(s: &Scheme) -> u32 {
+    let mut n = 0;
+    for (i, t) in s.terms.iter().enumerate() {
+        for c in 0..3 {
+            n += (t[c] | s.neg.get(i).map_or(0, |m| m[c])).count_ones();
+        }
+    }
+    n
+}
+
+/// Factor rows of a scheme in the scheme-file notation, joined by ';' (for --trace).
+#[cfg(feature = "gpu")]
+fn scheme_rows(s: &Scheme) -> String {
+    let text = s.to_text("trace", "trace");
+    let rows: Vec<&str> = text
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.starts_with("shape="))
+        .map(|l| l.split_once(": ").map_or(l, |x| x.1))
+        .collect();
+    rows.join(";")
+}
+
+/// Search-history writer for `fmm gpu --trace` (format in the module documentation).
+#[cfg(feature = "gpu")]
+struct Trace {
+    w: std::io::BufWriter<std::fs::File>,
+    prev: Vec<i32>,
+    sample: usize,
+}
+
+#[cfg(feature = "gpu")]
+impl Trace {
+    fn line(&mut self, s: String) {
+        use std::io::Write;
+        writeln!(self.w, "{s}").unwrap_or_else(|e| die(format!("trace: {e}")));
+    }
+}
+
 #[cfg(feature = "gpu")]
 fn gpu_main(args: &[String]) {
     use fmm::gpu::{GpuParams, GpuSearch};
@@ -726,9 +782,40 @@ fn gpu_main(args: &[String]) {
     let mut time_to_target = None;
     let mut pool_rng = fmm::rng::Rng::new(o.seed ^ 0x9001);
     let mut pool_copies = 0u64;
+    let mut trace = o.trace.as_ref().map(|path| {
+        let f = std::fs::File::create(path).unwrap_or_else(|e| die(format!("{}: {e}", path.display())));
+        let mut t = Trace { w: std::io::BufWriter::new(f), prev: vec![start.rank() as i32; o.walks as usize], sample: o.trace_sample };
+        t.line(format!(
+            r#"{{"k":"start","format":"{}","ring":"{}","rank":{},"nnz":{},"walks":{},"sample":{},"seed":{},"flags":{},"probes":{},"slack":{},"plateau":{},"plus_denom":{},"pool_delta":{},"pool_every":{},"islands":{},"launch_steps":{},"launch_ramp":{},"s":"{}"}}"#,
+            start.fmt, start.ring.name(), start.rank(), scheme_nnz(&start), o.walks, o.trace_sample, o.seed, p.flags, p.probes, p.slack,
+            p.plateau, p.plus_denom, o.pool_delta, o.pool_every, o.islands, o.launch_steps, o.launch_ramp, scheme_rows(&start)
+        ));
+        t
+    });
     loop {
-        let r = g.step(o.launch_steps).unwrap_or_else(|e| die(format!("gpu step: {e}")));
+        let steps = if o.launch_ramp > 0 { ((o.launch_ramp as f64) * 1.25f64.powi(launches.min(200) as i32)).min(o.launch_steps as f64) as u64 } else { o.launch_steps };
+        let r = g.step(steps).unwrap_or_else(|e| die(format!("gpu step: {e}")));
         launches += 1;
+        if let Some(tr) = trace.as_mut() {
+            let el = t0.elapsed().as_secs_f64();
+            let br = g.best_ranks().unwrap_or_else(|e| die(e));
+            let drops: Vec<usize> = (0..br.len()).filter(|&w| br[w] < tr.prev[w]).collect();
+            if !drops.is_empty() {
+                let bs = g.all_schemes(true).unwrap_or_else(|e| die(e));
+                for &w in &drops {
+                    let rows = if w < tr.sample { format!(r#","s":"{}""#, scheme_rows(&bs[w])) } else { String::new() };
+                    let from = tr.prev[w];
+                    tr.line(format!(r#"{{"k":"d","t":{el:.3},"l":{launches},"w":{w},"from":{from},"r":{},"nnz":{}{rows}}}"#, br[w], scheme_nnz(&bs[w])));
+                }
+            }
+            if tr.sample > 0 {
+                let cur = g.all_schemes(false).unwrap_or_else(|e| die(e));
+                for (w, s) in cur.iter().enumerate().take(tr.sample) {
+                    tr.line(format!(r#"{{"k":"p","t":{el:.3},"l":{launches},"w":{w},"r":{},"nnz":{}}}"#, s.rank(), scheme_nnz(s)));
+                }
+            }
+            tr.prev = br;
+        }
         if o.pool_delta > 0 && launches % o.pool_every == 0 {
             let br = g.best_ranks().unwrap_or_else(|e| die(e));
             let n = br.len();
@@ -747,6 +834,14 @@ fn gpu_main(args: &[String]) {
             }
             pool_copies += pairs.len() as u64;
             g.copy_walks(&pairs).unwrap_or_else(|e| die(e));
+            if let Some(tr) = trace.as_mut() {
+                let el = t0.elapsed().as_secs_f64();
+                for &(d, s) in &pairs {
+                    let r = br[s as usize];
+                    tr.line(format!(r#"{{"k":"c","t":{el:.3},"l":{launches},"w":{d},"src":{s},"r":{r}}}"#));
+                    tr.prev[d as usize] = r;
+                }
+            }
         }
         if let Some(h) = &harvester
             && launches % o.harvest_every == 0
@@ -797,6 +892,11 @@ fn gpu_main(args: &[String]) {
             stopped = true;
             break;
         }
+    }
+    if let Some(mut tr) = trace {
+        use std::io::Write;
+        tr.line(format!(r#"{{"k":"end","t":{:.3},"l":{launches},"best":{best}}}"#, t0.elapsed().as_secs_f64()));
+        tr.w.flush().unwrap_or_else(|e| die(format!("trace: {e}")));
     }
     let harvest_json = harvester.map_or(String::new(), |h| h.finish(best));
     let el = t0.elapsed().as_secs_f64();

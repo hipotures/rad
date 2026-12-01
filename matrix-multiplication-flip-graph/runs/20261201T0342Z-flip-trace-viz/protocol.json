@@ -1,0 +1,17 @@
+{
+  "run_id": "20261201T0342Z-flip-trace-viz",
+  "purpose": "Record the full history of a GPU flip-graph search (per-walk rank drops, pool restarts, sampled current-state rank/nnz) so the search can be drawn as a growing radial tree, and test it on sw4 over Z_T from the naive scheme to the record rank 33.",
+  "tool": "fmm gpu --trace FILE [--trace-sample K] [--launch-ramp N] (code/fmm/rs/main.rs, added in this run); trace format documented in the module header of main.rs",
+  "build": "source code/env.sh; cd code/fmm; cargo build --release (CUDA 13.4.3 topic-local toolkit, sm_89), RTX 4070 Ti, local, one GPU job at a time, each <= 100 s",
+  "fixed_settings": "--ring ZT --format sw4 --flags 29 --islands 8 --probes 32 --slack 8 --plus-denom 0 --walks 4096 --target 33 (settings of the published sw4 rank-33 record run, runs/20261129T1003Z-structured-formats-n6/report.md)",
+  "attempts": [
+    {"name": "sw4-nopool", "extra": "--seconds 60 --seed 1", "note": "default 200000 steps per launch: the descent 64 -> 35 falls inside the first launch, too coarse"},
+    {"name": "sw4-pool", "extra": "--seconds 60 --seed 1 --pool-delta 2 --pool-every 5", "note": "same coarseness"},
+    {"name": "sw4-pool-ls2k-s1..s3", "extra": "--seconds 75 --seed 1..3 --pool-delta 2 --pool-every 50 --launch-steps 2000", "note": "fine time resolution but per-launch trace readback cut throughput; best 34-35"},
+    {"name": "sw4-ramp-s1..s4", "extra": "--seconds 60 --seed 1..4 --pool-delta 2 --pool-every 5 --launch-ramp 500", "note": "launch steps 500 growing 1.25x per launch up to 200000; s1 reached 33 at 45.438 s"}
+  ],
+  "selected_trace": {"name": "sw4-ramp-s1", "local_path": "work/raw/flip-trace/sw4-ramp-s1/trace.jsonl", "bytes": 3198573, "sha256": "83d4d9ffad8aea23d926202242d1a8fb3e8e0ee9b43359890b33c9c650755477"},
+  "evidence": "evidence/20261201T0342Z-flip-trace (gzip copies of every trace, summary and event log, and the improvement schemes of all attempts; archive-manifest.jsonl.gz)",
+  "verification": "fmm verify-struct sw 4 results/sw4_r33_cb48b42e4e43fd78.scheme.txt -> mismatches=0 nnz=326; cargo test --release: 25 passed",
+  "seeds": "1..4 as listed (GPU runs are not bit-reproducible across launch timing: pool copies depend on launch boundaries)"
+}
