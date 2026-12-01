@@ -217,6 +217,18 @@
    "sha256": "6cf3c9000418cf1d415713a25953f07e29e810877bf7be04c7d284080268bbe1",
    "tracked": false,
    "recovery": "gh api repos/solven-eu/matmulcatalog/contents/<file>?ref=<revision> -H 'Accept: application/vnd.github.raw'; converted with code/import_perminov.py --f2"
+  },
+  {
+   "id": "mmc-4x4x4-r48-dps2025",
+   "path": "work/inputs/4x4x4-r48-dps2025.json",
+   "role": "Exact <4,4,4> rank-48 scheme over Z[1/2] (den <= 8) by Dumas-Pernet-Sedoglavic (arXiv:2506.13242), used via fmm block8-wide --g4 to construct ug8=232, gt8=232, ul8=170 over Z[1/2]",
+   "source": "https://github.com/solven-eu/matmulcatalog",
+   "file": "src/main/resources/schemes/known/section4/4x4x4-r48-dumas_pernet_sedoglavic_2025-929db4e.json",
+   "revision": "714257e282ed29eac61985f9f64297c89456d40a",
+   "bytes": 25958,
+   "sha256": "4623fdb32a4af5f564c38ee03918f9e4ca94cada4af2b69dd2db4fb3d8488c44",
+   "tracked": false,
+   "recovery": "gh api repos/solven-eu/matmulcatalog/contents/<file>?ref=<revision> --jq '.content' | base64 -d > work/inputs/4x4x4-r48-dps2025.json"
   }
  ]
 }
