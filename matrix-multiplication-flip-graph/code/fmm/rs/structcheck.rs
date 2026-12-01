@@ -1770,6 +1770,94 @@ pub fn block8_wide_main(args: &[String]) -> i32 {
 ///      v_k = row k of L^{-T}, we have sum_k u_k v_k^T = I_N and the half-step tail
 ///        T_s = (1/2) u_s v_s^T + sum_{k > s} u_k v_k^T
 ///      satisfies (T_s)_{a,b} = 0 for all a < s < b, giving an exact rank-N decomposition for every row r.
+fn st_tower_terms(n: usize) -> Vec<[Vec<Q>; 3]> {
+    let d = n * (n + 1) / 2;
+    let sym = |i: usize, j: usize| sym_idx(n, i, j);
+    let sign = |e: usize| -> i128 { if e % 2 == 0 { 1 } else { -1 } };
+    let q_int = |v: i128| Q::new(v, 1);
+    let q_half = |num: i128| Q::new(num, 2);
+
+    let mut terms: Vec<[Vec<Q>; 3]> =
+        Vec::with_capacity(n * n + n * n.saturating_sub(1) * n.saturating_sub(2) / 6);
+
+    // 1. N^2 row-staircase terms P_{r,k} (0 <= r, k < N)
+    for r in 0..n {
+        for k in 0..n {
+            let mut a = vec![Q::ZERO; d];
+            let mut b = vec![Q::ZERO; d];
+            let mut c = vec![Q::ZERO; d];
+            for t in 0..k {
+                a[sym(r, t)] = q_int(2);
+            }
+            a[sym(r, k)] = q_int(1);
+            b[sym(r, k)] = q_int(1);
+            for t in (k + 1)..n {
+                b[sym(r, t)] = q_int(2 * sign(t - k));
+            }
+            if k == r {
+                c[sym(r, r)] = q_int(1);
+            } else if k > r {
+                for s in r..k {
+                    c[sym(r, s)] = q_int(1);
+                }
+                c[sym(r, k)] = q_half(1);
+            } else {
+                c[sym(k, r)] = q_half(sign(r - k));
+                for s in (k + 1)..=r {
+                    c[sym(s, r)] = q_int(sign(r - s));
+                }
+            }
+            terms.push([a, b, c]);
+        }
+    }
+
+    // 2. C(N, 3) triple terms T_{i,j,k} (0 <= i < j < k < N)
+    for i in 0..n {
+        for j in (i + 1)..n {
+            for k in (j + 1)..n {
+                let mut a = vec![Q::ZERO; d];
+                let mut b = vec![Q::ZERO; d];
+                let mut c = vec![Q::ZERO; d];
+                let s1 = sign(k - j - 1);
+                let s2 = sign(k - j);
+                a[sym(i, k)] = q_int(1);
+                a[sym(i, j)] = q_int(s1);
+                b[sym(j, k)] = q_int(1);
+                b[sym(i, k)] = q_int(-1);
+                c[sym(i, j)] = q_int(1);
+                c[sym(i, k)] = q_int(s1);
+                c[sym(j, k)] = q_int(s2);
+                terms.push([a, b, c]);
+            }
+        }
+    }
+    terms
+}
+
+fn verify_exact_q(op: &str, n: usize, terms: &[[Vec<Q>; 3]]) -> Result<(), String> {
+    let want = build(op, n)?;
+    let mut got: HashMap<(usize, usize, usize), Q> = HashMap::new();
+    for [a, b, c] in terms {
+        let ia: Vec<(usize, Q)> = a.iter().enumerate().filter(|(_, q)| q.n != 0).map(|(i, &q)| (i, q)).collect();
+        let ib: Vec<(usize, Q)> = b.iter().enumerate().filter(|(_, q)| q.n != 0).map(|(i, &q)| (i, q)).collect();
+        let ic: Vec<(usize, Q)> = c.iter().enumerate().filter(|(_, q)| q.n != 0).map(|(i, &q)| (i, q)).collect();
+        for &(x, vx) in &ia {
+            for &(y, vy) in &ib {
+                let xy = vx * vy;
+                for &(z, vz) in &ic {
+                    let e = got.entry((x, y, z)).or_insert(Q::ZERO);
+                    *e = *e + xy * vz;
+                }
+            }
+        }
+    }
+    got.retain(|_, v| v.n != 0);
+    if got != want {
+        return Err(format!("{op}{n} exact Q verification failed!"));
+    }
+    Ok(())
+}
+
 pub fn st_tower_main(args: &[String]) -> i32 {
     let [n_str] = args else {
         eprintln!("usage: fmm st-tower N");
@@ -1780,87 +1868,8 @@ pub fn st_tower_main(args: &[String]) -> i32 {
         if n < 1 {
             return Err("N must be >= 1".into());
         }
-        let d = n * (n + 1) / 2;
-        let sym = |i: usize, j: usize| sym_idx(n, i, j);
-        let sign = |e: usize| -> i128 { if e % 2 == 0 { 1 } else { -1 } };
-        let q_int = |v: i128| Q::new(v, 1);
-        let q_half = |num: i128| Q::new(num, 2);
-
-        let mut terms: Vec<[Vec<Q>; 3]> = Vec::with_capacity(n * n + n * n.saturating_sub(1) * n.saturating_sub(2) / 6);
-
-        // 1. N^2 row-staircase terms P_{r,k} (0 <= r, k < N)
-        for r in 0..n {
-            for k in 0..n {
-                let mut a = vec![Q::ZERO; d];
-                let mut b = vec![Q::ZERO; d];
-                let mut c = vec![Q::ZERO; d];
-                for t in 0..k {
-                    a[sym(r, t)] = q_int(2);
-                }
-                a[sym(r, k)] = q_int(1);
-                b[sym(r, k)] = q_int(1);
-                for t in (k + 1)..n {
-                    b[sym(r, t)] = q_int(2 * sign(t - k));
-                }
-                if k == r {
-                    c[sym(r, r)] = q_int(1);
-                } else if k > r {
-                    for s in r..k {
-                        c[sym(r, s)] = q_int(1);
-                    }
-                    c[sym(r, k)] = q_half(1);
-                } else {
-                    c[sym(k, r)] = q_half(sign(r - k));
-                    for s in (k + 1)..=r {
-                        c[sym(s, r)] = q_int(sign(r - s));
-                    }
-                }
-                terms.push([a, b, c]);
-            }
-        }
-
-        // 2. C(N, 3) triple terms T_{i,j,k} (0 <= i < j < k < N)
-        for i in 0..n {
-            for j in (i + 1)..n {
-                for k in (j + 1)..n {
-                    let mut a = vec![Q::ZERO; d];
-                    let mut b = vec![Q::ZERO; d];
-                    let mut c = vec![Q::ZERO; d];
-                    let s1 = sign(k - j - 1);
-                    let s2 = sign(k - j);
-                    a[sym(i, k)] = q_int(1);
-                    a[sym(i, j)] = q_int(s1);
-                    b[sym(j, k)] = q_int(1);
-                    b[sym(i, k)] = q_int(-1);
-                    c[sym(i, j)] = q_int(1);
-                    c[sym(i, k)] = q_int(s1);
-                    c[sym(j, k)] = q_int(s2);
-                    terms.push([a, b, c]);
-                }
-            }
-        }
-
-        let want = build("st", n)?;
-        let mut got: HashMap<(usize, usize, usize), Q> = HashMap::new();
-        for [a, b, c] in &terms {
-            let ia: Vec<(usize, Q)> = a.iter().enumerate().filter(|(_, q)| q.n != 0).map(|(i, &q)| (i, q)).collect();
-            let ib: Vec<(usize, Q)> = b.iter().enumerate().filter(|(_, q)| q.n != 0).map(|(i, &q)| (i, q)).collect();
-            let ic: Vec<(usize, Q)> = c.iter().enumerate().filter(|(_, q)| q.n != 0).map(|(i, &q)| (i, q)).collect();
-            for &(x, vx) in &ia {
-                for &(y, vy) in &ib {
-                    let xy = vx * vy;
-                    for &(z, vz) in &ic {
-                        let e = got.entry((x, y, z)).or_insert(Q::ZERO);
-                        *e = *e + xy * vz;
-                    }
-                }
-            }
-        }
-        got.retain(|_, v| v.n != 0);
-        if got != want {
-            return Err(format!("st-tower {n}: exact Q verification failed!"));
-        }
-
+        let terms = st_tower_terms(n);
+        verify_exact_q("st", n, &terms)?;
         let mut s = format!(
             "# name=st{n}_r{}_q\n# rank={}\n# field=Q\n# ring=Z[1/2]\n# source=fmm st-tower {n} (closed-form C(n+2,3) = n^2 + C(n,3) over Z[1/2], den<=2)\nshape=st{n}\n",
             terms.len(),
@@ -1877,6 +1886,75 @@ pub fn st_tower_main(args: &[String]) -> i32 {
     match run() {
         Ok(s) => { print!("{s}"); 0 }
         Err(e) => { eprintln!("st-tower: {e}"); 2 }
+    }
+}
+
+/// `fmm ss-tower N`: explicit closed-form rank 2*C(N+2, 3) - N bilinear algorithm for full symmetric
+/// matrix multiplication `ss_N` (A*B, A and B symmetric, all N^2 outputs) over Z[1/2] (den <= 2).
+/// Combines `st-tower(A, B)` for upper triangle + diagonal (C(N+2,3) terms) with `st-tower(B, A)`
+/// for strict lower triangle (dropping the N pure-diagonal P_{r,r} terms).
+pub fn ss_tower_main(args: &[String]) -> i32 {
+    let [n_str] = args else {
+        eprintln!("usage: fmm ss-tower N");
+        return 2;
+    };
+    let run = || -> Result<String, String> {
+        let n: usize = n_str.parse().map_err(|_| format!("invalid N: {n_str:?}"))?;
+        if n < 1 {
+            return Err("N must be >= 1".into());
+        }
+        let st = st_tower_terms(n);
+        let mut terms: Vec<[Vec<Q>; 3]> = Vec::with_capacity(2 * st.len() - n);
+
+        // Upper triangle + diagonal: st_tower(A, B) into C[i*n + j] for i <= j
+        for [a, b, c_sym] in &st {
+            let mut c = vec![Q::ZERO; n * n];
+            let mut p = 0;
+            for i in 0..n {
+                for j in i..n {
+                    c[i * n + j] = c_sym[p];
+                    p += 1;
+                }
+            }
+            terms.push([a.clone(), b.clone(), c]);
+        }
+
+        // Strict lower triangle: st_tower(B, A) into C[j*n + i] for i < j (skipping pure-diagonal terms)
+        for [a, b, c_sym] in &st {
+            let mut c = vec![Q::ZERO; n * n];
+            let mut p = 0;
+            let mut alive = false;
+            for i in 0..n {
+                for j in i..n {
+                    if i < j && c_sym[p].n != 0 {
+                        c[j * n + i] = c_sym[p];
+                        alive = true;
+                    }
+                    p += 1;
+                }
+            }
+            if alive {
+                terms.push([b.clone(), a.clone(), c]);
+            }
+        }
+
+        verify_exact_q("ss", n, &terms)?;
+        let mut s = format!(
+            "# name=ss{n}_r{}_q\n# rank={}\n# field=Q\n# ring=Z[1/2]\n# source=fmm ss-tower {n} (closed-form 2*C(n+2,3)-n over Z[1/2], den<=2)\nshape=ss{n}\n",
+            terms.len(),
+            terms.len()
+        );
+        let fmt_vec = |v: &Vec<Q>| -> String {
+            v.iter().map(|q| if q.d == 1 { format!("{}", q.n) } else { format!("{}/{}", q.n, q.d) }).collect::<Vec<_>>().join(",")
+        };
+        for (idx, [a, b, c]) in terms.iter().enumerate() {
+            s.push_str(&format!("{idx}: {} | {} | {}\n", fmt_vec(a), fmt_vec(b), fmt_vec(c)));
+        }
+        Ok(s)
+    };
+    match run() {
+        Ok(s) => { print!("{s}"); 0 }
+        Err(e) => { eprintln!("ss-tower: {e}"); 2 }
     }
 }
 
