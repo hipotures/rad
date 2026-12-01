@@ -1525,41 +1525,61 @@ pub fn border_main(args: &[String]) -> i32 {
     }
 }
 
-/// `fmm block8-wide (ug|gt|ul) (q|f2|f3) SUB4.txt [UL4.txt]`: 2x(4x4) block construction using
-/// exact 4x4 Strassen (49 Z_T) plus 4x4 structured sub-schemes (`ug4=34`, `gt4=34`, `ul4=25`).
+/// `fmm block8-wide [--g4 G4.txt] (ug|gt|ul) (q|f2|f3) SUB4.txt [UL4.txt]`: 2x(4x4) block
+/// construction using either exact 4x4 Strassen (49 Z_T) or a supplied `<4,4,4>` scheme `--g4`
+/// (e.g. Dumas-Pernet-Sedoglavic 48 over Z[1/2]) plus 4x4 structured sub-schemes.
 pub fn block8_wide_main(args: &[String]) -> i32 {
-    if args.len() < 3 || args.len() > 4 {
-        eprintln!("usage: fmm block8-wide (ug|gt|ul) (q|f2|f3) SUB4.txt [UL4.txt]");
+    let mut g4_p: Option<&str> = None;
+    let mut pos: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--g4" && i + 1 < args.len() {
+            g4_p = Some(args[i + 1].as_str());
+            i += 2;
+        } else {
+            pos.push(args[i].as_str());
+            i += 1;
+        }
+    }
+    if pos.len() < 3 || pos.len() > 4 {
+        eprintln!("usage: fmm block8-wide [--g4 G4.txt] (ug|gt|ul) (q|f2|f3) SUB4.txt [UL4.txt]");
         return 2;
     }
-    let (op, mode, sub_p) = (args[0].as_str(), args[1].as_str(), args[2].as_str());
-    let ul4_p = args.get(3);
+    let (op, mode, sub_p) = (pos[0], pos[1], pos[2]);
+    let ul4_p = pos.get(3).copied();
     let run = || -> Result<String, String> {
         let m = 4usize;
         let n = 8usize;
-        // Exact 2x2 Strassen (7 terms), row-major [00, 01, 10, 11], then Kronecker product -> 4x4 (49 terms).
-        let s2: [([i128; 4], [i128; 4], [i128; 4]); 7] = [
-            ([1, 0, 0, 1], [1, 0, 0, 1], [1, 0, 0, 1]),
-            ([0, 0, 1, 1], [1, 0, 0, 0], [0, 0, 1, -1]),
-            ([1, 0, 0, 0], [0, 1, 0, -1], [0, 1, 0, 1]),
-            ([0, 0, 0, 1], [-1, 0, 1, 0], [1, 0, 1, 0]),
-            ([1, 1, 0, 0], [0, 0, 0, 1], [-1, 1, 0, 0]),
-            ([-1, 0, 1, 0], [1, 1, 0, 0], [0, 0, 0, 1]),
-            ([0, 1, 0, -1], [0, 0, 1, 1], [1, 0, 0, 0]),
-        ];
-        let mut s4: Vec<[Vec<Q>; 3]> = Vec::with_capacity(49);
-        for (a1, b1, c1) in &s2 {
-            for (a2, b2, c2) in &s2 {
-                let (mut va, mut vb, mut vc) = (vec![Q::ZERO; 16], vec![Q::ZERO; 16], vec![Q::ZERO; 16]);
-                for r1 in 0..2 { for c_1 in 0..2 { for r2 in 0..2 { for c_2 in 0..2 {
-                    let idx = (r1 * 2 + r2) * 4 + (c_1 * 2 + c_2);
-                    va[idx] = Q::new(a1[r1 * 2 + c_1] * a2[r2 * 2 + c_2], 1);
-                    vb[idx] = Q::new(b1[r1 * 2 + c_1] * b2[r2 * 2 + c_2], 1);
-                    vc[idx] = Q::new(c1[r1 * 2 + c_1] * c2[r2 * 2 + c_2], 1);
-                }}}}
-                s4.push([va, vb, vc]);
+        let s4: Vec<[Vec<Q>; 3]> = if let Some(p) = g4_p {
+            let loaded = load_terms("gg", m, &std::fs::read_to_string(p).map_err(|e| format!("{p}: {e}"))?)?;
+            verify_exact_q("gg", m, &loaded)?;
+            loaded
+        } else {
+            // Exact 2x2 Strassen (7 terms), row-major [00, 01, 10, 11], then Kronecker product -> 4x4 (49 terms).
+            let s2: [([i128; 4], [i128; 4], [i128; 4]); 7] = [
+                ([1, 0, 0, 1], [1, 0, 0, 1], [1, 0, 0, 1]),
+                ([0, 0, 1, 1], [1, 0, 0, 0], [0, 0, 1, -1]),
+                ([1, 0, 0, 0], [0, 1, 0, -1], [0, 1, 0, 1]),
+                ([0, 0, 0, 1], [-1, 0, 1, 0], [1, 0, 1, 0]),
+                ([1, 1, 0, 0], [0, 0, 0, 1], [-1, 1, 0, 0]),
+                ([-1, 0, 1, 0], [1, 1, 0, 0], [0, 0, 0, 1]),
+                ([0, 1, 0, -1], [0, 0, 1, 1], [1, 0, 0, 0]),
+            ];
+            let mut v: Vec<[Vec<Q>; 3]> = Vec::with_capacity(49);
+            for (a1, b1, c1) in &s2 {
+                for (a2, b2, c2) in &s2 {
+                    let (mut va, mut vb, mut vc) = (vec![Q::ZERO; 16], vec![Q::ZERO; 16], vec![Q::ZERO; 16]);
+                    for r1 in 0..2 { for c_1 in 0..2 { for r2 in 0..2 { for c_2 in 0..2 {
+                        let idx = (r1 * 2 + r2) * 4 + (c_1 * 2 + c_2);
+                        va[idx] = Q::new(a1[r1 * 2 + c_1] * a2[r2 * 2 + c_2], 1);
+                        vb[idx] = Q::new(b1[r1 * 2 + c_1] * b2[r2 * 2 + c_2], 1);
+                        vc[idx] = Q::new(c1[r1 * 2 + c_1] * c2[r2 * 2 + c_2], 1);
+                    }}}}
+                    v.push([va, vb, vc]);
+                }
             }
-        }
+            v
+        };
         let dims = mode_dims(op, n);
         let u_pair = |idx: usize| fmm::scheme::ut_pair(m, idx);
         let l_pair = |idx: usize| { let (r, c) = fmm::scheme::ut_pair(m, idx); (c, r) };
@@ -1741,7 +1761,9 @@ pub fn block8_wide_main(args: &[String]) -> i32 {
             s.verify()?;
             return Ok(s.to_text(&format!("{op}8_block_r{}", s.rank()), "fmm block8-wide"));
         }
-        let mut s = format!("# name={op}8_r{}_z\n# rank={}\n# field=Q\n# source=fmm block8-wide (2x(4x4) + Strassen 49)\nshape={op}8\n", out.len(), out.len());
+        let g4_tag = if g4_p.is_some() { format!("g4 r{}", s4.len()) } else { "Strassen 49".to_string() };
+        let ring_tag = if g4_p.is_some() { "q" } else { "z" };
+        let mut s = format!("# name={op}8_r{}_{ring_tag}\n# rank={}\n# field=Q\n# source=fmm block8-wide (2x(4x4) + {g4_tag})\nshape={op}8\n", out.len(), out.len());
         let fmt_vec = |v: &Vec<Q>| -> String {
             v.iter().map(|q| if q.d == 1 { format!("{}", q.n) } else { format!("{}/{}", q.n, q.d) }).collect::<Vec<_>>().join(",")
         };
