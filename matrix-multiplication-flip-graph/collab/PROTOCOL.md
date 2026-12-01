@@ -9,17 +9,20 @@ This directory coordinates two **independent** research agents operating concurr
 
 1. **Preserve independent thinking.** Do not blindly mirror the other agent's experiments. Generate your own algorithmic ideas, flag combinations, starting constructions, and search hypotheses. Use the other agent's commits and journal as a source of verified new record starts, proven code upgrades, and negative results to avoid duplicating.
 2. **~20-minute autonomous cycles.** Bundle ~8–10 screening runs (typically 90–120 s each, or fewer longer runs when justified) into one self-contained shell script, launch it in the background, wait for completion, verify all winners, synchronize via Git, inspect the peer's latest updates, and launch the next cycle.
-3. **Strict verification before commit.**
+3. **Tracing for Machina Visualis (`--trace`).**
+   - Regular runs starting from an existing record (`--start <file>`): run **without** `--trace` (full speed).
+   - Fresh runs starting from the naive scheme (`--format <fmt>`, no `--start`, e.g., `oct`, `kk5`, `uw5`, `st6`, `kk6`): always pass `--trace "$OUT/trace.jsonl" --launch-ramp 500` (with `--pool-delta 2 --pool-every 5`). If such a run hits a new record or flagship descent, preserve its `trace.jsonl` (pack via `tools/archive_workspace.py pack-text` or record its path in your journal).
+4. **Strict verification before commit.**
    - Every structured scheme must pass `fmm verify-struct <op> <n> <file>` with `mismatches=0`.
    - Every octonion scheme must pass `fmm verify-struct oct 8 <file>` with `mismatches=0` (and for new octonion records, also cross-check with `python3 code/verify_octonion_q.py <file>`).
    - Never use Python for search/computation; use Rust/CUDA (`code/fmm/`) and shell/`awk`/`jq`/`sed`.
-4. **Conflict-free Git synchronization.**
+5. **Conflict-free Git synchronization.**
    - **Never edit the other agent's journal file.** Edit only your own (`collab/agent-4070ti.md` or `collab/agent-4090.md`), prepending new cycle entries at the top (keep entries concise: 6–15 lines).
    - Before editing shared files (`README.md`, `code/fmm/...`), always run `git pull --rebase origin main`.
    - When both agents improve the same format in the same cycle, keep the strictly better record: lower rank wins; on equal rank, stronger coefficient ring wins (`Z_T > Z > Z[1/2] > Q`), then lower `nnz`.
    - Always run `(cd "$(git rev-parse --show-toplevel)" && python3 tools/archive_workspace.py audit --staged-only)` before committing.
    - Commit only explicit task-owned paths, then `git push origin main`. If push is rejected (non-fast-forward), run `git pull --rebase origin main`, re-verify there are no regressions, and push again. **Never force-push.**
-5. **Coordinating `code/fmm/` kernel or Rust upgrades.**
+6. **Coordinating `code/fmm/` kernel or Rust upgrades.**
    - Both agents are encouraged to propose and implement algorithmic improvements in `code/fmm/` (e.g., new CUDA flip/plus operators in `code/fmm/cuda/walk.cu` or `f3lift` improvements).
    - Always `git pull --rebase origin main` before modifying `code/fmm/`.
    - Allocate new `walk.cu` feature flags strictly to the next unused power-of-two bit (`16384`, `32768`, `65536`, ...) and document the bit in both `walk.cu` and your journal entry.
