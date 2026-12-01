@@ -507,6 +507,133 @@ pub fn hensel_support_rational(s: &Scheme, attempts: u32, seed: u64) -> HenselOu
     hensel_lift_core(s, true, attempts, seed)
 }
 
+enum PivotMask {
+    Sparse(Vec<usize>),
+    Dense(usize, Vec<u64>),
+}
+
+/// Build row-by-row sparse/dense F2 pivot factorization for Hensel lifting.
+/// Returns `(pivots_by_col, pivot_order, free_cols, check_rows, ops)` where `ops` is a list of
+/// `(dst_row, src_row)` XORs transforming `rhs` into echelon form.
+fn build_sparse_echelon(
+    n: usize,
+    active_vars: Vec<Vec<usize>>,
+) -> (Vec<Option<(usize, PivotMask)>>, Vec<(usize, usize)>, Vec<usize>, Vec<usize>, Vec<(u32, u32)>) {
+    let words = n.div_ceil(64).max(1);
+    let mut pivots: Vec<Option<(usize, PivotMask)>> = (0..n).map(|_| None).collect();
+    let mut check_rows: Vec<usize> = Vec::new();
+    let mut ops: Vec<(u32, u32)> = Vec::new();
+    let mut buf = vec![0u64; words];
+    let mut touched: Vec<usize> = Vec::with_capacity(64);
+
+    for (row_idx, vars) in active_vars.into_iter().enumerate() {
+        let mut min_w = words;
+        let mut max_w = 0usize;
+        for v in vars {
+            let w = v >> 6;
+            if buf[w] == 0 {
+                touched.push(w);
+            }
+            buf[w] ^= 1u64 << (v & 63);
+            if w < min_w { min_w = w; }
+            if w > max_w { max_w = w; }
+        }
+        let mut w = min_w;
+        let mut pivot_col = None;
+        while w <= max_w {
+            let word = buf[w];
+            if word == 0 {
+                w += 1;
+                continue;
+            }
+            let col = (w << 6) + word.trailing_zeros() as usize;
+            if let Some((src_row, mask)) = &pivots[col] {
+                ops.push((row_idx as u32, *src_row as u32));
+                match mask {
+                    PivotMask::Sparse(sp) => {
+                        for &c in sp {
+                            let cw = c >> 6;
+                            if buf[cw] == 0 {
+                                touched.push(cw);
+                            }
+                            buf[cw] ^= 1u64 << (c & 63);
+                            if cw > max_w { max_w = cw; }
+                        }
+                    }
+                    PivotMask::Dense(fw, pw) => {
+                        let base = *fw;
+                        for (j, &val) in pw.iter().enumerate() {
+                            if val != 0 {
+                                let cw = base + j;
+                                if buf[cw] == 0 {
+                                    touched.push(cw);
+                                }
+                                buf[cw] ^= val;
+                                if cw > max_w { max_w = cw; }
+                            }
+                        }
+                    }
+                }
+            } else {
+                pivot_col = Some(col);
+                break;
+            }
+        }
+        if let Some(col) = pivot_col {
+            let fw = col >> 6;
+            touched.sort_unstable();
+            touched.dedup();
+            let mut nnz = 0usize;
+            for &tw in &touched {
+                nnz += buf[tw].count_ones() as usize;
+            }
+            if nnz <= 48 {
+                let mut sp = Vec::with_capacity(nnz);
+                for &tw in &touched {
+                    let mut m = buf[tw];
+                    buf[tw] = 0;
+                    while m != 0 {
+                        let b = m.trailing_zeros() as usize;
+                        sp.push((tw << 6) + b);
+                        m &= m - 1;
+                    }
+                }
+                pivots[col] = Some((row_idx, PivotMask::Sparse(sp)));
+            } else {
+                let mut last_w = fw;
+                for &tw in &touched {
+                    if buf[tw] != 0 && tw > last_w {
+                        last_w = tw;
+                    }
+                }
+                let dense = buf[fw..=last_w].to_vec();
+                for &tw in &touched {
+                    buf[tw] = 0;
+                }
+                pivots[col] = Some((row_idx, PivotMask::Dense(fw, dense)));
+            }
+            touched.clear();
+        } else {
+            for &tw in &touched {
+                buf[tw] = 0;
+            }
+            touched.clear();
+            check_rows.push(row_idx);
+        }
+    }
+
+    let mut pivot_order = Vec::new();
+    let mut free = Vec::new();
+    for (col, slot) in pivots.iter().enumerate() {
+        if let Some((row_idx, _)) = slot {
+            pivot_order.push((col, *row_idx));
+        } else {
+            free.push(col);
+        }
+    }
+    (pivots, pivot_order, free, check_rows, ops)
+}
+
 fn hensel_lift_core(s: &Scheme, support_only: bool, attempts: u32, seed: u64) -> HenselOutcome {
     let fmt = s.fmt;
     let dims = fmt.dims();
@@ -576,83 +703,44 @@ fn hensel_lift_core(s: &Scheme, support_only: bool, attempts: u32, seed: u64) ->
         }
     }
 
-    let words = n.div_ceil(64).max(1);
-    let mut active_pos: Vec<usize> = Vec::new();
+    // Separate empty vs active rows and sort active rows lightest-first to minimize fill-in.
     let mut zero_pos: Vec<usize> = Vec::new();
-    let mut rows: Vec<Vec<u64>> = Vec::new();
-    for (pos, vars) in row_vars.into_iter().enumerate() {
+    let mut active_pairs: Vec<(usize, Vec<usize>)> = Vec::new();
+    for (pos, mut vars) in row_vars.into_iter().enumerate() {
         if vars.is_empty() {
             zero_pos.push(pos);
             continue;
         }
-        let mut row = vec![0u64; words];
-        let mut any = false;
-        for v in vars {
-            row[v / 64] ^= 1u64 << (v % 64);
-        }
-        for &w in &row {
-            if w != 0 {
-                any = true;
-                break;
+        // Cancel mod-2 duplicate columns within the same row.
+        vars.sort_unstable();
+        let mut deduped = Vec::with_capacity(vars.len());
+        let mut idx = 0;
+        while idx < vars.len() {
+            let v = vars[idx];
+            let mut cnt = 1;
+            while idx + cnt < vars.len() && vars[idx + cnt] == v {
+                cnt += 1;
             }
+            if cnt & 1 == 1 {
+                deduped.push(v);
+            }
+            idx += cnt;
         }
-        if any {
-            active_pos.push(pos);
-            rows.push(row);
-        } else {
+        if deduped.is_empty() {
             zero_pos.push(pos);
+        } else {
+            active_pairs.push((pos, deduped));
         }
     }
-
-    // Single-pass RREF over F2 with a compact sparse row-operation tape (bit 63: 0=swap, 1=xor).
-    let nrows = rows.len();
-    let mut ops: Vec<u64> = Vec::new();
-    let mut pivots = Vec::new();
-    let mut rk = 0usize;
-    for c in 0..n {
-        let (w, b) = (c / 64, 1u64 << (c % 64));
-        let Some(p) = (rk..nrows).find(|&i| rows[i][w] & b != 0) else { continue };
-        if p != rk {
-            rows.swap(rk, p);
-            ops.push(((rk as u64) << 31) | (p as u64));
-        }
-        let (head, tail) = rows.split_at_mut(rk + 1);
-        let pr = &head[rk];
-        for (off_i, row) in tail.iter_mut().enumerate() {
-            if row[w] & b != 0 {
-                for k in w..words {
-                    row[k] ^= pr[k];
-                }
-                let dst = rk + 1 + off_i;
-                ops.push((1u64 << 63) | ((dst as u64) << 31) | (rk as u64));
-            }
-        }
-        pivots.push(c);
-        rk += 1;
-        if rk == nrows {
-            break;
-        }
+    active_pairs.sort_unstable_by_key(|(_, v)| v.len());
+    let mut active_pos = Vec::with_capacity(active_pairs.len());
+    let mut active_vars = Vec::with_capacity(active_pairs.len());
+    for (p, v) in active_pairs {
+        active_pos.push(p);
+        active_vars.push(v);
     }
-    // Back-substitution on the rk pivot rows (also appended to the tape).
-    for idx in (0..rk).rev() {
-        let c = pivots[idx];
-        let (w, b) = (c / 64, 1u64 << (c % 64));
-        let (above, tail) = rows.split_at_mut(idx);
-        let pr = &tail[0];
-        for (i, row) in above.iter_mut().enumerate() {
-            if row[w] & b != 0 {
-                for k in w..words {
-                    row[k] ^= pr[k];
-                }
-                ops.push((1u64 << 63) | ((i as u64) << 31) | (idx as u64));
-            }
-        }
-    }
-    rows.truncate(rk);
-
-    let mut is_pivot = vec![false; n];
-    pivots.iter().for_each(|&c| is_pivot[c] = true);
-    let free: Vec<usize> = (0..n).filter(|&c| !is_pivot[c]).collect();
+    let nrows = active_pos.len();
+    let (pivots, pivot_order, free, check_rows, ops) = build_sparse_echelon(n, active_vars);
 
     let mut targets = vec![0i32; positions];
     for a in 0..da {
@@ -673,11 +761,11 @@ fn hensel_lift_core(s: &Scheme, support_only: bool, attempts: u32, seed: u64) ->
             &active_pos,
             &zero_pos,
             &targets,
-            &rows,
-            &ops,
             &pivots,
+            &pivot_order,
             &free,
-            rk,
+            &check_rows,
+            &ops,
             nrows,
             attempt > 0,
             &mut rng,
@@ -698,11 +786,11 @@ fn hensel_attempt(
     active_pos: &[usize],
     zero_pos: &[usize],
     targets: &[i32],
-    rows: &[Vec<u64>],
-    ops: &[u64],
-    pivots: &[usize],
+    pivots: &[Option<(usize, PivotMask)>],
+    pivot_order: &[(usize, usize)],
     free: &[usize],
-    rk: usize,
+    check_rows: &[usize],
+    ops: &[(u32, u32)],
     nrows: usize,
     randomize_first_step: bool,
     rng: &mut Rng,
@@ -714,6 +802,7 @@ fn hensel_attempt(
     let off = [0, da, da + db];
     let width = da + db + dc;
     let n = init_one.len();
+    let words = n.div_ceil(64).max(1);
     let positions = da * db * dc;
 
     let mut x: Vec<u64> = init_one.iter().map(|&on| if on { 1u64 } else { 0u64 }).collect();
@@ -722,6 +811,8 @@ fn hensel_attempt(
     let mut ib: Vec<(usize, u64)> = Vec::with_capacity(db);
     let mut ic: Vec<(usize, u64)> = Vec::with_capacity(dc);
     let mut rhs = vec![0u8; nrows];
+    let mut d = vec![false; n];
+    let mut d_bits = vec![0u64; words];
 
     for k in 1..64u32 {
         sum.fill(0);
@@ -785,32 +876,46 @@ fn hensel_attempt(
         for (i, &pos) in active_pos.iter().enumerate() {
             rhs[i] = ((sum[pos] >> k) & 1) as u8;
         }
-        for &op in ops {
-            let a = ((op >> 31) & 0x7fff_ffff) as usize;
-            let b = (op & 0x7fff_ffff) as usize;
-            if (op >> 63) == 0 {
-                rhs.swap(a, b);
-            } else {
-                rhs[a] ^= rhs[b];
-            }
+        for &(dst, src) in ops {
+            rhs[dst as usize] ^= rhs[src as usize];
         }
-        if rhs[rk..nrows].iter().any(|&v| v != 0) {
+        if check_rows.iter().any(|&i| rhs[i] != 0) {
             return HenselOutcome::Stuck { step: k };
         }
-        let mut d = vec![false; n];
-        for (i, &c) in pivots.iter().enumerate() {
-            d[c] = rhs[i] != 0;
-        }
+        d.fill(false);
+        d_bits.fill(0);
         if randomize_first_step && k == 1 {
             for &f in free {
                 if rng.coin() {
-                    d[f] ^= true;
-                    for (i, &c) in pivots.iter().enumerate() {
-                        if rows[i][f / 64] >> (f % 64) & 1 == 1 {
-                            d[c] ^= true;
+                    d[f] = true;
+                    d_bits[f >> 6] |= 1u64 << (f & 63);
+                }
+            }
+        }
+        for &(col, row_idx) in pivot_order.iter().rev() {
+            let mut v = rhs[row_idx] != 0;
+            if let Some((_, mask)) = &pivots[col] {
+                match mask {
+                    PivotMask::Sparse(sp) => {
+                        for &c in sp {
+                            if c != col {
+                                v ^= d[c];
+                            }
                         }
                     }
+                    PivotMask::Dense(fw, pw) => {
+                        let base = *fw;
+                        let mut parity = 0u32;
+                        for (j, &w) in pw.iter().enumerate() {
+                            parity ^= (w & d_bits[base + j]).count_ones();
+                        }
+                        v ^= (parity & 1) == 1;
+                    }
                 }
+            }
+            if v {
+                d[col] = true;
+                d_bits[col >> 6] |= 1u64 << (col & 63);
             }
         }
         for (c, &dc_) in d.iter().enumerate() {
