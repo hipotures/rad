@@ -68,7 +68,7 @@ struct HarvestQueue {
 impl Harvester {
     const PER_RANK: usize = 4000;
 
-    fn new(dir: std::path::PathBuf, threads: usize, budget: u64, hensel_rank: usize) -> Self {
+    fn new(dir: std::path::PathBuf, threads: usize, budget: u64, hensel_rank: usize, ternary_only: bool) -> Self {
         std::fs::create_dir_all(dir.join("lifted")).unwrap_or_else(|e| die(e.to_string()));
         std::fs::create_dir_all(dir.join("mod4")).unwrap_or_else(|e| die(e.to_string()));
         let log = Arc::new(Mutex::new(
@@ -140,18 +140,24 @@ impl Harvester {
                             e[3] += r.rational.is_some() as u64;
                             continue;
                         }
-                        let gen4 = fmm::lift::general_mod4(&s);
-                        // A ternary lift is a special 2-adic lift (d = sign bits on the support, 0
-                        // elsewhere), so failing the general mod-4 test rules it out as well.
-                        let r = if gen4 { fmm::lift::ternary_lift(&s, budget, fp) } else { fmm::lift::LiftReport::default() };
-                        let hj = if gen4 && s.rank() <= hensel_rank {
-                            let h = hensel_json(&s, Some(&dir.join("lifted")), &name);
-                            if h.starts_with("\"lifted") {
-                                eprintln!("[{t:9.3}s] RATIONAL LIFT: {name} {h}");
-                            }
-                            h
+                        let (gen4, r, hj) = if ternary_only {
+                            let r = fmm::lift::ternary_lift(&s, budget, fp);
+                            (r.mod4_consistent, r, "null".into())
                         } else {
-                            "null".into()
+                            let gen4 = fmm::lift::general_mod4(&s);
+                            // A ternary lift is a special 2-adic lift (d = sign bits on the support, 0
+                            // elsewhere), so failing the general mod-4 test rules it out as well.
+                            let r = if gen4 { fmm::lift::ternary_lift(&s, budget, fp) } else { fmm::lift::LiftReport::default() };
+                            let hj = if gen4 && s.rank() <= hensel_rank {
+                                let h = hensel_json(&s, Some(&dir.join("lifted")), &name);
+                                if h.starts_with("\"lifted") {
+                                    eprintln!("[{t:9.3}s] RATIONAL LIFT: {name} {h}");
+                                }
+                                h
+                            } else {
+                                "null".into()
+                            };
+                            (gen4, r, hj)
                         };
                         if r.mod4_consistent || gen4 {
                             std::fs::write(dir.join("mod4").join(format!("{name}.scheme.txt")), s.to_text(&name, "fmm gpu harvest"))
@@ -292,6 +298,7 @@ struct Opts {
     lift_threads: usize,
     lift_budget: u64,
     hensel_rank: usize,
+    ternary_only: bool,
     trace: Option<std::path::PathBuf>,
     trace_sample: usize,
 }
@@ -322,6 +329,7 @@ fn parse_opts(args: &[String]) -> Opts {
         lift_threads: 4,
         lift_budget: 1 << 20,
         hensel_rank: 0,
+        ternary_only: false,
         trace: None,
         trace_sample: 32,
     };
@@ -356,6 +364,7 @@ fn parse_opts(args: &[String]) -> Opts {
             "--lift-threads" => o.lift_threads = num(val()).max(1) as usize,
             "--lift-budget" => o.lift_budget = num(val()),
             "--hensel-rank" => o.hensel_rank = num(val()) as usize,
+            "--ternary-only" => o.ternary_only = true,
             "--ring" => o.ring = Ring::parse(&val()).unwrap_or_else(|e| die(e)),
             "--out" => o.out = Some(val().into()),
             "--trace" => o.trace = Some(val().into()),
@@ -505,13 +514,14 @@ fn main() {
             std::process::exit(if bad > 0 { 1 } else { 0 });
         }
         "lift" => {
-            let (mut budget, mut out, mut files, mut hensel) = (1u64 << 22, None::<String>, Vec::new(), false);
+            let (mut budget, mut out, mut files, mut hensel, mut ternary_only) = (1u64 << 22, None::<String>, Vec::new(), false, false);
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
                     "--budget" => { budget = args[i + 1].parse().unwrap_or_else(|e| die(format!("--budget: {e}"))); i += 1; }
                     "--out" => { out = Some(args[i + 1].clone()); i += 1; }
                     "--hensel" => hensel = true,
+                    "--ternary-only" => ternary_only = true,
                     f => files.push(f.to_string()),
                 }
                 i += 1;
@@ -521,8 +531,14 @@ fn main() {
                 let s = Scheme::parse(&text).and_then(|s| s.verify().map(|_| s)).unwrap_or_else(|e| die(format!("{f}: {e}")));
                 if s.ring != Ring::F2 { die(format!("{f}: lift needs an F2 scheme")); }
                 let t0 = Instant::now();
-                let g = fmm::lift::general_mod4(&s);
-                let r = fmm::lift::ternary_lift(&s, budget, s.fingerprint());
+                let (g, r) = if ternary_only {
+                    let r = fmm::lift::ternary_lift(&s, budget, s.fingerprint());
+                    (r.mod4_consistent, r)
+                } else {
+                    let g = fmm::lift::general_mod4(&s);
+                    let r = fmm::lift::ternary_lift(&s, budget, s.fingerprint());
+                    (g, r)
+                };
                 if let (Some(z), Some(dir)) = (&r.lifted, &out) {
                     std::fs::create_dir_all(dir).unwrap_or_else(|e| die(format!("{dir}: {e}")));
                     let name = format!("{}_r{}_{:016x}_zt", s.fmt, s.rank(), z.fingerprint());
@@ -770,7 +786,7 @@ fn gpu_main(args: &[String]) {
             die("--harvest needs an F2 or F3 search");
         }
         let dir = o.out.clone().unwrap_or_else(|| die("--harvest needs --out DIR"));
-        Harvester::new(dir, o.lift_threads, o.lift_budget, o.hensel_rank)
+        Harvester::new(dir, o.lift_threads, o.lift_budget, o.hensel_rank, o.ternary_only)
     });
     let mut seen = std::collections::HashSet::new();
     let mut stopped = false;

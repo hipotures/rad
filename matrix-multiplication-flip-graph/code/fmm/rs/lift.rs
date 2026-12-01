@@ -50,29 +50,50 @@ impl F2System {
     }
     fn solve(mut self) -> Solved {
         let (mut pivots, mut r) = (Vec::new(), 0);
+        let nrows = self.rows.len();
+        // Forward elimination only (zero-copy via split_at_mut); skip back-substitution if inconsistent.
         for col in 0..self.n {
             let (w, b) = (col / 64, 1u64 << (col % 64));
-            let Some(p) = (r..self.rows.len()).find(|&i| self.rows[i][w] & b != 0) else { continue };
+            let Some(p) = (r..nrows).find(|&i| self.rows[i][w] & b != 0) else { continue };
             self.rows.swap(r, p);
             self.rhs.swap(r, p);
-            let (pr, prhs) = (self.rows[r].clone(), self.rhs[r]);
-            for i in 0..self.rows.len() {
-                if i != r && self.rows[i][w] & b != 0 {
+            let prhs = self.rhs[r];
+            let (head, tail) = self.rows.split_at_mut(r + 1);
+            let pr = &head[r];
+            for (off, row) in tail.iter_mut().enumerate() {
+                if row[w] & b != 0 {
                     for k in w..self.words {
-                        self.rows[i][k] ^= pr[k];
+                        row[k] ^= pr[k];
                     }
-                    self.rhs[i] ^= prhs;
+                    self.rhs[r + 1 + off] ^= prhs;
                 }
             }
             pivots.push(col);
             r += 1;
         }
-        let consistent = (r..self.rows.len()).all(|i| !self.rhs[i]);
+        let consistent = (r..nrows).all(|i| !self.rhs[i]);
+        self.rows.truncate(r);
+        self.rhs.truncate(r);
+        if consistent {
+            for idx in (0..r).rev() {
+                let col = pivots[idx];
+                let (w, b) = (col / 64, 1u64 << (col % 64));
+                let prhs = self.rhs[idx];
+                let (above, tail) = self.rows.split_at_mut(idx);
+                let pr = &tail[0];
+                for (i, row) in above.iter_mut().enumerate() {
+                    if row[w] & b != 0 {
+                        for k in w..self.words {
+                            row[k] ^= pr[k];
+                        }
+                        self.rhs[i] ^= prhs;
+                    }
+                }
+            }
+        }
         let mut is_pivot = vec![false; self.n];
         pivots.iter().for_each(|&c| is_pivot[c] = true);
         let free = (0..self.n).filter(|&c| !is_pivot[c]).collect();
-        self.rows.truncate(r);
-        self.rhs.truncate(r);
         Solved { consistent, pivots, free, rows: self.rows, rhs: self.rhs }
     }
 }
