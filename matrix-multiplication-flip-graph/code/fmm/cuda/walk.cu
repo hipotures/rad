@@ -99,7 +99,11 @@ constexpr uint32_t kCyclic = 4u, kSmem = 8u;
 // kAdaptiveOverlap: with kOverlapPlus, alternate full coherent episodes on each reset:
 // even resets ((cnt.resets & 1) == 0) run kOverlapPlus (fast greedy descent), odd resets run
 // unbiased random do_plus() (basin escape / cross-block mixing). Zero extra registers.
-constexpr uint32_t kShuffle = 16u, kBurstPlus = 32u, kAutoProbe = 64u, kSparseLam = 128u, kAnnealLam = 256u, kSparsePlus = 512u, kOverlapPlus = 1024u, kAdaptiveOverlap = 2048u;
+// kSplitPlus (4096): half of do_plus() calls (or ZT fallback) perform a zero-overflow single-term
+// factor split x[P] = u + v aligned with a live term y[P] (preferring exact u == +-y[P]).
+// kMinModeOverlap (8192): with kOverlapPlus, rank candidate pairs lexicographically by
+// min(da, db, dc) first, then da + db + dc.
+constexpr uint32_t kShuffle = 16u, kBurstPlus = 32u, kAutoProbe = 64u, kSparseLam = 128u, kAnnealLam = 256u, kSparsePlus = 512u, kOverlapPlus = 1024u, kAdaptiveOverlap = 2048u, kSplitPlus = 4096u, kMinModeOverlap = 8192u;
 
 struct Counters {
   unsigned long long flips, misses, plus, resets, reductions, groups;
@@ -328,6 +332,28 @@ __device__ __forceinline__ int zdist(F a, F b) {
   if (sadd<kF3>(a, b, r)) best = znnz(r);
   if (sadd<kF3>(a, zneg(b), r)) { const int w = znnz(r); if (w < best) best = w; }
   return best;
+}
+
+// Disjoint support split of ternary factor `a = u + v` aligned with `b` (+b or -b).
+// Always stays strictly ternary (zero overflow) and reduces nnz of both halves.
+__device__ __forceinline__ bool zsplit(uint64_t a, uint64_t b, uint64_t& u, uint64_t& v) {
+  const uint64_t mp = a & b, mn = a & zneg(b);
+  u = (__popcll(mp) >= __popcll(mn)) ? mp : mn;
+  v = a & ~u;
+  return u != 0 && v != 0;
+}
+
+__device__ __forceinline__ bool zsplit(S64 a, S64 b, S64& u, S64& v) {
+  const S64 mp{a.p & b.p, a.n & b.n}, mn{a.p & b.n, a.n & b.p};
+  u = (znnz(mp) >= znnz(mn)) ? mp : mn;
+  v = S64{a.p & ~u.p, a.n & ~u.n};
+  return !is_zero(u) && !is_zero(v);
+}
+
+__device__ __forceinline__ bool zsplit(uint32_t a, uint32_t b, uint32_t& u, uint32_t& v) {
+  u = a & b;
+  v = a & ~u;
+  return u != 0 && v != 0;
 }
 
 // Sign-canonical form (lowest non-zero coefficient +1); sgn = +1/-1 with u = sgn * key.
@@ -750,7 +776,71 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
   const bool sparse_plus = (p.flags & kSparsePlus) != 0;
   const bool overlap_plus = (p.flags & kOverlapPlus) != 0;
   const bool adapt_ov = (p.flags & kAdaptiveOverlap) != 0;
+  const bool split_plus = (p.flags & kSplitPlus) != 0;
+  const bool min_mode_ov = (p.flags & kMinModeOverlap) != 0;
+  auto do_split = [&]() -> bool {
+    if constexpr (!kZT) return false;
+    if (rank + 1 > best + slack) return false;
+    const int nl = __popc(live);
+    const uint32_t has_empty = __ballot_sync(kFull, nl < S);
+    const uint32_t nonempty = __ballot_sync(kFull, nl > 0);
+    if (!has_empty || !nonempty) return false;
+    for (int tries = 0; tries < 8; ++tries) {
+      const int L1 = pick(nonempty, ws);
+      const uint32_t m1 = __shfl_sync(kFull, live, L1);
+      const int s1 = kCompact ? static_cast<int>(below(ws, __popc(m1))) : nth_bit(m1, static_cast<int>(below(ws, __popc(m1))));
+      const Tri<F> x = bcast_term<F>(t, s1, L1);
+      const int P = static_cast<int>(below(ws, 3));
+      const F xP = x.get(P);
+      if (znnz(xP) < 2) continue;
+      // All 32 lanes sample a random live term y and test aligned split xP = u + v.
+#ifdef FMM_LEAN_LANE
+      const int my_ks = nl ? static_cast<int>((static_cast<unsigned long long>(xs32(ls32)) * nl) >> 32) : 0;
+#else
+      const int my_ks = nl ? static_cast<int>(below(ls, nl)) : 0;
+#endif
+      const int my_s = nl ? (kCompact ? my_ks : nth_bit(live, my_ks)) : 0;
+      int sc = -1;
+      F my_u = zero_f<F>(), my_v = zero_f<F>();
+      if (nl && !(lane == L1 && my_s == s1)) {
+        const F yP = t.get(my_s, P);
+        if (zsplit(xP, yP, my_u, my_v)) {
+          // Exact containment (u == +-yP) gets top bonus (+1000) -> immediate flip with y!
+          const int exact = zeq(my_u, yP) != 0 ? 1000 : 0;
+          sc = exact + znnz(my_u);
+        }
+      }
+      const int max_sc = __reduce_max_sync(kFull, sc);
+      if (max_sc < 0) continue;
+      const int L2 = pick(__ballot_sync(kFull, sc == max_sc), ws);
+      const F u = shfl_f(kFull, my_u, L2);
+      const F v = shfl_f(kFull, my_v, L2);
+      uint32_t cand = has_empty & ~(1u << L1);
+      if (!cand) cand = has_empty;
+      const int load = ((cand >> lane) & 1u) ? nl : 99;
+      const int min_load = __reduce_min_sync(kFull, load);
+      const int E = pick(__ballot_sync(kFull, load == min_load), ws);
+      const int hE = __shfl_sync(kFull, __ffs(~live & kAllSlots) - 1, E);
+      Tri<F> xnew = x;
+      if (P == 0) xnew.a = v; else if (P == 1) xnew.b = v; else xnew.c = v;
+      if (lane == L1) t.set(s1, P, u);
+      if (lane == E) { t.put_term(hE, xnew); live |= 1u << hE; }
+      ++rank;
+      ++cnt.plus;
+      wL0 = E; wS0 = hE;
+      touch(L1, s1);
+      touch(E, wS0);
+      wL0 = -1;
+      return true;
+    }
+    return false;
+  };
   auto do_plus = [&]() -> bool {
+    if constexpr (kZT) {
+      if (split_plus && ((xs(ws) & 1u) == 0)) {
+        if (do_split()) return true;
+      }
+    }
     if (rank + 1 > best + slack) return false;
     const int nl = __popc(live);
     const uint32_t has_empty = __ballot_sync(kFull, nl < S);
@@ -778,11 +868,24 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
               const int da = zdist<kF3>(x.a, cy.a);
               const int db = zdist<kF3>(x.b, cy.b);
               const int dc = zdist<kF3>(x.c, cy.c);
-              if (da < 999 && db < 999 && dc < 999) sc = da + db + dc;
+              if (da < 999 && db < 999 && dc < 999) {
+                if (min_mode_ov) {
+                  const int mn = da < db ? (da < dc ? da : dc) : (db < dc ? db : dc);
+                  sc = (mn << 6) + da + db + dc;
+                } else {
+                  sc = da + db + dc;
+                }
+              }
             }
           } else {
             if (x.a != cy.a && x.b != cy.b && x.c != cy.c) {
-              sc = f2dist(x.a, cy.a) + f2dist(x.b, cy.b) + f2dist(x.c, cy.c);
+              const int da = f2dist(x.a, cy.a), db = f2dist(x.b, cy.b), dc = f2dist(x.c, cy.c);
+              if (min_mode_ov) {
+                const int mn = da < db ? (da < dc ? da : dc) : (db < dc ? db : dc);
+                sc = (mn << 6) + da + db + dc;
+              } else {
+                sc = da + db + dc;
+              }
             }
           }
         }
@@ -864,6 +967,9 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       touch(E, wS1);
       wL0 = wL1 = -1;
       return true;
+    }
+    if constexpr (kZT) {
+      if (split_plus) return do_split();
     }
     return false;
   };
