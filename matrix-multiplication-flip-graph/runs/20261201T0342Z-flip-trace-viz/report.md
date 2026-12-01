@@ -86,3 +86,11 @@ To view: serve `code/viz/flip-tree.html` next to `trace.jsonl` (the trace) and `
 
 Trace more formats (uw5 to 53, kk5 over F3) and add the per-flip animation for a small case
 (2x2x2 to rank 7), then move the page to the public scheme gallery.
+
+## Publication (2026-12-01)
+
+The page was ported to the public visualisation site hipotures/machina-visualis
+(`flip-graph/search-tree.html`, `assets/tree.js`, data in `data/flip-graph/sw4/`, commit `be0ae47`),
+<https://hipotures.github.io/machina-visualis/flip-graph/search-tree.html>, together with the
+scheme gallery that moved there from hipotures/conjectures (`31a1506`). `code/viz/flip-tree.html`
+here is the original prototype.
