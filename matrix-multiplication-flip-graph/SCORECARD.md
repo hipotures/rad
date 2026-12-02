@@ -2,7 +2,7 @@
 
 Auto-generated catalog of all independently verified characteristic-0 bilinear decompositions archived in [`hipotures/rad`](https://github.com/hipotures/rad/tree/main/matrix-multiplication-flip-graph).
 
-- **Updated (UTC):** `2026-12-02T23:28:13Z` (base commit [`a1cd91b83`](https://github.com/hipotures/rad/commit/a1cd91b836aadecf002dd43463beb9c094b367db))
+- **Updated (UTC):** `2026-12-02T23:36:26Z` (base commit [`c3eed06fb`](https://github.com/hipotures/rad/commit/c3eed06fb242fedf9e1784ed084b5ae6eb6658e2))
 - **Coverage:** all **19** ISSAC '26 structured matrix families across **77** `(type, n)` pairs (`n = 4..10`), backed by **426** archived verified characteristic-0 `.scheme.txt` files (**50** best overall achieved in pure ternary `Z_T`, **27** strictly better over `Z[1/2]` / `Z[1/3]` / `Q`).
 - **Comparison baseline:** the published ISSAC '26 catalog ([`khoruzhii/flip-cpd`](https://github.com/khoruzhii/flip-cpd), arXiv:2511.10786) covers **`n = 2..5`** only (no `n >= 6` scheme files exist in it). Every `n = 6, 7, 8, 9, 10` entry below extends beyond the catalog.
 - **Interactive live catalog:** [`https://hipotures.github.io/machina-visualis/bilinear/live-catalog.html`](https://hipotures.github.io/machina-visualis/bilinear/live-catalog.html)
