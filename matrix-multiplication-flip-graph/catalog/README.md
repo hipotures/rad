@@ -12,6 +12,24 @@ Standalone verification and frozen-snapshot export tooling for the **19 structur
 - **Third-party license**: [`LICENSE-flip-cpd.txt`](LICENSE-flip-cpd.txt) (verbatim, `khoruzhii/flip-cpd` at `9eeb17f4`), reproduced in every snapshot `LICENSE`.
 - **v1.0.0 audit** (SOTA review, baseline comparison, double verification): [`../runs/20261202T1858Z-structured-catalog-v1-audit/report.md`](../runs/20261202T1858Z-structured-catalog-v1-audit/report.md).
 
+### Why these tools are Python (project decision, 2026-12-02)
+
+All search, lifting and other heavy computation in this topic belongs in the Rust/CUDA engine `code/fmm`.
+The catalog and verification tools are a deliberate exception: `verify.py`, `compute_baselines.py` and
+`build_catalog.py` are Python 3 using only the standard library, and they must stay dependency-free.
+Do not port them to Rust and do not add third-party packages.
+
+- **Independence and reviewer convenience.**
+  - A reader of a released snapshot runs `python3 verify.py --manifest manifest.json` with no Rust or CUDA
+    toolchain. On one core it checks all 202 scheme files of v1.0.0 (101 schemes in two formats) in about 4 s.
+  - It uses exact `fractions` arithmetic, so there is no fixed-width overflow.
+  - It is a second verifier, implemented separately from `fmm verify-struct`.
+  - The GitHub Action uses it without a Cargo build.
+- **Readable baseline formulas.**
+  - `compute_baselines.py` states each block, peeling or relaxation construction and its published inputs
+    in plain code, so they can be checked without compiling anything.
+  - A full run takes about 2.5 s on one core, including the exact self-tests of all 855 block decompositions.
+
 ## Usage
 
 ```bash
