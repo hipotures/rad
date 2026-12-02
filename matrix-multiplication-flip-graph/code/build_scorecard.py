@@ -30,6 +30,7 @@ from pathlib import Path
 TOPIC_ROOT = Path(__file__).resolve().parent.parent
 REPO_URL = "https://github.com/hipotures/rad"
 TOPIC_REL = "matrix-multiplication-flip-graph"
+LIVE_CATALOG_URL = "https://hipotures.github.io/machina-visualis/bilinear/live-catalog.html"
 
 STRUCT_DIRS = [
     TOPIC_ROOT / "runs/20261129T1003Z-structured-formats-n6/results",
@@ -547,6 +548,7 @@ def main() -> int:
         "head_commit": head_sha,
         "repo_url": REPO_URL,
         "topic_path": TOPIC_REL,
+        "live_catalog_url": LIVE_CATALOG_URL,
         "raw_json_url": f"https://raw.githubusercontent.com/hipotures/rad/main/{TOPIC_REL}/rank-catalog.json",
         "summary": {
             "structured_families": len(ALL_OPS),
@@ -600,9 +602,12 @@ def main() -> int:
         "only (no `n >= 6` scheme files exist in it). Every `n = 6, 7, 8, 9, 10` entry below extends beyond the catalog."
     )
     md.append(
+        f"- **Interactive live catalog:** [`{LIVE_CATALOG_URL}`]({LIVE_CATALOG_URL})"
+    )
+    md.append(
         "- **Live machine-readable catalog feed:** [`rank-catalog.json`](rank-catalog.json) "
         f"([raw GitHub JSON](https://raw.githubusercontent.com/hipotures/rad/main/{TOPIC_REL}/rank-catalog.json)) "
-        "— includes full per-format progression history and global timeline for live web dashboards."
+        "— includes full per-format progression history and global timeline, auto-verified & refreshed by GitHub Actions."
     )
     md.append("- **Regenerate:** `python3 code/build_scorecard.py` (add `--verify` to re-verify all winners with `fmm verify-struct`).")
     md.append("")
