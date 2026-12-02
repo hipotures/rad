@@ -52,8 +52,13 @@ def log(msg: str) -> None:
     print(f"[{utc_now()}] {msg}", flush=True)
 
 
-def run_local(cmd: list[str], env: dict[str, str] | None = None, check: bool = True) -> subprocess.CompletedProcess:
-    return subprocess.run(cmd, env=env, text=True, capture_output=True, check=check)
+def run_local(
+    cmd: list[str],
+    env: dict[str, str] | None = None,
+    check: bool = True,
+    timeout: float | None = 300.0,
+) -> subprocess.CompletedProcess:
+    return subprocess.run(cmd, env=env, text=True, capture_output=True, check=check, timeout=timeout)
 
 
 def colab_cmd(base_args: list[str], config: str | None) -> list[str]:
@@ -128,7 +133,12 @@ def prepare_starts(fmm_bin: Path, starts_dir: Path) -> dict[str, Path]:
 
     f3_specs = [
         ("oct8_r25_f3", "oct", 8, RES_OCT),
-        ("ug8_r225_f3", "ug", 8, RES_N6 / "ug8_r225_zt.scheme.txt"),
+        ("ug8_r222_f3", "ug", 8, RES_N6 / "ug8_r222_zt.scheme.txt"),
+        ("sw8_r266_f3", "sw", 8, RES_N6 / "sw8_r266_zt.scheme.txt"),
+        ("ww8_r267_f3", "ww", 8, RES_N6 / "ww8_r267_zt.scheme.txt"),
+        ("kk8_r238_f3", "kk", 8, RES_N6 / "kk8_r238_zt.scheme.txt"),
+        ("sk7_r158_f3", "sk", 7, RES_N6 / "sk7_r158_zt.scheme.txt"),
+        ("ww7_r181_f3", "ww", 7, RES_N6 / "ww7_r181_zt.scheme.txt"),
         ("sw6_r113_f3", "sw", 6, RES_N6 / "sw6_r113_zt.scheme.txt"),
         ("ww6_r114_f3", "ww", 6, RES_N6 / "ww6_r114_q.scheme.txt"),
         ("ss6_r97_f3",  "ss", 6, RES_N6 / "ss6_r97_q.scheme.txt"),
@@ -228,13 +238,14 @@ def build_playlist(mode: str, worker: int, job_sec: int, lift_threads: int) -> l
         }
 
     if worker == 1:
-        # Gold-shot octonions 25 -> 24 F3 + double-prize ug8/gt8=226 F3
+        # Fresh n=7 & n=8 F3 world-record hunters (complementary to 4090 direct Z_T lane)
         return [
-            f3_job("w1_oct8_25_f3_s6",     "oct8_r25_f3", 24, slack=6, plateau=100000),
-            f3_job("w1_oct8_25_f3_s8",     "oct8_r25_f3", 24, slack=8, plateau=500000),
-            f3_job("w1_ug8_225_f3_s6",     "ug8_r225_f3", 224, slack=6, plateau=100000),
-            f3_job("w1_ug8_225_f3_s8",     "ug8_r225_f3", 224, slack=8, plateau=100000),
-            f3_job("w1_oct8_25_f3_s6_pd2", "oct8_r25_f3", 24, slack=6, plateau=250000, extra=["--pool-delta", "2", "--pool-every", "5"]),
+            f3_job("w1_ug8_222_f3_s6", "ug8_r222_f3", 221, slack=6, plateau=100000),
+            f3_job("w1_sw8_266_f3_s6", "sw8_r266_f3", 265, slack=6, plateau=100000),
+            f3_job("w1_sk7_158_f3_s6", "sk7_r158_f3", 157, slack=6, plateau=100000),
+            f3_job("w1_ww7_181_f3_s6", "ww7_r181_f3", 180, slack=6, plateau=100000),
+            f3_job("w1_kk8_238_f3_s6", "kk8_r238_f3", 237, slack=6, plateau=100000),
+            f3_job("w1_ww8_267_f3_s6", "ww8_r267_f3", 266, slack=6, plateau=100000),
         ]
     elif worker == 2:
         # Hard n=6 F3 full-Jacobian wall
@@ -277,26 +288,57 @@ def build_playlist(mode: str, worker: int, job_sec: int, lift_threads: int) -> l
 
 def colab_exec_py(session: str, code: str, config: str | None, timeout: float = 60.0) -> str:
     cmd = colab_cmd(["exec", "-s", session, "--timeout", str(timeout)], config)
-    cp = subprocess.run(cmd, input=code, text=True, capture_output=True)
+    try:
+        cp = subprocess.run(cmd, input=code, text=True, capture_output=True, timeout=timeout + 25.0)
+    except subprocess.TimeoutExpired as exc:
+        raise TimeoutError(f"colab exec client-side timeout after {timeout + 25.0:.0f}s") from exc
     if cp.returncode != 0:
         raise RuntimeError(f"colab exec failed (rc={cp.returncode}): {cp.stderr or cp.stdout}")
     return cp.stdout
 
 
-def acquire_l4(session: str, config: str | None, retry_sec: int) -> None:
-    """Retry `colab new --gpu L4` until an actual NVIDIA L4 is assigned."""
+def check_live_l4(session: str, config: str | None) -> str | None:
+    """Return GPU info string if `session` is already alive with an L4, else None."""
+    try:
+        gpu_info = colab_exec_py(
+            session,
+            "import subprocess; print(subprocess.check_output(['nvidia-smi','--query-gpu=name,memory.total','--format=csv,noheader'], text=True).strip())",
+            config,
+            timeout=20.0,
+        ).strip()
+        if "L4" in gpu_info:
+            return gpu_info
+    except Exception:
+        pass
+    return None
+
+
+def acquire_l4(session: str, config: str | None, retry_sec: int, reuse: bool = False) -> None:
+    """Retry `colab new --gpu L4` until an actual NVIDIA L4 is assigned (or reuse live L4)."""
+    if reuse:
+        gpu_info = check_live_l4(session, config)
+        if gpu_info:
+            log(f"Reusing live L4 session '{session}' -> GPU: {gpu_info}")
+            return
+        log(f"Session '{session}' not live (or not L4); acquiring fresh L4...")
+
     env = os.environ.copy()
     env["COLAB_CLI_ASSIGN_RETRIES"] = "0"
     attempt = 0
     while True:
         attempt += 1
         # Clean up any stale session with the same name first
-        subprocess.run(colab_cmd(["stop", "-s", session], config), text=True, capture_output=True)
+        subprocess.run(colab_cmd(["stop", "-s", session], config), text=True, capture_output=True, timeout=30.0)
         log(f"Attempt #{attempt}: requesting L4 session '{session}'...")
-        cp = subprocess.run(
-            colab_cmd(["new", "-s", session, "--gpu", "L4"], config),
-            env=env, text=True, capture_output=True,
-        )
+        try:
+            cp = subprocess.run(
+                colab_cmd(["new", "-s", session, "--gpu", "L4"], config),
+                env=env, text=True, capture_output=True, timeout=120.0,
+            )
+        except subprocess.TimeoutExpired:
+            log(f"colab new timed out after 120s. Waiting {retry_sec}s before retry...")
+            time.sleep(retry_sec)
+            continue
         if cp.returncode == 0:
             # Verify GPU is genuinely an L4 (sm_89), not a silent T4 fallback
             try:
@@ -308,24 +350,27 @@ def acquire_l4(session: str, config: str | None, retry_sec: int) -> None:
                 ).strip()
             except Exception as e:
                 log(f"Allocated session '{session}' but nvidia-smi failed: {e}; retrying...")
-                subprocess.run(colab_cmd(["stop", "-s", session], config), text=True, capture_output=True)
+                subprocess.run(colab_cmd(["stop", "-s", session], config), text=True, capture_output=True, timeout=30.0)
                 time.sleep(retry_sec)
                 continue
 
             log(f"Connected to '{session}' -> GPU: {gpu_info}")
             if "L4" not in gpu_info:
                 log(f"WARNING: Google downgraded GPU to '{gpu_info}' (not L4/sm_89). Stopping and retrying in {retry_sec}s...")
-                subprocess.run(colab_cmd(["stop", "-s", session], config), text=True, capture_output=True)
+                subprocess.run(colab_cmd(["stop", "-s", session], config), text=True, capture_output=True, timeout=30.0)
                 time.sleep(retry_sec)
                 continue
 
             # Print live URL and current usage rate for user visibility
-            url_cp = subprocess.run(colab_cmd(["url", "-s", session], config), text=True, capture_output=True)
-            usage_cp = subprocess.run(colab_cmd(["usage"], config), text=True, capture_output=True)
-            log(f"Browser URL: {(url_cp.stdout or '').strip()}")
-            for line in (usage_cp.stdout or "").splitlines():
-                if line.strip():
-                    log(f"  {line.strip()}")
+            try:
+                url_cp = subprocess.run(colab_cmd(["url", "-s", session], config), text=True, capture_output=True, timeout=20.0)
+                usage_cp = subprocess.run(colab_cmd(["usage"], config), text=True, capture_output=True, timeout=20.0)
+                log(f"Browser URL: {(url_cp.stdout or '').strip()}")
+                for line in (usage_cp.stdout or "").splitlines():
+                    if line.strip():
+                        log(f"  {line.strip()}")
+            except Exception:
+                pass
             return
 
         err_tail = (cp.stderr or cp.stdout or "").strip().splitlines()[-3:]
@@ -334,16 +379,32 @@ def acquire_l4(session: str, config: str | None, retry_sec: int) -> None:
 
 
 def provision_vm(session: str, config: str | None, fmm_bin: Path, starts_dir: Path) -> None:
-    """Upload prebuilt sm_89 `fmm` binary and tarball of verified start files."""
+    """Upload prebuilt sm_89 `fmm` binary (if not already present) and tarball of verified start files."""
+    expected_size = fmm_bin.stat().st_size
+    has_fmm = False
+    try:
+        chk = colab_exec_py(
+            session,
+            f"import os; print('HAS_FMM' if os.path.exists('/content/fmm') and os.path.getsize('/content/fmm') == {expected_size} else 'NO_FMM')",
+            config,
+            timeout=20.0,
+        )
+        has_fmm = "HAS_FMM" in chk
+    except Exception:
+        has_fmm = False
+
     with tempfile.TemporaryDirectory() as td:
         tar_path = Path(td) / "starts.tar.gz"
         with tarfile.open(tar_path, "w:gz") as tf:
             for p in sorted(starts_dir.glob("*.txt")):
                 tf.add(p, arcname=p.name)
-        log(f"Uploading {fmm_bin.name} ({fmm_bin.stat().st_size / 1e6:.1f} MB) to /content/fmm ...")
-        run_local(colab_cmd(["upload", "-s", session, str(fmm_bin), "/content/fmm"], config))
+        if has_fmm:
+            log(f"Remote /content/fmm already present ({expected_size / 1e6:.1f} MB); skipping binary upload.")
+        else:
+            log(f"Uploading {fmm_bin.name} ({expected_size / 1e6:.1f} MB) to /content/fmm ...")
+            run_local(colab_cmd(["upload", "-s", session, str(fmm_bin), "/content/fmm"], config), timeout=300.0)
         log(f"Uploading starts.tar.gz ({tar_path.stat().st_size / 1e3:.1f} KB) ...")
-        run_local(colab_cmd(["upload", "-s", session, str(tar_path), "/content/starts.tar.gz"], config))
+        run_local(colab_cmd(["upload", "-s", session, str(tar_path), "/content/starts.tar.gz"], config), timeout=120.0)
 
     out = colab_exec_py(
         session,
@@ -418,10 +479,19 @@ if os.path.exists({remote_dir + "/stdout.log"!r}):
 print(f"DONE={{int(done)}} RC={{rc}} LIFTED={{lifted}} TAIL={{tail}}")
 """
     t0 = time.time()
+    consec_poll_errs = 0
     while True:
         time.sleep(30)
-        status = colab_exec_py(session, poll_py, config, timeout=30.0).strip()
         elapsed = int(time.time() - t0)
+        try:
+            status = colab_exec_py(session, poll_py, config, timeout=30.0).strip()
+            consec_poll_errs = 0
+        except Exception as exc:
+            consec_poll_errs += 1
+            log(f"  [{job_id} {elapsed}s] transient poll error ({consec_poll_errs}/5): {exc}")
+            if consec_poll_errs >= 5:
+                raise RuntimeError(f"5 consecutive poll failures on {session}: {exc}") from exc
+            continue
         if "DONE=1" in status:
             log(f"Job {job_id} finished ({elapsed}s): {status}")
             break
@@ -472,6 +542,7 @@ def main() -> int:
     ap.add_argument("--config", default=None, help="Optional isolated colab-cli state file for parallel workers")
     ap.add_argument("--fmm-bin", type=Path, default=FMM_DEFAULT, help="Path to prebuilt sm_89 fmm binary")
     ap.add_argument("--stop-after", action="store_true", help="Stop VM after smoke mode completes")
+    ap.add_argument("--reuse", action="store_true", help="Reuse an already-live L4 session instead of stopping/reallocating")
     ap.add_argument("--dry-run", action="store_true", help="Only build & verify start files locally and print playlist")
     args = ap.parse_args()
 
@@ -491,9 +562,11 @@ def main() -> int:
 
     round_idx = 0
     total_lifts = 0
+    first_try = True
     while True:
         try:
-            acquire_l4(args.session, args.config, args.retry_sec)
+            acquire_l4(args.session, args.config, args.retry_sec, reuse=(args.reuse and first_try))
+            first_try = False
             provision_vm(args.session, args.config, args.fmm_bin, starts_dir)
             while True:
                 round_idx += 1
@@ -503,18 +576,18 @@ def main() -> int:
                     total_lifts += run_remote_job(
                         args.session, args.config, job_id, job["args"], seed, local_out
                     )
-                usage_cp = subprocess.run(colab_cmd(["usage"], args.config), text=True, capture_output=True)
+                usage_cp = subprocess.run(colab_cmd(["usage"], args.config), text=True, capture_output=True, timeout=20.0)
                 log(f"Round {round_idx} complete (total_lifts={total_lifts}). Usage: {(usage_cp.stdout or '').strip().replace(chr(10), ' | ')}")
                 if args.mode == "smoke":
                     if args.stop_after:
                         log(f"Stopping smoke session '{args.session}'...")
-                        subprocess.run(colab_cmd(["stop", "-s", args.session], args.config), text=True, capture_output=True)
+                        subprocess.run(colab_cmd(["stop", "-s", args.session], args.config), text=True, capture_output=True, timeout=30.0)
                     else:
                         log(f"Smoke complete! Session '{args.session}' kept alive for inspection (stop with: colab stop -s {args.session}).")
                     return 0
         except KeyboardInterrupt:
             log(f"Interrupted by user. Stopping session '{args.session}'...")
-            subprocess.run(colab_cmd(["stop", "-s", args.session], args.config), text=True, capture_output=True)
+            subprocess.run(colab_cmd(["stop", "-s", args.session], args.config), text=True, capture_output=True, timeout=30.0)
             return 130
         except Exception as e:
             log(f"Session error: {e}. Will re-acquire L4 in {args.retry_sec}s...")
