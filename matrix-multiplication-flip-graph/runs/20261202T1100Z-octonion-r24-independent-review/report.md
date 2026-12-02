@@ -302,6 +302,21 @@ The PDF now has 10 pages. pdflatex reports no warnings, and `check_forbidden.py`
 GitHub CI passed on `d2c578b`, `799e17c`, `2e6bc3d` and `d42d3df`
 (runs 46879042028, 46879642588, 46879707262, 46881228043).
 
+## External review, part 2 (2026-12-02)
+
+The user sent the corrected version to the same reviewer. The reviewer found every part-1 point
+correctly addressed. They rechecked the "local structure" argument: 76 − 34 = 42, 42 + 40 = 82,
+and M82 = Φ⁻¹(T_O) = W near x*. They called the paper ready for publication.
+
+The reviewer listed three optional cosmetic points:
+- **`--check` in `\code{}`.** Confirmed: the PDF showed an en dash in two places. Fixed with
+  `-{}-check` in conjectures commit `bb2bb48`.
+- **The unused label `sec:tensor`.** Removed in the same commit.
+- **A possible orphaned period after the URL in reference [10].** Not present: the period is on
+  the same line as the URL.
+
+GitHub CI passed on `bb2bb48` (run 46885133211).
+
 ## Stage 4: paper package (draft)
 
 The paper package is on branch `paper8-draft` of hipotures/conjectures, commit `af6862e`, and
@@ -344,5 +359,5 @@ sent.
 
 ## Next step
 
-The user reviews the PDF and the CI result of `paper8-draft`, then merges. A release and
+The external reviewer judged the draft ready (part 2 above). The user decides on the merge of `paper8-draft`. A release and
 Zenodo DOI follow only after the user accepts. The Jain email is sent after that.
