@@ -509,6 +509,7 @@ fn main() {
         "st-tower" => std::process::exit(structcheck::st_tower_main(&args[2..])),
         "ss-tower" => std::process::exit(structcheck::ss_tower_main(&args[2..])),
         "assemble" => std::process::exit(structcheck::assemble_main(&args[2..])),
+        "rect-seed" => std::process::exit(structcheck::rect_seed_main(&args[2..])),
         "kt-residual" => std::process::exit(structcheck::kt_residual_main(&args[2..])),
         "border" => std::process::exit(structcheck::border_main(&args[2..])),
         "mpl-to-f3" => std::process::exit(structcheck::mpl_to_f3_main(&args[2..])),

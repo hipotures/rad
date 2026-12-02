@@ -1994,7 +1994,7 @@ fn format_assembled_scheme(op: &str, n: usize, terms: &[[Vec<Q>; 3]], source: &s
             v.iter().map(|q| if q.n > 0 { '+' } else if q.n < 0 { '-' } else { '0' }).collect()
         };
         for (idx, [a, b, c]) in terms.iter().enumerate() {
-            s.push_str(&format!("{idx}: {} | {} | {}\n", fmt_zt(a), fmt_zt(b), fmt_zt(c)));
+            s.push_str(&format!("{idx}: {} {} {}\n", fmt_zt(a), fmt_zt(b), fmt_zt(c)));
         }
         s
     } else {
@@ -2166,6 +2166,193 @@ pub fn assemble_main(args: &[String]) -> i32 {
     match run() {
         Ok(s) => { print!("{s}"); 0 }
         Err(e) => { eprintln!("assemble: {e}"); 2 }
+    }
+}
+
+/// `fmm rect-seed KIND ... MODE`: builds a verified side-by-side block-sum starting scheme (`f2`, `f3`, or `zt`)
+/// for rectangular 32-bit formats (`ug<M>x<P1+P2>`, `<M,K,P1+P2>`, `ugl<M>x<P1>`, `ggl<M>x<K>x<P1>`).
+pub fn rect_seed_main(args: &[String]) -> i32 {
+    let run = || -> Result<String, String> {
+        if args.len() < 6 {
+            return Err("usage: fmm rect-seed (ug M P1 P2 F1 F2 | mm M K P1 P2 F1 F2 | ugl M P1 UG UL | ggl M K P1 G UGK) (f2|f3|zt)".into());
+        }
+        let kind = args[0].as_str();
+        let mode = args.last().unwrap().as_str();
+        let load = |p: &str| -> Result<Vec<[Vec<Q>; 3]>, String> {
+            let txt = std::fs::read_to_string(p).map_err(|e| format!("{p}: {e}"))?;
+            parse_fmm(&txt)
+        };
+        let mut terms: Vec<[Vec<Q>; 3]> = Vec::new();
+        let push_mapped = |out: &mut Vec<[Vec<Q>; 3]>,
+                           src: &[[Vec<Q>; 3]],
+                           dims: [usize; 3],
+                           swap_ab: bool,
+                           fa: &dyn Fn(usize) -> usize,
+                           fb: &dyn Fn(usize) -> usize,
+                           fc: &dyn Fn(usize) -> usize| {
+            for t in src {
+                let mut a = vec![Q::ZERO; dims[0]];
+                let mut b = vec![Q::ZERO; dims[1]];
+                let mut c = vec![Q::ZERO; dims[2]];
+                let (sa, sb) = if swap_ab { (&t[1], &t[0]) } else { (&t[0], &t[1]) };
+                for (i, &q) in sa.iter().enumerate() {
+                    if q.n != 0 { let dst = fa(i); a[dst] = a[dst] + q; }
+                }
+                for (i, &q) in sb.iter().enumerate() {
+                    if q.n != 0 { let dst = fb(i); b[dst] = b[dst] + q; }
+                }
+                for (i, &q) in t[2].iter().enumerate() {
+                    if q.n != 0 { let dst = fc(i); c[dst] = c[dst] + q; }
+                }
+                out.push([a, b, c]);
+            }
+        };
+        let fmt_str = match kind {
+            "ug" => {
+                let m: usize = args[1].parse().map_err(|_| "bad M")?;
+                let p1: usize = args[2].parse().map_err(|_| "bad P1")?;
+                let p2: usize = args[3].parse().map_err(|_| "bad P2")?;
+                let p = p1 + p2;
+                let dims = [m * (m + 1) / 2, m * p, m * p];
+                let s1 = load(&args[4])?;
+                let s2 = load(&args[5])?;
+                push_mapped(&mut terms, &s1, dims, false,
+                    &|i| i,
+                    &|i| (i / p1) * p + (i % p1),
+                    &|i| (i / p1) * p + (i % p1));
+                push_mapped(&mut terms, &s2, dims, false,
+                    &|i| i,
+                    &|i| (i / p2) * p + p1 + (i % p2),
+                    &|i| (i / p2) * p + p1 + (i % p2));
+                format!("ug{m}x{p}")
+            }
+            "mm" => {
+                let m: usize = args[1].parse().map_err(|_| "bad M")?;
+                let k: usize = args[2].parse().map_err(|_| "bad K")?;
+                let p1: usize = args[3].parse().map_err(|_| "bad P1")?;
+                let p2: usize = args[4].parse().map_err(|_| "bad P2")?;
+                let p = p1 + p2;
+                let dims = [m * k, k * p, m * p];
+                let s1 = load(&args[5])?;
+                let s2 = load(&args[6])?;
+                push_mapped(&mut terms, &s1, dims, false,
+                    &|i| i,
+                    &|i| (i / p1) * p + (i % p1),
+                    &|i| (i / p1) * p + (i % p1));
+                push_mapped(&mut terms, &s2, dims, false,
+                    &|i| i,
+                    &|i| (i / p2) * p + p1 + (i % p2),
+                    &|i| (i / p2) * p + p1 + (i % p2));
+                format!("{m}x{k}x{p}")
+            }
+            "ugl" => {
+                let m: usize = args[1].parse().map_err(|_| "bad M")?;
+                let p1: usize = args[2].parse().map_err(|_| "bad P1")?;
+                let p_tot = p1 + m;
+                let g_off = m * p1;
+                let dims = [m * (m + 1) / 2, g_off + m * (m + 1) / 2, m * p_tot];
+                let sg = load(&args[3])?;
+                let sl = load(&args[4])?;
+                push_mapped(&mut terms, &sg, dims, false,
+                    &|i| i,
+                    &|i| i,
+                    &|i| (i / p1) * p_tot + (i % p1));
+                push_mapped(&mut terms, &sl, dims, false,
+                    &|i| i,
+                    &|i| g_off + i,
+                    &|i| (i / m) * p_tot + p1 + (i % m));
+                format!("ugl{m}x{p1}")
+            }
+            "ggl" => {
+                let m: usize = args[1].parse().map_err(|_| "bad M")?;
+                let k: usize = args[2].parse().map_err(|_| "bad K")?;
+                let p1: usize = args[3].parse().map_err(|_| "bad P1")?;
+                let p_tot = p1 + k;
+                let g_off = k * p1;
+                let dims = [m * k, g_off + k * (k + 1) / 2, m * p_tot];
+                let sg = load(&args[4])?;
+                let su = load(&args[5])?; // ug<k>x<m> computing L^T * G^T = (G * L)^T!
+                push_mapped(&mut terms, &sg, dims, false,
+                    &|i| i,
+                    &|i| i,
+                    &|i| (i / p1) * p_tot + (i % p1));
+                // G * L: (L^T * G^T)_{col, i} = sum_{j >= col} L_{j, col} * G_{i, j}
+                // L^T is upper-triangular with L^T[col, j] = L[j, col] = ut_idx(k, col, j)!
+                // So ug<k>x<m> applied to (A_u = L^T, B_u = G^T) gives C_u[col, i] = (G*L)[i, col]!
+                push_mapped(&mut terms, &su, dims, true,
+                    &|i| (i % m) * k + (i / m),
+                    &|i| g_off + i,
+                    &|i| (i % m) * p_tot + p1 + (i / m));
+                format!("ggl{m}x{k}x{p1}")
+            }
+            _ => return Err(format!("unsupported rect-seed kind {kind:?}")),
+        };
+        let fmt = fmm::scheme::Format::parse(&fmt_str)?;
+        if mode == "f2" {
+            let mut f2_terms = Vec::with_capacity(terms.len());
+            for [a, b, c] in &terms {
+                let mut tp = [0u64; 3];
+                for (d, v) in [a, b, c].iter().enumerate() {
+                    for (i, &q) in v.iter().enumerate() {
+                        if q.n == 0 { continue; }
+                        if q.d % 2 == 0 { return Err(format!("even den {} cannot reduce mod 2", q.d)); }
+                        if q.n.rem_euclid(2) != 0 { tp[d] |= 1u64 << i; }
+                    }
+                }
+                if tp[0] != 0 && tp[1] != 0 && tp[2] != 0 { f2_terms.push(tp); }
+            }
+            let s = fmm::scheme::Scheme { fmt, ring: fmm::scheme::Ring::F2, terms: f2_terms, neg: Vec::new() };
+            s.verify()?;
+            return Ok(s.to_text(&format!("{fmt_str}_seed_r{}", s.rank()), "fmm rect-seed"));
+        }
+        if mode == "f3" {
+            let (mut pos, mut neg) = (Vec::with_capacity(terms.len()), Vec::with_capacity(terms.len()));
+            for [a, b, c] in &terms {
+                let (mut tp, mut tn) = ([0u64; 3], [0u64; 3]);
+                for (d, v) in [a, b, c].iter().enumerate() {
+                    for (i, &q) in v.iter().enumerate() {
+                        if q.n == 0 { continue; }
+                        let dd = q.d.rem_euclid(3);
+                        if dd == 0 { return Err(format!("den {} div by 3", q.d)); }
+                        match (q.n * dd).rem_euclid(3) {
+                            1 => tp[d] |= 1u64 << i,
+                            2 => tn[d] |= 1u64 << i,
+                            _ => {}
+                        }
+                    }
+                }
+                if (tp[0] | tn[0]) != 0 && (tp[1] | tn[1]) != 0 && (tp[2] | tn[2]) != 0 {
+                    pos.push(tp);
+                    neg.push(tn);
+                }
+            }
+            let s = fmm::scheme::Scheme { fmt, ring: fmm::scheme::Ring::F3, terms: pos, neg };
+            s.verify()?;
+            return Ok(s.to_text(&format!("{fmt_str}_seed_r{}", s.rank()), "fmm rect-seed"));
+        }
+        if mode == "zt" {
+            let (mut pos, mut neg) = (Vec::with_capacity(terms.len()), Vec::with_capacity(terms.len()));
+            for [a, b, c] in &terms {
+                let (mut tp, mut tn) = ([0u64; 3], [0u64; 3]);
+                for (d, v) in [a, b, c].iter().enumerate() {
+                    for (i, &q) in v.iter().enumerate() {
+                        if q.n == 0 { continue; }
+                        if q.d != 1 || q.n.abs() > 1 { return Err(format!("non-ZT entry {}/{}", q.n, q.d)); }
+                        if q.n > 0 { tp[d] |= 1u64 << i; } else { tn[d] |= 1u64 << i; }
+                    }
+                }
+                pos.push(tp);
+                neg.push(tn);
+            }
+            let s = fmm::scheme::Scheme { fmt, ring: fmm::scheme::Ring::ZT, terms: pos, neg };
+            s.verify()?;
+            return Ok(s.to_text(&format!("{fmt_str}_seed_r{}", s.rank()), "fmm rect-seed"));
+        }
+        Err(format!("unsupported mode {mode:?}, expected f2|f3|zt"))
+    };
+    match run() {
+        Ok(s) => { print!("{s}"); 0 }
+        Err(e) => { eprintln!("rect-seed: {e}"); 2 }
     }
 }
 
