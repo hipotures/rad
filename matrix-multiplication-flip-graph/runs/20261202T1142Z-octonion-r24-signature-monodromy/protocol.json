@@ -1,0 +1,30 @@
+{
+  "run_id": "20261202T1142Z-octonion-r24-signature-monodromy",
+  "objective": "Measure the complex fiber degree d_moduli of the 5D triality-signature map Phi: M_{S3} -> C^5 on the S3-equivariant rank-24 octonion variety and test for low-degree algebraic specializations at clean rational signatures via 220-digit Newton + PSLQ on gauge-free invariants.",
+  "input_cert": "runs/20261202T0830Z-octonion-r24-real-cert/results/oct_r24_s3_krawczyk.cert.txt",
+  "hardware": "CPU only (8 threads; local RTX 4070 Ti untouched)",
+  "tools": {
+    "monodromy_source": "code/oct_monodromy.rs",
+    "monodromy_build": "rustc -C opt-level=3 -C target-cpu=native code/oct_monodromy.rs -o work/builds/oct_monodromy",
+    "pslq_source": "code/oct_pslq_invariants.py",
+    "python_env": "work/envs/rat24 (Python 3.12.14, mpmath 1.4.1, numpy 2.5.5)"
+  },
+  "monodromy_params": {
+    "threads": 8,
+    "loops": 1000,
+    "radius": 1.5,
+    "max_roots": 2048,
+    "gauge_seed": "0x20261202_cafe_babe",
+    "basepoint_seed": "0x1337_5e3d_9999",
+    "polish_tol": 1e-12,
+    "orbit_fingerprint_tol": 1e-6
+  },
+  "pslq_params": {
+    "workers": 7,
+    "dps": 220,
+    "degrees_tested": [1, 2, 4, 6, 8, 12],
+    "pslq_tol": "1e-180",
+    "verify_tol": "1e-185",
+    "maxcoeff": 100000000
+  }
+}
