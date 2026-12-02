@@ -50,7 +50,7 @@ Stage 2 in progress: GPU search over {-1,0,1} and lifting from F2 to Z for the g
   exact rational rank-25 schemes in under 5 minutes. The cleanest normalized scheme
   ([`octonion_r25_z12.txt`](runs/20261129T0855Z-octonion-r25-z12/results/octonion_r25_z12.txt),
   independently verified by `code/verify_octonion_q.py`) uses only the 7 values `{-2, -1, -1/2, 0, 1/2, 1, 2}`
-  and 295 nonzeros — closing the gap from Cariow–Cariowa's explicit 30 down to Jain's certified real 25.
+  and 295 nonzeros — improved to **291 nonzeros** (`5` direct flips, same 7-value alphabet) via char-0 $\mathbb{Z}[1/2]$ pool flip search ([`octonion_r25_z12_nnz291.txt`](runs/20261202T1230Z-octonion-r24-pool-subscheme-and-zorn-r21/results/octonion_r25_z12_nnz291.txt); see [Tracks A & B report](runs/20261202T1230Z-octonion-r24-pool-subscheme-and-zorn-r21/report.md) for the exact `21/21` Zorn null-cone obstruction theorem, exhaustive `k=6..8` Koszul $K_1$ subscheme scan, and `333.5M`-flip pool probe) — closing the gap from Cariow–Cariowa's explicit 30 down to Jain's certified real 25.
   No rank 24 appeared in 91.7e9 `F3` flips from one liftable rank-25 start.
 * **Octonion rank-24 attack (negative)** ([run 20261129T0915Z](runs/20261129T0915Z-octonion-r24-attack/report.md)):
   16 diverse liftable rank-25 starts x 120 s on RTX 4090 (`F3` + `--harvest 24`, 3.46e12 flips): best rank stayed **25** in every run; no rank <= 24 `F3` scheme was observed. Negative for the tested starts/policies only.

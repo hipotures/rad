@@ -1,0 +1,44 @@
+{
+  "run_id": "20261202T1230Z-octonion-r24-pool-subscheme-and-zorn-r21",
+  "owner": "Agent 4090 (RTX 4090 machine, 6 CPU threads parallel alongside direct-Z_T GPU cycles)",
+  "objective": "Execute Track A (diverse char-0 Z[1/2] rank-25 pool harvesting + exhaustive k=6..8 non-peelable subscheme Koszul K1 filtering & rewrite) and Track B (Zorn descent O_s(Z[1/2]) -> O(Q) seeded from Pullagurla's verified explicit rank-21 split-octonion scheme + Spin(8,C) sigma-invariance distance + box-constrained AL-LM) toward R_Q(T_O) <= 24.",
+  "inputs": [
+    {
+      "id": "octonion_r25_z12",
+      "path": "runs/20261129T0855Z-octonion-r25-z12/results/octonion_r25_z12.txt",
+      "sha256": "57a5b7aa6b1ab3dc24fce7e094e6d761ebcd131d29faf1c8996e42325bab5bb0",
+      "description": "Verified rank-25 Z[1/2] octonion scheme (nnz=295, 4 direct flips in cluster {6,14,17,19,21})"
+    },
+    {
+      "id": "pullagurla_zorn_r21_q",
+      "source_url": "https://zenodo.org/records/24530921/files/g2-cross-product-octonions-certificates.zip",
+      "doi": "10.5281/zenodo.24530921",
+      "license": "MIT",
+      "local_work_path": "work/downloads/g2-oct-certs/g2-cross-product-octonions/data/zorn_gf3_R21_p0_sd0_tr0_EXACT_PURE_Q.json",
+      "sha256": "019578123b6562064f65c78a157eb3d9e3d39ab9f9eba5058f0d4d60e17e8f98",
+      "description": "Aditya Reddy Pullagurla (2026-11-25) exact Z[1/2] rank-21 split-octonion scheme in Zorn vector-matrix basis (s=+1, den in {1,2,4})"
+    },
+    {
+      "id": "oct_r21_f3_a",
+      "path": "runs/20261129T0840Z-gpu-f3-octonion/results/oct_r21_37369e2b83aa36d0.scheme.txt",
+      "sha256": "40747ca832eab75d54b4b2ce3c7736d7746be6a0095f3bd50e23df38309e4a81",
+      "description": "Independent F3 rank-21 octonion scheme used to cross-check mod-3 null-cone structure"
+    }
+  ],
+  "code": [
+    "code/oct_char0_flip.rs",
+    "code/oct_subscheme_rewrite.rs",
+    "code/oct_zorn_seeded_descent.rs"
+  ],
+  "commands": [
+    "rustc -C opt-level=3 -C target-cpu=native code/oct_char0_flip.rs -o work/builds/oct_char0_flip",
+    "work/builds/oct_char0_flip pool --start runs/20261129T0855Z-octonion-r25-z12/results/octonion_r25_z12.txt --threads 6 --secs 300 --pool-max 1024 --out work/raw/oct-r24-tor-ab/oct_r24_from_pool.txt --pool-dir work/raw/oct-r24-tor-ab/tor_a1_pool",
+    "rustc -C opt-level=3 -C target-cpu=native code/oct_subscheme_rewrite.rs -o work/builds/oct_subscheme_rewrite",
+    "work/builds/oct_subscheme_rewrite --start runs/20261129T0855Z-octonion-r25-z12/results/octonion_r25_z12.txt --threads 4 --lm-starts 24 --lm-iters 350 --z12-steps 120000 --max-test 500",
+    "work/builds/oct_subscheme_rewrite --start runs/20261202T1230Z-octonion-r24-pool-subscheme-and-zorn-r21/results/octonion_r25_z12_nnz291.txt --threads 4 --lm-starts 24 --lm-iters 350 --z12-steps 120000 --max-test 500",
+    "rustc -C opt-level=3 -C target-cpu=native code/oct_zorn_seeded_descent.rs -o work/builds/oct_zorn_seeded_descent",
+    "work/builds/oct_zorn_seeded_descent --threads 6 --spin-starts 64 --lm-starts 24 --lm-iters 450 --box 4.0",
+    "work/builds/oct_zorn_seeded_descent --threads 6 --spin-starts 64 --lm-starts 12 --lm-iters 1500 --box 4.0",
+    "work/builds/oct_zorn_seeded_descent --threads 6 --spin-starts 16 --lm-starts 12 --lm-iters 1500 --box 8.0"
+  ]
+}

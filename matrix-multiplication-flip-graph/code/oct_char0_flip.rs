@@ -8,10 +8,11 @@
 //!   direct   --start <octonion_r25_z12.txt> --threads 8 --secs 60
 //!   c3-orbit --threads 8 --secs 60
 
+use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -591,6 +592,78 @@ fn try_plus(terms: &mut Vec<DTerm>, i: usize, j: usize, a: i64, b: i64, max_entr
     true
 }
 
+/// Exact Plus move in all 3 mode orientations (0: u_i,v_j; 1: v_i,w_j; 2: u_i,w_j).
+fn try_plus_orient(terms: &mut Vec<DTerm>, i: usize, j: usize, a: i64, b: i64, orient: usize, max_entry: i64, max_shift: i32) -> bool {
+    if orient == 0 {
+        return try_plus(terms, i, j, a, b, max_entry, max_shift);
+    }
+    let ti0 = &terms[i];
+    let tj0 = &terms[j];
+    let (w1, sh1) = add_scaled(&ti0.w, ti0.shift, &tj0.w, tj0.shift, -a, 0);
+    let mut t1 = DTerm { u: ti0.u, v: ti0.v, w: w1, shift: sh1 };
+    let (mut t2, mut t3) = if orient == 1 {
+        let mut t2 = tj0.clone();
+        for k in 0..8 { t2.v[k] += b * ti0.v[k]; }
+        let mut u3 = [0i64; 8];
+        for k in 0..8 { u3[k] = a * ti0.u[k] - b * tj0.u[k]; }
+        let t3 = DTerm { u: u3, v: ti0.v, w: tj0.w, shift: tj0.shift };
+        (t2, t3)
+    } else {
+        let mut t2 = tj0.clone();
+        for k in 0..8 { t2.u[k] += b * ti0.u[k]; }
+        let mut v3 = [0i64; 8];
+        for k in 0..8 { v3[k] = a * ti0.v[k] - b * tj0.v[k]; }
+        let t3 = DTerm { u: ti0.u, v: v3, w: tj0.w, shift: tj0.shift };
+        (t2, t3)
+    };
+    let ok1 = t1.canonicalize();
+    let ok2 = t2.canonicalize();
+    let ok3 = t3.canonicalize();
+    if ok1 && !t1.within_bounds(max_entry, max_shift) { return false; }
+    if ok2 && !t2.within_bounds(max_entry, max_shift) { return false; }
+    if ok3 && !t3.within_bounds(max_entry, max_shift) { return false; }
+    let (hi, lo) = if i > j { (i, j) } else { (j, i) };
+    terms.swap_remove(hi);
+    terms.swap_remove(lo);
+    if ok1 { terms.push(t1); }
+    if ok2 { terms.push(t2); }
+    if ok3 { terms.push(t3); }
+    true
+}
+
+fn scheme_nnz(terms: &[DTerm]) -> usize {
+    terms.iter().map(|t| {
+        t.u.iter().filter(|&&x| x != 0).count()
+            + t.v.iter().filter(|&&x| x != 0).count()
+            + t.w.iter().filter(|&&x| x != 0).count()
+    }).sum()
+}
+
+fn scheme_max_shift(terms: &[DTerm]) -> i32 {
+    terms.iter().map(|t| t.shift).max().unwrap_or(0)
+}
+
+fn scheme_max_entry(terms: &[DTerm]) -> i64 {
+    terms.iter().map(|t| max_abs(&t.u).max(max_abs(&t.v)).max(max_abs(&t.w))).max().unwrap_or(0)
+}
+
+fn canonical_scheme_hash(terms: &[DTerm]) -> u64 {
+    let mut keys: Vec<([i64; 8], [i64; 8], [i64; 8], i32)> = terms.iter()
+        .map(|t| (t.u, t.v, t.w, t.shift))
+        .collect();
+    keys.sort_unstable();
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for (u, v, w, sh) in keys {
+        for x in u.iter().chain(v.iter()).chain(w.iter()) {
+            h ^= (*x as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            h = h.rotate_left(13).wrapping_mul(0x1000_0000_01b3);
+        }
+        h ^= (sh as u64).wrapping_add(0x517c_c1b7_2722_0a95);
+        h = h.rotate_left(7).wrapping_mul(0x1000_0000_01b3);
+    }
+    h
+}
+
 fn count_flips(terms: &[DTerm]) -> (usize, usize, usize) {
     let n = terms.len();
     let (mut fu, mut fv, mut fw) = (0, 0, 0);
@@ -1093,10 +1166,349 @@ fn run_c3_orbit(threads: usize, secs: u64, out_path: &str) {
     );
 }
 
+// ---------------------------------------------------------------------------
+// Mode 3: Pool-based char-0 Z[1/2] flip-graph + 3-orient Plus (Tor A1)
+// Collects diverse rank-25 Z[1/2] schemes reached after Plus+Reduce,
+// prioritizing >4 direct flips and smaller nnz, and samples restarts from pool!
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+struct PoolEntry {
+    terms: Vec<DTerm>,
+    hash: u64,
+    flips: usize,
+    nnz: usize,
+    max_shift: i32,
+    max_entry: i64,
+}
+
+impl PoolEntry {
+    /// Better score = lower tuple (prefer higher flips, then lower nnz, then smaller shift/entry).
+    fn sort_key(&self) -> (std::cmp::Reverse<usize>, usize, i32, i64) {
+        (std::cmp::Reverse(self.flips), self.nnz, self.max_shift, self.max_entry)
+    }
+}
+
+struct R25Pool {
+    entries: Vec<PoolEntry>,
+    seen: HashSet<u64>,
+    max_size: usize,
+    total_unique: usize,
+    max_flips: usize,
+    min_nnz: usize,
+    gt4_count: usize,
+}
+
+impl R25Pool {
+    fn new(start: Vec<DTerm>, max_size: usize) -> Self {
+        let (fu, fv, fw) = count_flips(&start);
+        let flips = fu + fv + fw;
+        let nnz = scheme_nnz(&start);
+        let hash = canonical_scheme_hash(&start);
+        let entry = PoolEntry {
+            max_shift: scheme_max_shift(&start),
+            max_entry: scheme_max_entry(&start),
+            terms: start,
+            hash,
+            flips,
+            nnz,
+        };
+        let mut seen = HashSet::new();
+        seen.insert(hash);
+        Self {
+            entries: vec![entry],
+            seen,
+            max_size,
+            total_unique: 1,
+            max_flips: flips,
+            min_nnz: nnz,
+            gt4_count: if flips > 4 { 1 } else { 0 },
+        }
+    }
+
+    fn try_insert(&mut self, terms: &[DTerm], t_oct: &[[[i64; 8]; 8]; 8]) -> Option<(usize, usize, bool)> {
+        if terms.len() != 25 { return None; }
+        let hash = canonical_scheme_hash(terms);
+        if self.seen.contains(&hash) { return None; }
+        assert!(verify_exact(terms, t_oct), "BUG: r25 pool candidate failed exact 512/512 verification!");
+        self.seen.insert(hash);
+        self.total_unique += 1;
+        let (fu, fv, fw) = count_flips(terms);
+        let flips = fu + fv + fw;
+        let nnz = scheme_nnz(terms);
+        let mut record_meta = false;
+        if flips > self.max_flips {
+            self.max_flips = flips;
+            record_meta = true;
+        }
+        if nnz < self.min_nnz {
+            self.min_nnz = nnz;
+            record_meta = true;
+        }
+        if flips > 4 {
+            self.gt4_count += 1;
+        }
+        let entry = PoolEntry {
+            terms: terms.to_vec(),
+            hash,
+            flips,
+            nnz,
+            max_shift: scheme_max_shift(terms),
+            max_entry: scheme_max_entry(terms),
+        };
+        if self.entries.len() < self.max_size {
+            self.entries.push(entry);
+            self.entries.sort_by_key(|e| e.sort_key());
+        } else {
+            // Keep top 75% elite (by flips desc, nnz asc) + replace a random slot in bottom 25% if better or diverse
+            let elite = (self.max_size * 3) / 4;
+            if entry.sort_key() < self.entries[elite - 1].sort_key() {
+                self.entries.pop();
+                self.entries.push(entry);
+                self.entries.sort_by_key(|e| e.sort_key());
+            } else if self.entries.len() > elite {
+                let idx = elite + (self.total_unique % (self.entries.len() - elite));
+                self.entries[idx] = entry;
+            }
+        }
+        Some((flips, nnz, record_meta))
+    }
+
+    fn sample(&self, rng: &mut Rng) -> Vec<DTerm> {
+        let n = self.entries.len();
+        if n <= 1 { return self.entries[0].terms.clone(); }
+        let top = ((n + 3) / 4).max(1).min(n);
+        let idx = if rng.usize(10) < 7 {
+            // 70%: biased toward top-ranked high-flip / low-nnz schemes
+            rng.usize(top)
+        } else {
+            // 30%: uniform across entire diverse pool
+            rng.usize(n)
+        };
+        self.entries[idx].terms.clone()
+    }
+}
+
+fn run_pool(start_path: &str, threads: usize, secs: u64, out_path: &str, pool_max: usize, pool_dir: &str) {
+    let t_oct = Arc::new(build_oct_tensor());
+    let start_terms = load_z12_scheme(start_path);
+    assert!(verify_exact(&start_terms, &t_oct), "Start scheme failed exact Z[1/2] verification!");
+    let (fu, fv, fw) = count_flips(&start_terms);
+    println!(
+        "Loaded {}: rank={} nnz={} exact Z[1/2] verified! Direct flips: U={} V={} W={} (total={})",
+        start_path, start_terms.len(), scheme_nnz(&start_terms), fu, fv, fw, fu + fv + fw
+    );
+
+    let pool = Arc::new(Mutex::new(R25Pool::new(start_terms.clone(), pool_max)));
+    let best_rank = Arc::new(AtomicUsize::new(start_terms.len()));
+    let total_flips = Arc::new(AtomicU64::new(0));
+    let total_plus = Arc::new(AtomicU64::new(0));
+    let total_reduces = Arc::new(AtomicU64::new(0));
+    let total_restarts = Arc::new(AtomicU64::new(0));
+    let found_r24 = Arc::new(AtomicBool::new(false));
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    let t0 = Instant::now();
+
+    println!(
+        "Running {} threads of POOL char-0 Z[1/2] flip-graph + 3-orient Plus for {}s (pool_max={}, bounds: |entry|<=16..32, shift<=4..5, slack<=5)...",
+        threads, secs, pool_max
+    );
+
+    thread::scope(|sc| {
+        for tid in 0..threads {
+            let pool = Arc::clone(&pool);
+            let t_oct = Arc::clone(&t_oct);
+            let best_rank = Arc::clone(&best_rank);
+            let total_flips = Arc::clone(&total_flips);
+            let total_plus = Arc::clone(&total_plus);
+            let total_reduces = Arc::clone(&total_reduces);
+            let total_restarts = Arc::clone(&total_restarts);
+            let found_r24 = Arc::clone(&found_r24);
+            let out_p = out_path.to_string();
+
+            sc.spawn(move || {
+                let mut rng = Rng(0x7001_beef_9001u64 ^ ((tid as u64 + 1) * 0x9e3779b97f4a7c15));
+                let max_entry = match tid % 3 { 0 => 8i64, 1 => 16i64, _ => 32i64 };
+                let max_shift = match tid % 3 { 0 => 3i32, 1 => 4i32, _ => 5i32 };
+                let max_slack = 2 + (tid % 4); // ranks up to 27..30
+                let mut cur = pool.lock().unwrap().sample(&mut rng);
+                let mut local_flips = 0u64;
+                let mut local_plus = 0u64;
+                let mut local_red = 0u64;
+                let mut steps_since_red = 0u64;
+                let mut restarts = 0u64;
+
+                let alphas_std: [(i64, i32); 6] = [(1, 0), (-1, 0), (2, 0), (-2, 0), (1, 1), (-1, 1)];
+                let alphas_wide: [(i64, i32); 10] = [
+                    (1, 0), (-1, 0), (2, 0), (-2, 0), (1, 1), (-1, 1),
+                    (1, 2), (-1, 2), (3, 1), (-3, 1),
+                ];
+                let plus_ab: [(i64, i64); 8] = [
+                    (1, 1), (1, -1), (-1, 1), (-1, -1),
+                    (2, 1), (1, 2), (-2, 1), (1, -2),
+                ];
+                let mut flip_cands: Vec<(usize, usize, usize)> = Vec::with_capacity(256);
+
+                while Instant::now() < deadline && !found_r24.load(Ordering::Relaxed) {
+                    flip_cands.clear();
+                    let n = cur.len();
+                    for i in 0..n {
+                        let (pwi, swi) = prim_dir(&cur[i].w);
+                        for j in (i + 1)..n {
+                            if cur[i].u == cur[j].u { flip_cands.push((i, j, 0)); }
+                            if cur[i].v == cur[j].v { flip_cands.push((i, j, 1)); }
+                            let (pwj, swj) = prim_dir(&cur[j].w);
+                            if pwi == pwj && swi.abs() == 1 && swj.abs() == 1 {
+                                flip_cands.push((i, j, 2));
+                            }
+                        }
+                    }
+
+                    let target_max_rank = 25 + max_slack;
+                    if flip_cands.len() < 6 || (steps_since_red > 120 && cur.len() < target_max_rank) {
+                        if cur.len() < target_max_rank {
+                            let burst = if cur.len() <= 25 { 1 + rng.usize(3) } else { 1 };
+                            for _ in 0..burst {
+                                if cur.len() >= target_max_rank { break; }
+                                for _ in 0..24 {
+                                    let i = rng.usize(cur.len());
+                                    let j = rng.usize(cur.len());
+                                    if i == j { continue; }
+                                    let (a, b) = if tid % 2 == 0 {
+                                        plus_ab[rng.usize(4)]
+                                    } else {
+                                        plus_ab[rng.usize(8)]
+                                    };
+                                    let orient = rng.usize(3);
+                                    if try_plus_orient(&mut cur, i, j, a, b, orient, max_entry, max_shift) {
+                                        local_plus += 1;
+                                        break;
+                                    }
+                                }
+                            }
+                            steps_since_red = 0;
+                            continue;
+                        } else if steps_since_red > 1800 {
+                            cur = pool.lock().unwrap().sample(&mut rng);
+                            steps_since_red = 0;
+                            restarts += 1;
+                            continue;
+                        }
+                    }
+
+                    let mut flipped = false;
+                    for _ in 0..8 {
+                        if flip_cands.is_empty() { break; }
+                        let &(i, j, m) = &flip_cands[rng.usize(flip_cands.len())];
+                        let (i, j) = if rng.usize(2) == 0 { (i, j) } else { (j, i) };
+                        let (num, den_sh) = if tid % 2 == 0 {
+                            alphas_std[rng.usize(alphas_std.len())]
+                        } else {
+                            alphas_wide[rng.usize(alphas_wide.len())]
+                        };
+                        if try_flip(&mut cur, i, j, m, num, den_sh, max_entry, max_shift) {
+                            local_flips += 1;
+                            flipped = true;
+                            break;
+                        }
+                    }
+                    if !flipped {
+                        steps_since_red += 25;
+                        continue;
+                    }
+                    steps_since_red += 1;
+
+                    let prev_len = cur.len();
+                    let reduced = greedy_reduce(&mut cur);
+                    if reduced {
+                        local_red += (prev_len - cur.len()) as u64;
+                        steps_since_red = 0;
+                    }
+
+                    let r = cur.len();
+                    if r < 25 {
+                        assert!(verify_exact(&cur, &t_oct), "BUG: exact verification failed at rank {}!", r);
+                        best_rank.fetch_min(r, Ordering::SeqCst);
+                        println!(
+                            "  [{:6.2}s T{}] *** NEW EXACT Z[1/2] WORLD RECORD: RANK {} (nnz={}, verified 512/512!) ***",
+                            t0.elapsed().as_secs_f64(), tid, r, scheme_nnz(&cur)
+                        );
+                        fs::write(&out_p, format_z12_scheme(&cur)).unwrap();
+                        found_r24.store(true, Ordering::SeqCst);
+                        break;
+                    } else if r == 25 && (reduced || (local_flips & 0x1f) == 0) {
+                        let mut p = pool.lock().unwrap();
+                        if let Some((flips, nnz, rec)) = p.try_insert(&cur, &t_oct) {
+                            if rec || p.total_unique <= 15 || p.total_unique % 100 == 0 {
+                                println!(
+                                    "  [{:6.2}s T{}] pool_unique={} (gt4={}, max_flips={}, min_nnz={}) +new r25: flips={} nnz={} sh={}",
+                                    t0.elapsed().as_secs_f64(), tid, p.total_unique, p.gt4_count,
+                                    p.max_flips, p.min_nnz, flips, nnz, scheme_max_shift(&cur)
+                                );
+                            }
+                        }
+                    }
+
+                    if (local_flips & 0x3fff) == 0 {
+                        total_flips.fetch_add(local_flips, Ordering::Relaxed);
+                        total_plus.fetch_add(local_plus, Ordering::Relaxed);
+                        total_reduces.fetch_add(local_red, Ordering::Relaxed);
+                        local_flips = 0;
+                        local_plus = 0;
+                        local_red = 0;
+                    }
+                }
+                total_flips.fetch_add(local_flips, Ordering::Relaxed);
+                total_plus.fetch_add(local_plus, Ordering::Relaxed);
+                total_reduces.fetch_add(local_red, Ordering::Relaxed);
+                total_restarts.fetch_add(restarts, Ordering::Relaxed);
+            });
+        }
+    });
+
+    let p = pool.lock().unwrap();
+    let mut flip_hist: std::collections::BTreeMap<usize, usize> = std::collections::BTreeMap::new();
+    for e in &p.entries {
+        *flip_hist.entry(e.flips).or_insert(0) += 1;
+    }
+    println!(
+        "Pool char-0 Z[1/2] summary ({:.2}s): best_rank={} flips={} plus={} reduces={} restarts={} pool_unique={} pool_kept={} gt4_unique={} max_flips={} min_nnz={}",
+        t0.elapsed().as_secs_f64(),
+        best_rank.load(Ordering::Relaxed),
+        total_flips.load(Ordering::Relaxed),
+        total_plus.load(Ordering::Relaxed),
+        total_reduces.load(Ordering::Relaxed),
+        total_restarts.load(Ordering::Relaxed),
+        p.total_unique,
+        p.entries.len(),
+        p.gt4_count,
+        p.max_flips,
+        p.min_nnz,
+    );
+    println!("Kept pool direct-flip histogram: {:?}", flip_hist);
+    println!("Top 10 kept rank-25 schemes:");
+    for (idx, e) in p.entries.iter().take(10).enumerate() {
+        println!(
+            "  #{:02}: hash={:016x} flips={:2} nnz={:3} max_sh={} max_entry={}",
+            idx, e.hash, e.flips, e.nnz, e.max_shift, e.max_entry
+        );
+    }
+    if !pool_dir.is_empty() {
+        fs::create_dir_all(pool_dir).unwrap();
+        let mut saved = 0usize;
+        for (idx, e) in p.entries.iter().take(24).enumerate() {
+            let fname = format!("{}/r25_{:02}_f{}_nnz{}_{:016x}.txt", pool_dir, idx, e.flips, e.nnz, e.hash);
+            fs::write(&fname, format_z12_scheme(&e.terms)).unwrap();
+            saved += 1;
+        }
+        println!("Saved top {} pool rank-25 schemes to {}", saved, pool_dir);
+    }
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
-        eprintln!("Usage: oct_char0_flip <direct|c3-orbit> [--start <path>] [--threads 8] [--secs 60] [--out <path>]");
+        eprintln!("Usage: oct_char0_flip <direct|c3-orbit|pool> [--start <path>] [--threads 8] [--secs 60] [--out <path>] [--pool-max 512] [--pool-dir <dir>]");
         std::process::exit(1);
     }
     let mode = args[1].as_str();
@@ -1104,6 +1516,8 @@ fn main() {
     let mut threads = 8usize;
     let mut secs = 60u64;
     let mut out = String::from("work/tmp/oct_char0_best.txt");
+    let mut pool_max = 512usize;
+    let mut pool_dir = String::new();
     let mut i = 2;
     while i < args.len() {
         match args[i].as_str() {
@@ -1111,6 +1525,8 @@ fn main() {
             "--threads" => { i += 1; threads = args[i].parse().unwrap(); }
             "--secs" => { i += 1; secs = args[i].parse().unwrap(); }
             "--out" => { i += 1; out = args[i].clone(); }
+            "--pool-max" => { i += 1; pool_max = args[i].parse().unwrap(); }
+            "--pool-dir" => { i += 1; pool_dir = args[i].clone(); }
             other => { eprintln!("Unknown arg: {}", other); std::process::exit(1); }
         }
         i += 1;
@@ -1118,6 +1534,7 @@ fn main() {
     match mode {
         "direct" => run_direct(&start, threads, secs, &out),
         "c3-orbit" => run_c3_orbit(threads, secs, &out),
+        "pool" => run_pool(&start, threads, secs, &out, pool_max, &pool_dir),
         _ => { eprintln!("Unknown mode: {}", mode); std::process::exit(1); }
     }
 }

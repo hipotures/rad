@@ -1,0 +1,52 @@
+Loaded work/raw/oct-r24-tor-ab/tor_a1_pool/r25_00_f5_nnz291_1aed7c53aafc3f8b.txt (rank=25, verified 512/512 exact Z[1/2])
+
+=== PART 1: Priority Named Blocks & Extensions ===
+  Block B [3, 12, 17, 20, 21, 24]: core=5x6x6 k1_lb=6 (rks=[24, 30, 27] lbs=[6, 6, 6]) dir_flips=0
+  Cluster5 [6, 14, 17, 19, 21]: core=4x3x4 k1_lb=5 (rks=[11, 9, 12] lbs=[4, 5, 4]) dir_flips=4
+  Block B extensions passing core<=k-1 & K1<=k-1: k=7 -> 0, k=8 -> 0
+  Cluster5 extensions passing core<=k-1 & K1<=k-1: k=6 (+1) -> 0, k=7 (+2) -> 5, k=8 (+3) -> 139 (1.02s)
+
+=== PART 2: Exhaustive Scan of ALL C(25,6)=177,100 and C(25,7)=480,700 Subsets ===
+  k=6 exhaustive (177,100): factor&core<=5 -> 1341, Koszul K1<=5 -> 1 (0-flip non-peelable=0) [1.28s]
+  k=7 exhaustive (480,700): factor&core<=6 -> 15068, Koszul K1<=6 -> 28 (0-flip non-peelable=0) [7.16s]
+  k=8 extensions of passing k=7 seeds -> +504 passing K1<=7 [7.44s]
+
+=== PART 3: Testing Top 405 of 405 Passing Candidates for Exact Z[1/2] & Real LM Rank-(k-1) Replacement ===
+  cand #00 [ext_k8]: k=8 sub=[4, 6, 12, 14, 15, 17, 19, 20] core=6x4x6 k1_lb=7 (rks=[24, 21, 33]) dir_flips=4
+  cand #01 [ext_k8]: k=8 sub=[4, 6, 14, 15, 17, 18, 19, 20] core=6x4x6 k1_lb=7 (rks=[24, 21, 33]) dir_flips=4
+  cand #02 [ext_k8]: k=8 sub=[6, 7, 12, 14, 15, 17, 19, 20] core=6x5x5 k1_lb=7 (rks=[29, 25, 27]) dir_flips=4
+  cand #03 [ext_k8]: k=8 sub=[6, 8, 12, 14, 15, 17, 19, 20] core=5x5x6 k1_lb=7 (rks=[24, 27, 30]) dir_flips=4
+  cand #04 [ext_k8]: k=8 sub=[6, 10, 12, 14, 15, 17, 19, 20] core=6x5x5 k1_lb=7 (rks=[29, 25, 27]) dir_flips=4
+  cand #05 [ext_k8]: k=8 sub=[6, 11, 12, 14, 15, 17, 19, 20] core=5x5x6 k1_lb=7 (rks=[24, 27, 30]) dir_flips=4
+  cand #06 [ext_k8]: k=8 sub=[6, 12, 14, 15, 17, 18, 19, 20] core=6x4x6 k1_lb=7 (rks=[24, 21, 33]) dir_flips=4
+  cand #07 [Cl5+3]: k=8 sub=[4, 6, 14, 15, 17, 19, 20, 21] core=6x4x6 k1_lb=7 (rks=[24, 21, 33]) dir_flips=5
+  cand #08 [Cl5+3]: k=8 sub=[6, 12, 14, 15, 17, 19, 20, 21] core=6x4x6 k1_lb=7 (rks=[24, 21, 33]) dir_flips=5
+  cand #09 [Cl5+3]: k=8 sub=[6, 14, 15, 17, 18, 19, 20, 21] core=6x4x6 k1_lb=7 (rks=[24, 21, 33]) dir_flips=5
+  cand #10 [all_k7]: k=7 sub=[4, 6, 14, 15, 17, 19, 20] core=5x4x5 k1_lb=6 (rks=[20, 18, 23]) dir_flips=4
+  cand #11 [all_k7]: k=7 sub=[6, 12, 14, 15, 17, 19, 20] core=5x4x5 k1_lb=6 (rks=[20, 18, 23]) dir_flips=4
+  cand #12 [all_k7]: k=7 sub=[6, 14, 15, 17, 18, 19, 20] core=5x4x5 k1_lb=6 (rks=[19, 18, 23]) dir_flips=4
+  cand #13 [Cl5+2]: k=7 sub=[6, 14, 15, 17, 19, 20, 21] core=5x4x5 k1_lb=6 (rks=[19, 18, 23]) dir_flips=5
+  cand #14 [ext_k8]: k=8 sub=[3, 4, 6, 12, 15, 19, 20, 24] core=5x6x6 k1_lb=7 (rks=[26, 33, 30]) dir_flips=2
+  cand #15 [ext_k8]: k=8 sub=[3, 4, 6, 12, 14, 15, 19, 24] core=5x6x6 k1_lb=7 (rks=[26, 33, 30]) dir_flips=3
+  cand #16 [ext_k8]: k=8 sub=[3, 4, 6, 12, 15, 19, 21, 24] core=6x5x6 k1_lb=7 (rks=[28, 27, 33]) dir_flips=3
+  cand #17 [Cl5+3]: k=8 sub=[6, 7, 14, 17, 19, 21, 23, 24] core=6x5x6 k1_lb=7 (rks=[29, 28, 33]) dir_flips=4
+  cand #18 [Cl5+3]: k=8 sub=[6, 10, 14, 16, 17, 19, 21, 24] core=6x5x6 k1_lb=7 (rks=[29, 28, 33]) dir_flips=4
+  cand #19 [ext_k8]: k=8 sub=[0, 4, 6, 14, 15, 17, 19, 20] core=6x5x6 k1_lb=7 (rks=[29, 27, 33]) dir_flips=4
+
+Tor A2 Summary (120.83s): tested=405 z12_rank_k_minus_1_hits=0 lm_exact(<1e-8)=0 lm_tight(<1e-3)=0
+Top 15 closest LM subschemes (smallest rank-(k-1) residual):
+  #049 [ext_k8] k=8 sub=[6, 8, 11, 14, 15, 17, 19, 20] core=5x6x6 k1_lb=7 dir_flips=4 lm_res=1.075e0 max|x|=2.73 z12=false
+  #046 [ext_k8] k=8 sub=[6, 7, 10, 14, 15, 17, 19, 20] core=6x6x5 k1_lb=7 dir_flips=4 lm_res=1.135e0 max|x|=2.37 z12=false
+  #265 [ext_k8] k=8 sub=[6, 8, 14, 15, 17, 19, 20, 23] core=6x6x6 k1_lb=7 dir_flips=4 lm_res=1.155e0 max|x|=1.87 z12=false
+  #245 [ext_k8] k=8 sub=[5, 6, 11, 14, 15, 17, 19, 20] core=6x6x6 k1_lb=7 dir_flips=4 lm_res=1.159e0 max|x|=2.06 z12=false
+  #279 [ext_k8] k=8 sub=[6, 11, 14, 15, 16, 17, 19, 20] core=6x6x6 k1_lb=7 dir_flips=4 lm_res=1.161e0 max|x|=3.68 z12=false
+  #197 [ext_k8] k=8 sub=[0, 6, 8, 14, 15, 17, 19, 20] core=6x6x6 k1_lb=7 dir_flips=4 lm_res=1.164e0 max|x|=2.37 z12=false
+  #029 [ext_k8] k=8 sub=[2, 6, 14, 15, 17, 19, 20, 22] core=5x6x6 k1_lb=7 dir_flips=4 lm_res=1.165e0 max|x|=3.12 z12=false
+  #035 [ext_k8] k=8 sub=[4, 6, 8, 14, 15, 17, 19, 20] core=6x5x6 k1_lb=7 dir_flips=4 lm_res=1.167e0 max|x|=2.23 z12=false
+  #038 [ext_k8] k=8 sub=[4, 6, 11, 14, 15, 17, 19, 20] core=6x5x6 k1_lb=7 dir_flips=4 lm_res=1.167e0 max|x|=2.18 z12=false
+  #274 [ext_k8] k=8 sub=[6, 10, 11, 14, 15, 17, 19, 20] core=6x6x6 k1_lb=7 dir_flips=4 lm_res=1.176e0 max|x|=2.62 z12=false
+  #260 [ext_k8] k=8 sub=[6, 8, 9, 14, 15, 17, 19, 20] core=6x6x6 k1_lb=7 dir_flips=4 lm_res=1.177e0 max|x|=5.92 z12=false
+  #020 [ext_k8] k=8 sub=[0, 5, 6, 14, 15, 17, 19, 20] core=6x6x5 k1_lb=7 dir_flips=4 lm_res=1.178e0 max|x|=2.34 z12=false
+  #213 [ext_k8] k=8 sub=[1, 6, 11, 14, 15, 17, 19, 20] core=6x6x6 k1_lb=7 dir_flips=4 lm_res=1.184e0 max|x|=2.37 z12=false
+  #281 [ext_k8] k=8 sub=[6, 11, 14, 15, 17, 19, 20, 23] core=6x6x6 k1_lb=7 dir_flips=4 lm_res=1.186e0 max|x|=2.25 z12=false
+  #263 [ext_k8] k=8 sub=[6, 8, 14, 15, 16, 17, 19, 20] core=6x6x6 k1_lb=7 dir_flips=4 lm_res=1.187e0 max|x|=2.95 z12=false
