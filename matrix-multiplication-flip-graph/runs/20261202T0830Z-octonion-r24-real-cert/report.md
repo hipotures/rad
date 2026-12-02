@@ -8,7 +8,9 @@ $$R_{\mathbb{R}}(\mathbb{O}) \le 24,$$
 
 improving upon Jain's 2026 bound $R_{\mathbb{R}}(\mathbb{O}) \le 25$ (`arXiv:2608.16649`) and narrowing the real rank interval to $18 \le R_{\mathbb{R}}(\mathbb{O}) \le 24$.
 
-Unlike floating-point numerical fits, our proof is certified by a **53 KB self-contained exact integer certificate** ([`results/oct_r24_s3_krawczyk.cert.txt`](results/oct_r24_s3_krawczyk.cert.txt)) whose verification ([`code/fmm/rs/octlm.rs`](../../code/fmm/rs/octlm.rs), `fmm oct-verify-cert`) uses **100% deterministic symbolic equivariance checks and exact `checked_i128` integer arithmetic** (zero floating-point comparisons, zero randomness).
+Unlike floating-point numerical fits, our proof is certified by a **53 KB self-contained exact integer certificate** ([`results/oct_r24_s3_krawczyk.cert.txt`](results/oct_r24_s3_krawczyk.cert.txt)) independently verified by **two separate zero-float exact verifiers**:
+1. Our Rust `checked_i128` verifier ([`code/fmm/rs/octlm.rs`](../../code/fmm/rs/octlm.rs), `fmm oct-verify-cert`), and
+2. A **zero-dependency standalone Python 3 exact-rational (`fractions.Fraction`) verifier** ([`code/verify_octonion_bounds.py`](../../code/verify_octonion_bounds.py)) written from scratch, which independently constructs the Cayley–Dickson octonions, proves unitality, alternativity, and Hurwitz norm-multiplicativity $\|xy\|^2 = \|x\|^2 \|y\|^2$ symbolically on all $8^4$ quartic terms, checks all 512 Brent equations directly as exact multivariate polynomial identities in $\mathbb{Z}[x_0, \dots, x_{107}]$ (no group-theory black box), and verifies both Theorem A ($R_{\mathbb{Z}[1/2]}(\mathbb{O}) \le 25$) and Theorem B ($R_{\mathbb{R}}(\mathbb{O}) \le 24$) in `< 0.1 s`.
 
 ## Method: $S_3 \subset \mathrm{PSL}(2,7) \subset G_2$ Symmetry Reduction
 
@@ -34,14 +36,23 @@ Unlike floating-point numerical fits, our proof is certified by a **53 KB self-c
      - Exact triangle-inequality Lipschitz bound on $B_\infty(x_0, r)$: $\omega(r) \ge \sup_{z \in B_\infty(x_0, r)} \|Y(J(z) - J(x_0))\|_\infty$ satisfies $\omega(r) \le 3.236 \times 10^{-2}$,
      - **Strict contraction**: $K = \kappa + \omega(r) \le \mathbf{3.522 \times 10^{-2} < 1}$,
      - **Self-map**: $\eta \le (1 - K) r$ holds with a **$31.0\times$ safety margin**.
-   - By Banach's Fixed-Point Theorem, there exists a unique exact $x^* \in B_\infty(x_0, 2^{-22}) \subset \mathbb{R}^{88}$ with $F(x^*) = 0$, proving $R_{\mathbb{R}}(\mathbb{O}) \le 24$.
+   - By Banach's Fixed-Point Theorem, there exists a unique exact $x^* \in B_\infty(x_0, 2^{-22}) \subset \mathbb{R}^{88}$ with $T(x^*) = x^*$, i.e. $Y F(x^*) = 0$. Since $\|I - Y J(x_0)\|_\infty = \kappa < 1$, the matrix $Y J(x_0)$ is invertible (by Neumann series), hence $Y$ is invertible and $F(x^*) = 0$, proving $R_{\mathbb{R}}(\mathbb{O}) \le 24$.
+
+## Independent Exact-Rational Python Verification (`code/verify_octonion_bounds.py`)
+
+Running `python3 code/verify_octonion_bounds.py` (standard library only, exact `int` / `fractions.Fraction`, zero floats in any proof step, `< 0.1 s`) independently confirms:
+
+- **Octonion axioms**: constructs $T_{\mathbb{O}}$ via Cayley–Dickson doubling $\mathbb{R} \to \mathbb{C} \to \mathbb{H} \to \mathbb{O}$, proves unitality, alternativity, and exact Hurwitz norm-multiplicativity $\|xy\|^2 = \|x\|^2 \|y\|^2$ on all $8^4$ quartic terms, and recovers the 7 oriented Fano lines `[(1,2,3), (1,4,5), (1,7,6), (2,4,6), (2,5,7), (3,4,7), (3,6,5)]`.
+- **Theorem A ($R_{\mathbb{Z}[1/2]}(\mathbb{O}) \le 25$)**: verifies all 512/512 exact Brent equations for [`octonion_r25_z12.txt`](../../runs/20261129T0855Z-octonion-r25-z12/results/octonion_r25_z12.txt) (`max_den=2`, `max_num=2`, `nnz=295`), implying $R_F(\mathbb{O}_F) \le 25$ over every field $F$ with $\mathrm{char}(F) \ne 2$.
+- **Symbolic 512 $\to$ 88 reduction (no group-theory black box)**: directly expands all 512 Brent polynomials in $\mathbb{Z}[x_0, \dots, x_{107}]$ and verifies that **96** are identically $0$ and the remaining **416** are each identically equal to $\pm F_i(x)$ for one of the 88 canonical representatives.
+- **Theorem B ($R_{\mathbb{R}}(\mathbb{O}) \le 24$)**: independently computes exact rational $\eta = 7.430553 \times 10^{-9}$, $\kappa = 2.856675 \times 10^{-3} < 1$, conservative exact Lipschitz bound $\omega(r) = 2.743549 \times 10^{-2}$ over the entire box $B_\infty(x_0, 2^{-22})$, strict contraction $K = \kappa + \omega(r) = 3.029216 \times 10^{-2} < 1$, and self-map margin $(1-K)r/\eta = 31.11\times$, plus direct full-512 residual $\|F_{512}(x_0)\|_\infty = 1.068390 \times 10^{-7}$.
 
 ## Supporting Experiments & Negative Probes
 
 | Solver / Ansatz | Rank | Vars | Eqs | Converged Bounded | Best $\|R_{512}\|_2$ | Notes |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| `oct-z3` (`6` fixed + `6` $\mathbb{Z}_3$-orbits) | 24 | 216 | 176 | **40 / 200** | `1.23e-14` | Full Jacobian rank `176/176` (`min_chol_diag = 0.168`), 16D smooth real variety |
-| `oct-cert-s3` (`3` $P_2$-pairs + `3` $S_3$-orbits) | 24 | 108 | 88 | **7 / 80** | `1.05e-14` | **Certified exact `checked_i128` Krawczyk proof** ($K = 0.0352 < 1$) |
+| `oct-z3` (`6` fixed + `6` $\mathbb{Z}_3$-orbits) | 24 | 216 | 176 | **40 / 200** | `1.23e-14` | Numerical full Jacobian row rank `176/176` (`min_chol_diag = 0.168`, 16D local geometric freedom beyond 24 scaling gauges) |
+| `oct-cert-s3` (`3` $P_2$-pairs + `3` $S_3$-orbits) | 24 | 108 | 88 | **7 / 80** | `1.05e-14` | **Certified exact Krawczyk proof** (Rust `i128`: $K = 0.0352$; Python `Fraction`: $K = 0.0303 < 1$) |
 | `oct-z3` (`3` fixed + `7` $\mathbb{Z}_3$-orbits) | 24 | 204 | 176 | 0 / 200 | `5.02e-3` | Negative |
 | `oct-z3-opt` ($\kappa$-paired $\mathbb{Z}_3$, `3+3` pairs) | 24 | 108 | 176 | 0 / 80 | `2.94e-3` | Negative |
 | `oct-z3` (`5` fixed + `6` $\mathbb{Z}_3$-orbits) | 23 | 204 | 176 | 0 / 200 | `6.08e-3` | Negative |
@@ -50,18 +61,21 @@ Unlike floating-point numerical fits, our proof is certified by a **53 KB self-c
 
 ## Limitations & Open Questions
 
-- This proves **$R_{\mathbb{R}}(\mathbb{O}) \le 24$** (existence of an exact real rank-24 decomposition in an explicit $2^{-22}$ box), **not yet $R_{\mathbb{Q}}(\mathbb{O}) \le 24$**. The best explicit rational scheme remains our rank-25 scheme over $\mathbb{Z}[1/2]$ ([`runs/20261129T0855Z-octonion-r25-z12/`](../20261129T0855Z-octonion-r25-z12/report.md)).
-- Because the $S_3$ rank-24 locus is an 8-dimensional smooth real variety defined over $\mathbb{Z}$ (16-dimensional in the full $\mathbb{Z}_3$ locus), searching for an explicit rational ($\mathbb{Q}$) or low-degree algebraic point on this variety (or formalizing the `i128` Krawczyk check directly in Lean 4) is an immediate next step.
+- This proves **$R_{\mathbb{R}}(\mathbb{O}) \le 24$** (existence of an exact real rank-24 decomposition in an explicit $2^{-22}$ box), **not yet $R_{\mathbb{Q}}(\mathbb{O}) \le 24$**. The best explicit rational scheme remains our rank-25 scheme over $\mathbb{Z}[1/2]$ ([`runs/20261129T0855Z-octonion-r25-z12/`](../20261129T0855Z-octonion-r25-z12/report.md)), which holds over every field of characteristic $\ne 2$.
+- At the certified point $x^*$, the $88 \times 88$ Jacobian of the pinned $S_3$ system is proved nonsingular (by $\kappa + \omega(r) < 1$), so by the Implicit Function Theorem the unpinned $S_3$ rank-24 solution set is locally a smooth 20-dimensional manifold (8 geometric dimensions modulo 12 scaling gauges) in a neighborhood of $x^*$. Whether this locus (or the wider $\mathbb{Z}_3$ locus) contains an explicit rational ($\mathbb{Q}$) or low-degree algebraic point, as well as a full Lean 4 kernel formalization, remains an active next step.
 
 ## Reproduction
 
 ```bash
-# Build CPU-only verifier (~20s)
+# 1. Independent zero-dependency Python exact-rational verification of BOTH Theorem A (25 Z[1/2]) and Theorem B (24 R) (<0.1s)
+python3 code/verify_octonion_bounds.py
+
+# 2. Build Rust CPU-only verifier (~20s)
 CARGO_TARGET_DIR=$PWD/work/builds/fmm-cpu cargo build --manifest-path code/fmm/Cargo.toml --no-default-features --release
 
-# Independently verify the committed exact i128 Krawczyk certificate (<50 ms)
+# 3. Independently verify the committed exact i128 Krawczyk certificate in Rust (<50 ms)
 work/builds/fmm-cpu/release/fmm oct-verify-cert runs/20261202T0830Z-octonion-r24-real-cert/results/oct_r24_s3_krawczyk.cert.txt
 
-# Reproduce certificate generation from scratch (~3s)
+# 4. Reproduce certificate generation from scratch (~3s)
 work/builds/fmm-cpu/release/fmm oct-cert-s3 --out /tmp/oct_r24_test.cert.txt
 ```
