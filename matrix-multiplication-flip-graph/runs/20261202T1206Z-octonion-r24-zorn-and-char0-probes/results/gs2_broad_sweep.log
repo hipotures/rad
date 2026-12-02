@@ -1,0 +1,58 @@
+warning: unused variable: `m`
+   --> code/oct_zorn_descent.rs:434:9
+    |
+434 |     let m = ans.eqs.len();
+    |         ^ help: if this is intentional, prefix it with an underscore: `_m`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `apply_sp_to_vec` is never used
+   --> code/oct_zorn_descent.rs:122:4
+    |
+122 | fn apply_sp_to_vec(p: ([usize; 8], [i32; 8]), v: &[f64; 8]) -> [f64; 8] {
+    |    ^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `name` is never read
+   --> code/oct_zorn_descent.rs:175:5
+    |
+174 | struct Ansatz {
+    |        ------ field in this struct
+175 |     name: String,
+    |     ^^^^
+    |
+    = note: `Ansatz` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+warning: 3 warnings emitted
+
+=== PHASE 1: 22 S3 Conjugate-Pair & Odd-Orbit Rank-24 Ansatze (80 starts each, 8 threads) ===
+  [ 0.47s] s3_15_3_c3_2o6_3f1           vars= 90 hits= 0/80 best_res=1.114e0 full512=4.122e-1 max|x|=16.44
+  [ 0.47s] s3_15_3_c3_2o6_f2_f1         vars= 90 hits= 0/80 best_res=8.495e-1 full512=3.228e-1 max|x|=511.90
+  [ 0.40s] s3_15_3_c3_2o6_f3            vars= 84 hits= 0/80 best_res=8.735e-1 full512=2.502e-1 max|x|=26.71
+  [ 0.40s] s3_15_3_c3_1o6_3f3           vars= 84 hits= 0/80 best_res=1.398e0 full512=6.093e-1 max|x|=7.45
+  [ 0.46s] s3_15_3_c3_1o6_2f3_f2_f1     vars= 90 hits= 0/80 best_res=1.128e0 full512=3.604e-1 max|x|=19.09
+  [ 0.54s] s3_15_3_c3_1o6_1f3_3f2       vars= 96 hits= 0/80 best_res=8.231e-1 full512=3.388e-1 max|x|=31.04
+  [ 0.54s] s3_15_3_c3_3f3_3f2           vars= 96 hits= 0/80 best_res=1.619e0 full512=8.630e-1 max|x|=2.53
+  [ 0.55s] s3_18_2_2c1_3o6              vars= 96 hits= 0/80 best_res=7.167e-2 full512=2.725e-2 max|x|=13.48
+  [ 0.71s] s3_18_2_2c1_2o6_3f2          vars=108 hits= 0/80 best_res=1.426e0 full512=5.194e-1 max|x|=51.61
+  [ 0.54s] s3_18_2_2c1_2o6_2f3          vars= 96 hits= 0/80 best_res=7.912e-1 full512=3.586e-1 max|x|=13.76
+  [ 0.61s] s3_18_2_2c1_2o6_f3_f2_f1     vars=102 hits= 0/80 best_res=8.351e-1 full512=3.717e-1 max|x|=18.55
+  [ 0.53s] s3_18_2_2c1_1o6_4f3          vars= 96 hits= 0/80 best_res=1.731e0 full512=8.071e-1 max|x|=2.30
+  [ 0.70s] s3_18_2_2c1_1o6_2f3_3f2      vars=108 hits= 0/80 best_res=1.641e0 full512=9.819e-1 max|x|=6.45
+  [ 0.56s] s3_21_1_1c1_3o6_1f3          vars= 96 hits= 0/80 best_res=1.824e-2 full512=5.319e-3 max|x|=10.21
+  [ 0.65s] s3_21_1_1c1_3o6_f2_f1        vars=102 hits= 0/80 best_res=5.665e-3 full512=1.616e-3 max|x|=10.53
+  [ 0.73s] s3_21_1_1c1_2o6_3f2_1f3      vars=108 hits= 0/80 best_res=8.075e-1 full512=3.468e-1 max|x|=13.44
+  [ 0.56s] s3_21_1_1c1_2o6_3f3          vars= 96 hits= 0/80 best_res=1.033e0 full512=2.551e-1 max|x|=17.34
+  [ 0.65s] s3_21_1_1c1_2o6_2f3_f2_f1    vars=102 hits= 0/80 best_res=7.886e-1 full512=3.135e-1 max|x|=20.59
+  [ 0.54s] s3_real_3o6_2f3              vars= 96 hits= 0/80 best_res=6.141e-1 full512=2.764e-1 max|x|=6.04
+  [ 0.55s] s3_real_2o6_4f3              vars= 96 hits= 0/80 best_res=1.366e0 full512=3.025e-1 max|x|=3.73
+  [ 0.72s] s3_real_2o6_2f3_3f2          vars=108 hits= 0/80 best_res=7.885e-1 full512=4.949e-1 max|x|=4.65
+  [ 0.64s] s3_real_3o6_f3_f2_f1         vars=102 hits= 0/80 best_res=1.241e-2 full512=3.709e-3 max|x|=18.40
+
+=== PHASE 2: Unconstrained Zorn Conjugate-Pair Descent (16 starts each, 8 threads) ===
+  [15.89s] unc_15_3_rC21_to_R24         vars=504 hits= 0/16 best_res=1.559e0 full512=2.508e-1 max|x|=16.15
+  [17.74s] unc_18_2_rC22_to_R24         vars=528 hits= 0/16 best_res=4.936e-1 full512=7.694e-2 max|x|=21.12
+  [20.49s] unc_21_1_rC23_to_R24         vars=552 hits= 0/16 best_res=1.453e-1 full512=2.226e-2 max|x|=8.87
+
+All Gold Shot #2 sweeps complete in 66.67s.

@@ -1,0 +1,20 @@
+{
+  "run_id": "20261202T1206Z-octonion-r24-zorn-and-char0-probes",
+  "objective": "Execute CPU 8-thread probes for Gold Shot #2 (sigma-equivariant Zorn conjugate-pair descent and odd-orbit S3 rank-24 ansatze) and Gold Shot #4 (exact char-0 Z[1/2] direct flip-graph + Plus from octonion_r25_z12.txt and C3-orbit char-0 flip-graph from naive rank 64).",
+  "hardware": "CPU only (8 threads; local RTX 4070 Ti untouched)",
+  "inputs": {
+    "r25_z12": "runs/20261129T0855Z-octonion-r25-z12/results/octonion_r25_z12.txt"
+  },
+  "tools": {
+    "gs2_source": "code/oct_zorn_descent.rs",
+    "gs2_build": "rustc -C opt-level=3 -C target-cpu=native code/oct_zorn_descent.rs -o work/builds/oct_zorn_descent",
+    "gs4_source": "code/oct_char0_flip.rs",
+    "gs4_build": "rustc -C opt-level=3 -C target-cpu=native code/oct_char0_flip.rs -o work/builds/oct_char0_flip"
+  },
+  "runs": {
+    "gs2_broad": "--threads 8 --s3-starts 80 --max-iters 220 --unc-starts 16",
+    "gs2_deep_hot": "--deep-hot --threads 8 --s3-starts 200 --max-iters 2000 --unc-starts 0",
+    "gs4_direct": "direct --threads 8 --secs 60",
+    "gs4_c3_orbit": "c3-orbit --threads 8 --secs 60"
+  }
+}
