@@ -1,0 +1,39 @@
+{
+  "run_id": "20261202T2253Z-octonion-r24-2groups-and-grassmannian",
+  "date_utc": "2026-12-02T22:53:00Z",
+  "completed_utc": "2026-12-02T23:35:00Z",
+  "objective": "Construct an explicit exact rational rank-24 bilinear algorithm for 8x8x8 Cayley-Dickson octonion multiplication T_O (R_Q(T_O) <= 24) by replacing S_3 with purely rational 2-groups in Spin(8) (V_4, C_2^3, Moufang involutions M_{e1}, M_{e2}) and combining them with exact-R discrete Grassmannian search over Z.",
+  "hardware": {
+    "cpu_threads_cap": 8,
+    "local_gpu": "RTX 4070 Ti paused (unused)"
+  },
+  "authored_code": [
+    "code/oct_2group_sweep.rs",
+    "code/oct_r24_q_construct.py",
+    "code/oct_grassmannian_z.rs"
+  ],
+  "commands": [
+    "rustc -O code/oct_2group_sweep.rs -o work/builds/oct_2group_sweep",
+    "work/builds/oct_2group_sweep --threads 8 --starts 60 --box 5.0 --out runs/20261202T2253Z-octonion-r24-2groups-and-grassmannian/results/2group_hits.json",
+    "work/builds/oct_2group_sweep --threads 8 --starts 160 --box 5.0 --only V4_6o4,C23_3o8,M1_12o2,M1M2_6o4,s123M1_6o4 --out runs/20261202T2253Z-octonion-r24-2groups-and-grassmannian/results/2group_deep_box5.json",
+    "work/builds/oct_2group_sweep --threads 8 --starts 160 --box 50.0 --only V4_6o4,C23_3o8,M1M2_6o4 --out runs/20261202T2253Z-octonion-r24-2groups-and-grassmannian/results/2group_deep_box50.json",
+    "python3 code/oct_r24_q_construct.py --p 3 --q 2/3 --t 1/2 --out runs/20261202T2253Z-octonion-r24-2groups-and-grassmannian/results/octonion_r24_z30.txt",
+    "python3 code/verify_octonion_q.py runs/20261202T2253Z-octonion-r24-2groups-and-grassmannian/results/octonion_r24_z30.txt",
+    "python3 catalog/verify.py oct 8 runs/20261202T2253Z-octonion-r24-2groups-and-grassmannian/results/octonion_r24_z30.txt",
+    "rustc -O code/oct_grassmannian_z.rs -o work/builds/oct_grassmannian_z",
+    "work/builds/oct_grassmannian_z --mode d16-j4 --max-val 1 --threads 8 --secs 12 --out runs/20261202T2253Z-octonion-r24-2groups-and-grassmannian/results/grass_d16_m1.txt",
+    "work/builds/oct_grassmannian_z --mode d8-for-d16 --seed runs/20261202T2253Z-octonion-r24-2groups-and-grassmannian/results/grass_d16_m1.txt --max-val 1 --threads 8 --secs 15 --out runs/20261202T2253Z-octonion-r24-2groups-and-grassmannian/results/grass_d8_m1.txt"
+  ],
+  "headline_outcome": {
+    "theorem": "R_{Z[1/30]}(T_O) <= 24 (hence R_Q(T_O) <= 24)",
+    "scheme_file": "runs/20261202T2253Z-octonion-r24-2groups-and-grassmannian/results/octonion_r24_z30.txt",
+    "exact_verifiers": [
+      "code/verify_octonion_q.py: PASS (512/512 Cayley-Dickson + norm)",
+      "catalog/verify.py oct 8: PASS (mismatches=0, ring=Z[1/2*3*5], nnz=456, maxden=1728, lcmden=216000)"
+    ],
+    "new_components_discovered": [
+      "M_77 via <sigma_123, M_{e1}> (J_rk=499/512, kernel=77 = 48 + 28 + 1 modulus)",
+      "M_89 via <M_{e1}> (J_rk=487/512, kernel=89 = 48 + 28 + 13 moduli; singular rational stratum at octonion_r24_z30.txt with J_rk=485/512, kernel=91 = 48 + 28 + 15 moduli)"
+    ]
+  }
+}
