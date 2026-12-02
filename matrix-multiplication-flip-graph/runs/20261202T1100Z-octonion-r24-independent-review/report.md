@@ -317,13 +317,86 @@ The reviewer listed three optional cosmetic points:
 
 GitHub CI passed on `bb2bb48` (run 46885133211).
 
+## External review, part 3 (2026-12-02)
+
+The user pasted a third review, which did not name its tool. The reviewer had independently
+checked:
+- the integers of Theorem 4.3 (margin 30.96; 31.04 with the checker's ω);
+- the proofs of Theorem 4.1 and Lemma 4.2;
+- the orbit counts;
+- the isotypic counts of the symmetry directions: rescalings 12·1₊ ⊕ 12·1₋ ⊕ 12·2, triality
+  3·1₊ ⊕ 7·1₋ ⊕ 9·2;
+- the signatures (sum 64);
+- the parity argument;
+- the Pullagurla citations.
+
+The reviewer found no mathematical error and raised three main points.
+
+1. **Table 1 omitted the link between the Lean integers and F.** Core Lean has no reals or
+   derivatives. That `kappaNum`, `omegaNum`, `etaNum` equal 2^68 κ, 2^68 ω, 2^94 η for the
+   Jacobian of F is a paper argument. It rests on formal differentiation in `Jpacked`, the
+   base-2^92 unpacking given `packing_ok`, and `Mrow` = 2^52 M_m. Table 1 had listed only
+   Theorem 4.1 as unformalized.
+   - **Verified here:** the checker's own exact κ and η, from its own derivatives, equal
+     `kappaNum`/2^68 and `etaNum`/2^94 exactly. The merged ω·2^68 ≈ 8.82·10^18 is below
+     `omegaNum`.
+   - **Fixed:** Table 1 has rows for this link and for Lemma 4.2, and Section 5 explains it.
+     `verify.py` step 7 now asserts the exact equality.
+2. **Print the Lean statement.** Section 5 now prints `oct_r24_certificate` verbatim, with only
+   the line breaks changed, and a reading guide. The reviewer's optional unpacking lemma in Lean
+   was not done, because the Lean module was left untouched.
+3. **Pin the version.** Section 8 names release v1.7.0 and its DOI.
+
+**Minor points, all fixed:**
+- Theorem 4.1 is now called a "Krawczyk-type test", with a note that it is a contraction argument
+  in norm form (Rump).
+- The text describes the checker's sharper ω.
+- Pullagurla "gives" the 21-term decomposition; the bound ≤ 21 holds over every field of
+  characteristic ≠ 2 over which O splits.
+- §6.2 now says the Frobenius norms use an orthonormal basis of H. `analysis.py` uses
+  Gram–Schmidt.
+- §6.4: over F₂ the 16 equations with constant ±1 read 1 = 0, so at least 16 are always
+  unsatisfied.
+- §7 gains an explicitly untested hypothesis. Verified here: at three random points, the
+  512×576 Jacobian of Φ has rank 512 with smallest singular value 0.03–0.06; at x* the rank is
+  494.
+- The introduction says why the symmetry matters: an 88×88 square system that the kernel checks
+  in 48 s.
+- The abstract is shorter: 206 TeX words, down from 271.
+
+**Not changed:**
+- "Theorem 1.2" was kept rather than renamed "Proposition"; the reviewer called this a matter
+  of taste.
+- Jain's certificate size (the reviewer's "512×512") was not verified, so the introduction does
+  not mention it.
+
+The fixes are in conjectures commit `4e03cc9`, and CI passed (run 46890122764).
+
+## Release v1.7.0 (2026-12-02)
+
+The user asked for the merge, tag and release. The steps were:
+1. Release commit `6eca7bb` on `paper8-draft` set the version in `.zenodo.json` and
+   `CITATION.cff` and updated the README catalog, the problem section and the folder README.
+   CI passed (run 46890313278).
+2. `main` was fast-forwarded to `6eca7bb`; it was already an ancestor.
+3. The annotated tag `v1.7.0` was pushed. The earlier tags are lightweight.
+4. The GitHub release was published at 2026-12-02T13:29:19Z.
+5. Zenodo minted **10.5281/zenodo.24750948**, version 1.7.0, under concept DOI
+   10.5281/zenodo.24588312.
+6. Commit `85318dc` on main added the DOI to §8 of the paper and to both READMEs, as was done
+   for v1.6.0. CI passed (run 46892179968).
+
+**Pre-existing mismatch, not changed:** `results/octonion-multiplication-rank-24/src/Cargo.toml`
+declares `license = "MIT"`, while the repository and the Zenodo record are CC0. Paper 7's crate
+has the same mismatch.
+
 ## Stage 4: paper package (draft)
 
 The paper package is on branch `paper8-draft` of hipotures/conjectures, commit `af6862e`, and
 has not been merged. There is no tag and no Zenodo release. The branch contains:
 
 - `results/octonion-multiplication-rank-24/`:
-  - `paper.tex` and `paper.pdf` (10 pages after the review fixes, category B);
+  - `paper.tex` and `paper.pdf` (11 pages in v1.7.0, category B);
   - `README.md` with the "What is checked, and by what" table;
   - `data/`: the certificate (sha256 `3eeea66b…`) and x* to 60 digits;
   - `verify.py`, with step 7 checking that the Lean module holds this certificate;
@@ -359,5 +432,8 @@ sent.
 
 ## Next step
 
-The external reviewer judged the draft ready (part 2 above). The user decides on the merge of `paper8-draft`. A release and
-Zenodo DOI follow only after the user accepts. The Jain email is sent after that.
+Paper 8 is released as v1.7.0 (DOI 10.5281/zenodo.24750948). The remaining steps, each to be
+done only when the user asks:
+- fill the DOI and PDF link into [`jain-email-draft.md`](jain-email-draft.md) and send it;
+- decide on the src license mismatch;
+- possibly add a Lean unpacking lemma, or a Mathlib formalization of Theorem 4.1 for category A.
