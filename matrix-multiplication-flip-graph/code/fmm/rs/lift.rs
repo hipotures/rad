@@ -998,71 +998,158 @@ fn hensel_reconstruct_and_verify(
                 break;
             }
         }
-        if !den_ok {
-            if debug_recon {
-                eprintln!("  [recon prec={prec_bits}] ALL {n} COORDS RECONSTRUCTED! max_q={max_q} but lcm den > 2^36!");
+        // Fast path: global common denominator `den` fits safely in i128 when cubed.
+        let mut verified = false;
+        let mut fast_attempted = false;
+        if den_ok {
+            if let Some(d3) = (den as i128).checked_mul(den as i128).and_then(|v| v.checked_mul(den as i128)) {
+                fast_attempted = true;
+                let ints: Vec<i128> = coef.iter().map(|&(p, q)| p as i128 * (den / q) as i128).collect();
+                let mut exact = vec![0i128; positions];
+                let mut ea: Vec<(usize, i128)> = Vec::with_capacity(da);
+                let mut eb: Vec<(usize, i128)> = Vec::with_capacity(db);
+                let mut ec: Vec<(usize, i128)> = Vec::with_capacity(dc);
+                let mut overflow = false;
+                'terms: for t in 0..r {
+                    ea.clear();
+                    eb.clear();
+                    ec.clear();
+                    let base = t * width;
+                    for a in 0..da {
+                        let c = col_of[base + off[0] + a];
+                        if c != usize::MAX && ints[c] != 0 {
+                            ea.push((a, ints[c]));
+                        }
+                    }
+                    if ea.is_empty() { continue; }
+                    for b in 0..db {
+                        let c = col_of[base + off[1] + b];
+                        if c != usize::MAX && ints[c] != 0 {
+                            eb.push((b, ints[c]));
+                        }
+                    }
+                    if eb.is_empty() { continue; }
+                    for c_idx in 0..dc {
+                        let c = col_of[base + off[2] + c_idx];
+                        if c != usize::MAX && ints[c] != 0 {
+                            ec.push((c_idx, ints[c]));
+                        }
+                    }
+                    if ec.is_empty() { continue; }
+                    for &(a, u) in &ea {
+                        for &(b, v) in &eb {
+                            let Some(uv) = u.checked_mul(v) else { overflow = true; break 'terms; };
+                            let ab = (a * db + b) * dc;
+                            for &(c_idx, w) in &ec {
+                                let Some(uvw) = uv.checked_mul(w) else { overflow = true; break 'terms; };
+                                let Some(acc) = exact[ab + c_idx].checked_add(uvw) else { overflow = true; break 'terms; };
+                                exact[ab + c_idx] = acc;
+                            }
+                        }
+                    }
+                }
+                if !overflow {
+                    let mut ok = true;
+                    for pos in 0..positions {
+                        let Some(want) = d3.checked_mul(targets[pos] as i128) else {
+                            ok = false;
+                            break;
+                        };
+                        if exact[pos] != want {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    if ok {
+                        verified = true;
+                    } else {
+                        last_err = HenselOutcome::NotExact;
+                        continue;
+                    }
+                } else {
+                    fast_attempted = false; // retry with exact reduced-fraction fallback below
+                }
             }
-            continue;
         }
-        // Sparse exact check: sum_t (den u)(den v)(den w) = den^3 T over Z, with overflow-checked i128.
-        let ints: Vec<i128> = coef.iter().map(|&(p, q)| p as i128 * (den / q) as i128).collect();
-        let d3 = (den as i128).pow(3);
-        let mut exact = vec![0i128; positions];
-        let mut ea: Vec<(usize, i128)> = Vec::with_capacity(da);
-        let mut eb: Vec<(usize, i128)> = Vec::with_capacity(db);
-        let mut ec: Vec<(usize, i128)> = Vec::with_capacity(dc);
-        let mut overflow = false;
-        'terms: for t in 0..r {
-            ea.clear();
-            eb.clear();
-            ec.clear();
-            let base = t * width;
-            for a in 0..da {
-                let c = col_of[base + off[0] + a];
-                if c != usize::MAX && ints[c] != 0 {
-                    ea.push((a, ints[c]));
-                }
+        // Fallback when global LCM overflows i128 (e.g. many small distinct odd primes across terms):
+        // verify exact rational sum per position using reduced i128 fractions so valid lifts are never dropped!
+        if !fast_attempted && max_q <= (1u64 << 24) {
+            fn gcd128(mut a: i128, mut b: i128) -> i128 {
+                a = a.abs();
+                b = b.abs();
+                while b != 0 { let t = a % b; a = b; b = t; }
+                a
             }
-            if ea.is_empty() { continue; }
-            for b in 0..db {
-                let c = col_of[base + off[1] + b];
-                if c != usize::MAX && ints[c] != 0 {
-                    eb.push((b, ints[c]));
+            let mut exact_q: Vec<(i128, i128)> = vec![(0, 1); positions];
+            let mut ea: Vec<(usize, i128, i128)> = Vec::with_capacity(da);
+            let mut eb: Vec<(usize, i128, i128)> = Vec::with_capacity(db);
+            let mut ec: Vec<(usize, i128, i128)> = Vec::with_capacity(dc);
+            let mut q_ovf = false;
+            'qterms: for t in 0..r {
+                ea.clear();
+                eb.clear();
+                ec.clear();
+                let base = t * width;
+                for a in 0..da {
+                    let c = col_of[base + off[0] + a];
+                    if c != usize::MAX && coef[c].0 != 0 { ea.push((a, coef[c].0 as i128, coef[c].1 as i128)); }
                 }
-            }
-            if eb.is_empty() { continue; }
-            for c_idx in 0..dc {
-                let c = col_of[base + off[2] + c_idx];
-                if c != usize::MAX && ints[c] != 0 {
-                    ec.push((c_idx, ints[c]));
+                if ea.is_empty() { continue; }
+                for b in 0..db {
+                    let c = col_of[base + off[1] + b];
+                    if c != usize::MAX && coef[c].0 != 0 { eb.push((b, coef[c].0 as i128, coef[c].1 as i128)); }
                 }
-            }
-            if ec.is_empty() { continue; }
-            for &(a, u) in &ea {
-                for &(b, v) in &eb {
-                    let Some(uv) = u.checked_mul(v) else { overflow = true; break 'terms; };
-                    let ab = (a * db + b) * dc;
-                    for &(c_idx, w) in &ec {
-                        let Some(uvw) = uv.checked_mul(w) else { overflow = true; break 'terms; };
-                        let Some(acc) = exact[ab + c_idx].checked_add(uvw) else { overflow = true; break 'terms; };
-                        exact[ab + c_idx] = acc;
+                if eb.is_empty() { continue; }
+                for c_idx in 0..dc {
+                    let c = col_of[base + off[2] + c_idx];
+                    if c != usize::MAX && coef[c].0 != 0 { ec.push((c_idx, coef[c].0 as i128, coef[c].1 as i128)); }
+                }
+                if ec.is_empty() { continue; }
+                for &(a, na, da_) in &ea {
+                    for &(b, nb, db_) in &eb {
+                        let Some(nab) = na.checked_mul(nb) else { q_ovf = true; break 'qterms; };
+                        let Some(dab) = da_.checked_mul(db_) else { q_ovf = true; break 'qterms; };
+                        let g1 = gcd128(nab, dab);
+                        let (nab, dab) = (nab / g1, dab / g1);
+                        let ab = (a * db + b) * dc;
+                        for &(c_idx, nc, dc_) in &ec {
+                            let Some(pn) = nab.checked_mul(nc) else { q_ovf = true; break 'qterms; };
+                            let Some(pd) = dab.checked_mul(dc_) else { q_ovf = true; break 'qterms; };
+                            let g2 = gcd128(pn, pd);
+                            let (pn, pd) = (pn / g2, pd / g2);
+                            let (an, ad) = exact_q[ab + c_idx];
+                            if an == 0 {
+                                exact_q[ab + c_idx] = (pn, pd);
+                            } else {
+                                let g = gcd128(ad, pd);
+                                let Some(num) = an.checked_mul(pd / g).and_then(|x| pn.checked_mul(ad / g).and_then(|y| x.checked_add(y))) else { q_ovf = true; break 'qterms; };
+                                let Some(dn) = (ad / g).checked_mul(pd) else { q_ovf = true; break 'qterms; };
+                                if num == 0 {
+                                    exact_q[ab + c_idx] = (0, 1);
+                                } else {
+                                    let g3 = gcd128(num, dn);
+                                    exact_q[ab + c_idx] = (num / g3, dn / g3);
+                                }
+                            }
+                        }
                     }
                 }
             }
-        }
-        if overflow {
-            continue;
-        }
-        let mut ok = true;
-        for pos in 0..positions {
-            let want = d3 * targets[pos] as i128;
-            if exact[pos] != want {
-                ok = false;
-                break;
+            if !q_ovf {
+                let ok = (0..positions).all(|pos| exact_q[pos] == (targets[pos] as i128, 1));
+                if ok {
+                    verified = true;
+                    if !den_ok { den = max_q; }
+                } else {
+                    last_err = HenselOutcome::NotExact;
+                    continue;
+                }
             }
         }
-        if !ok {
-            last_err = HenselOutcome::NotExact;
+        if !verified {
+            if debug_recon {
+                eprintln!("  [recon prec={prec_bits}] ALL {n} COORDS RECONSTRUCTED (max_q={max_q}) but verification overflowed!");
+            }
             continue;
         }
         if debug_recon && prec_bits != 64 {

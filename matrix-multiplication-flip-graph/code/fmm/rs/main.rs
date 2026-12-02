@@ -57,10 +57,12 @@ struct Harvester {
 
 #[derive(Default)]
 struct HarvestQueue {
-    heap: std::collections::BinaryHeap<std::cmp::Reverse<(usize, u64)>>,
+    /// Per-rank FIFO queues enabling anti-starvation scheduling across rank buckets.
+    buckets: std::collections::BTreeMap<usize, std::collections::VecDeque<u64>>,
     items: std::collections::HashMap<u64, (Scheme, f64)>,
-    per_rank: std::collections::HashMap<usize, usize>,
     seq: u64,
+    pop_tick: u64,
+    rr_cursor: usize,
     closed: bool,
     /// After close, queued schemes of rank <= keep_rank are still tested (bounded by drain_left).
     keep_rank: usize,
@@ -89,14 +91,47 @@ impl Harvester {
                             let (m, cv) = &*shared;
                             let mut q = m.lock().unwrap();
                             loop {
+                                let lowest_rank = q.buckets.keys().next().copied();
                                 if q.closed {
                                     let have_best = by_rank.lock().unwrap().range(..=q.keep_rank).map(|(_, e)| e[3]).sum::<u64>();
-                                    if q.heap.peek().is_none_or(|top| top.0.0 > q.keep_rank) || q.drain_left == 0 || have_best >= 5 {
+                                    if lowest_rank.is_none_or(|r| r > q.keep_rank) || q.drain_left == 0 || have_best >= 5 {
                                         return;
                                     }
                                 }
-                                if let Some(std::cmp::Reverse((rank, id))) = q.heap.pop() {
-                                    *q.per_rank.get_mut(&rank).unwrap() -= 1;
+                                if let Some(min_r) = lowest_rank {
+                                    // Anti-starvation scheduler:
+                                    // - When draining on close or on even ticks (50%), always test the lowest rank.
+                                    // - On odd ticks (50%), round-robin across non-empty rank buckets, prioritizing
+                                    //   buckets with empirical mod-4 passes (or still untested) so an unliftable
+                                    //   bottom-rank F2 pile cannot starve liftable frontier ranks.
+                                    let chosen_rank = if q.closed || (q.pop_tick & 1) == 0 || q.buckets.len() == 1 {
+                                        min_r
+                                    } else {
+                                        let ranks: Vec<usize> = q.buckets.keys().copied().collect();
+                                        let br = by_rank.lock().unwrap();
+                                        let hot: Vec<usize> = ranks
+                                            .iter()
+                                            .copied()
+                                            .filter(|r| match br.get(r) {
+                                                None => true,
+                                                Some(e) => e[0] < 16 || e[1] > 0 || e[2] > 0,
+                                            })
+                                            .collect();
+                                        drop(br);
+                                        let pool = if !hot.is_empty() { &hot } else { &ranks };
+                                        let idx = q.rr_cursor % pool.len();
+                                        q.rr_cursor = q.rr_cursor.wrapping_add(1);
+                                        pool[idx]
+                                    };
+                                    q.pop_tick = q.pop_tick.wrapping_add(1);
+                                    let id = {
+                                        let dq = q.buckets.get_mut(&chosen_rank).unwrap();
+                                        let id = dq.pop_front().unwrap();
+                                        if dq.is_empty() {
+                                            q.buckets.remove(&chosen_rank);
+                                        }
+                                        id
+                                    };
                                     if q.closed { q.drain_left = q.drain_left.saturating_sub(1); }
                                     break q.items.remove(&id).unwrap();
                                 }
@@ -108,12 +143,13 @@ impl Harvester {
                         let name = format!("{}_r{}_{fp:016x}", s.fmt, s.rank());
                         if s.ring == Ring::F3 {
                             let r = fmm::f3lift::f3_support_lift(&s);
-                            if r.supp_mod9 {
+                            let any_mod9 = r.supp_mod9 || r.full_mod9;
+                            if any_mod9 {
                                 std::fs::write(dir.join("mod4").join(format!("{name}.scheme.txt")), s.to_text(&name, "fmm gpu f3 harvest"))
                                     .unwrap_or_else(|e| die(e.to_string()));
                             }
                             if let Some(q) = &r.rational {
-                                let kind = if r.exact_zt { "EXACT ZT" } else { "EXACT Q" };
+                                let kind = if r.exact_zt { "EXACT ZT" } else if r.full_mod9 && !r.supp_mod9 { "EXACT Q (FULL-JAC)" } else { "EXACT Q" };
                                 eprintln!("[{t:9.3}s] {kind} LIFT (F3): {name} max_den={}", r.max_den);
                                 std::fs::write(
                                     dir.join("lifted").join(format!("{name}_q.txt")),
@@ -122,8 +158,8 @@ impl Harvester {
                                 .unwrap_or_else(|e| die(e.to_string()));
                             }
                             let line = format!(
-                                "{{\"t\":{t:.3},\"fingerprint\":\"{fp:016x}\",\"ring\":\"F3\",\"rank\":{},\"supp_mod9\":{},\"lifted_steps\":{},\"exact_zt\":{},\"lifted\":{},\"max_den\":{},\"lift_ms\":{:.1}}}\n",
-                                s.rank(), r.supp_mod9, r.lifted_steps, r.exact_zt, r.rational.is_some(), r.max_den,
+                                "{{\"t\":{t:.3},\"fingerprint\":\"{fp:016x}\",\"ring\":\"F3\",\"rank\":{},\"supp_mod9\":{},\"full_mod9\":{},\"lifted_steps\":{},\"exact_zt\":{},\"lifted\":{},\"max_den\":{},\"lift_ms\":{:.1}}}\n",
+                                s.rank(), r.supp_mod9, r.full_mod9, r.lifted_steps, r.exact_zt, r.rational.is_some(), r.max_den,
                                 t1.elapsed().as_secs_f64() * 1e3
                             );
                             {
@@ -132,13 +168,13 @@ impl Harvester {
                             }
                             let mut st = stats.lock().unwrap();
                             st[2] += 1;
-                            st[3] += r.supp_mod9 as u64;
+                            st[3] += any_mod9 as u64;
                             st[4] += r.exact_zt as u64;
                             st[5] += r.rational.is_some() as u64;
                             let mut br = by_rank.lock().unwrap();
                             let e = br.entry(s.rank()).or_insert([0u64; 4]);
                             e[0] += 1;
-                            e[1] += r.supp_mod9 as u64;
+                            e[1] += any_mod9 as u64;
                             e[2] += r.exact_zt as u64;
                             e[3] += r.rational.is_some() as u64;
                             continue;
@@ -222,17 +258,16 @@ impl Harvester {
         let rank = s.rank();
         let (m, cv) = &*self.shared;
         let mut q = m.lock().unwrap();
-        let n = q.per_rank.entry(rank).or_insert(0);
-        if *n >= Self::PER_RANK {
+        let cur_len = q.buckets.get(&rank).map_or(0, |dq| dq.len());
+        if cur_len >= Self::PER_RANK {
             drop(q);
             self.stats.lock().unwrap()[1] += 1;
             return false;
         }
-        *n += 1;
         q.seq += 1;
         let id = q.seq;
         q.items.insert(id, (s, t));
-        q.heap.push(std::cmp::Reverse((rank, id)));
+        q.buckets.entry(rank).or_default().push_back(id);
         drop(q);
         cv.notify_one();
         self.stats.lock().unwrap()[0] += 1;
@@ -509,6 +544,10 @@ fn main() {
         "st-tower" => std::process::exit(structcheck::st_tower_main(&args[2..])),
         "ss-tower" => std::process::exit(structcheck::ss_tower_main(&args[2..])),
         "assemble" => std::process::exit(structcheck::assemble_main(&args[2..])),
+        "block-rev" => std::process::exit(structcheck::block_rev_main(&args[2..])),
+        "block-rev-scan" => std::process::exit(structcheck::block_rev_scan_main(&args[2..])),
+        "tile-cols" => std::process::exit(structcheck::tile_cols_main(&args[2..])),
+        "assemble-kk" => std::process::exit(structcheck::assemble_kk_main(&args[2..])),
         "rect-seed" => std::process::exit(structcheck::rect_seed_main(&args[2..])),
         "kt-residual" => std::process::exit(structcheck::kt_residual_main(&args[2..])),
         "border" => std::process::exit(structcheck::border_main(&args[2..])),
@@ -585,8 +624,8 @@ fn main() {
                     std::fs::write(format!("{dir}/{name}.txt"), txt).unwrap_or_else(|e| die(e.to_string()));
                 }
                 println!(
-                    "{{\"file\":\"{f}\",\"format\":\"{}\",\"rank\":{},\"supp_mod9\":{},\"lifted_steps\":{},\"exact_zt\":{},\"lifted\":{},\"max_den\":{},\"recon_fails\":{},\"verify_failed\":{},\"seconds\":{:.3}}}",
-                    s.fmt, s.rank(), res.supp_mod9, res.lifted_steps, res.exact_zt, res.rational.is_some(), res.max_den, res.recon_fails, res.verify_failed, t0.elapsed().as_secs_f64()
+                    "{{\"file\":\"{f}\",\"format\":\"{}\",\"rank\":{},\"supp_mod9\":{},\"full_mod9\":{},\"lifted_steps\":{},\"exact_zt\":{},\"lifted\":{},\"max_den\":{},\"recon_fails\":{},\"verify_failed\":{},\"seconds\":{:.3}}}",
+                    s.fmt, s.rank(), res.supp_mod9, res.full_mod9, res.lifted_steps, res.exact_zt, res.rational.is_some(), res.max_den, res.recon_fails, res.verify_failed, t0.elapsed().as_secs_f64()
                 );
             }
         }

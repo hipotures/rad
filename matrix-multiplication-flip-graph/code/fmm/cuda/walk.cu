@@ -965,7 +965,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       const int L1 = pick(nonempty, ws);
       const uint32_t m1 = __shfl_sync(kFull, live, L1);
       const int s1 = kCompact ? static_cast<int>(below(ws, __popc(m1))) : nth_bit(m1, static_cast<int>(below(ws, __popc(m1))));
-      const Tri<F> x = bcast_term<F>(t, s1, L1);
+      Tri<F> x = bcast_term<F>(t, s1, L1);
       int L2, s2;
       if (overlap_plus && (!adapt_ov || ((cnt.resets & 1u) == 0))) {
 #ifdef FMM_LEAN_LANE
@@ -1013,9 +1013,19 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
         s2 = kCompact ? static_cast<int>(below(ws, __popc(m2))) : nth_bit(m2, static_cast<int>(below(ws, __popc(m2))));
         if (L1 == L2 && s1 == s2) continue;
       }
-      const Tri<F> y = bcast_term<F>(t, s2, L2);
+      Tri<F> y = bcast_term<F>(t, s2, L2);
+      // Randomize x <-> y roles and mode permutation parity (all 6 permutations of {0,1,2}) so
+      // do_plus() has zero chiral bias between modes (fixes even-only (P, P+1, P+2) asymmetry).
+      const uint32_t sym_r = xs(ws);
+      int pL1 = L1, pS1 = s1, pL2 = L2, pS2 = s2;
+      if ((sym_r & 1u) != 0) {
+        const Tri<F> tmp = x; x = y; y = tmp;
+        const int tL = pL1, tS = pS1; pL1 = pL2; pS1 = pS2; pL2 = tL; pS2 = tS;
+      }
       int P = static_cast<int>(below(ws, 3));
-      int Q = (P + 1) % 3, R = (P + 2) % 3;
+      const bool odd_perm = ((sym_r >> 1) & 1u) != 0;
+      int Q = odd_perm ? (P + 2) % 3 : (P + 1) % 3;
+      int R = odd_perm ? (P + 1) % 3 : (P + 2) % 3;
       Tri<F> mid, ynew;
       F xP = zero_f<F>();
       if constexpr (kZT) {
@@ -1024,11 +1034,15 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
         bool nP = (r & 1u) != 0, nQ = ((r >> 1) & 1u) != 0;  // y' flips the signs of modes P, Q (and R if odd)
         if (sparse_plus) {
           int best_w = 1 << 20;
-          const int p0 = P, s0 = static_cast<int>(r & 3u);
+          const int p0 = P, s0 = static_cast<int>(r & 3u), o0 = odd_perm ? 1 : 0;
 #pragma unroll 1
-          for (int k = 0; k < 12; ++k) {
-            const int pc = (p0 + (k >> 2)) % 3, qc = (pc + 1) % 3, rc = (pc + 2) % 3;
-            const int sc = (s0 + (k & 3)) & 3;
+          for (int k = 0; k < 24; ++k) {
+            const int o = o0 ^ (k >= 12 ? 1 : 0);
+            const int k12 = k >= 12 ? (k - 12) : k;
+            const int pc = (p0 + (k12 >> 2)) % 3;
+            const int qc = o ? (pc + 2) % 3 : (pc + 1) % 3;
+            const int rc = o ? (pc + 1) % 3 : (pc + 2) % 3;
+            const int sc = (s0 + (k12 & 3)) & 3;
             const bool bp = (sc & 1) != 0, bq = (sc & 2) != 0;
             const F tyP = bp ? zneg(y.get(pc)) : y.get(pc);
             const F tyQ = bq ? zneg(y.get(qc)) : y.get(qc);
@@ -1036,10 +1050,9 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
             F txP, tmQ, tyRn;
             if (!sadd<kF3>(x.get(pc), zneg(tyP), txP) || !sadd<kF3>(x.get(qc), zneg(tyQ), tmQ) || !sadd<kF3>(x.get(rc), tyR, tyRn)) continue;
             const int w = znnz(txP) + znnz(tmQ) + znnz(tyRn) + znnz(x.get(rc)) - znnz(x.get(pc)) + znnz(y.get(pc)) - znnz(y.get(rc));
-            if (w < best_w) { best_w = w; P = pc; nP = bp; nQ = bq; }
+            if (w < best_w) { best_w = w; P = pc; Q = qc; R = rc; nP = bp; nQ = bq; }
           }
           if (best_w == (1 << 20)) continue;
-          Q = (P + 1) % 3; R = (P + 2) % 3;
         }
         const F yP = nP ? zneg(y.get(P)) : y.get(P), yQ = nQ ? zneg(y.get(Q)) : y.get(Q);
         const F yR = (nP != nQ) ? zneg(y.get(R)) : y.get(R);
@@ -1057,27 +1070,27 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
         auto midc = [&](int c) { return c == P ? y.get(c) : (c == Q ? (x.get(c) ^ y.get(c)) : x.get(c)); };
         mid = Tri<F>{midc(0), midc(1), midc(2)};
       }
-      // Destination: an empty slot in a least-loaded lane, avoiding L1 and L2 when possible
+      // Destination: an empty slot in a least-loaded lane, avoiding pL1 and pL2 when possible
       // (terms in the same lane never meet in a probe, and mid shares factors with x and y).
-      uint32_t cand = has_empty & ~((1u << L1) | (1u << L2));
+      uint32_t cand = has_empty & ~((1u << pL1) | (1u << pL2));
       if (!cand) cand = has_empty;
       const int load = ((cand >> lane) & 1u) ? nl : 99;
       const int min_load = __reduce_min_sync(kFull, load);
       const int E = pick(__ballot_sync(kFull, load == min_load), ws);
       const int hE = __shfl_sync(kFull, __ffs(~live & kAllSlots) - 1, E);
       if constexpr (kZT) {
-        if (lane == L1) t.set(s1, P, xP);  // x[P] -= y'[P]
-        if (lane == L2) t.put_term(s2, ynew);
+        if (lane == pL1) t.set(pS1, P, xP);  // x[P] -= y'[P]
+        if (lane == pL2) t.put_term(pS2, ynew);
       } else {
-        if (lane == L1) t.xr(s1, P, y.get(P));  // x[P] += y[P]
-        if (lane == L2) t.xr(s2, R, x.get(R));  // y[R] += x[R]
+        if (lane == pL1) t.xr(pS1, P, y.get(P));  // x[P] += y[P]
+        if (lane == pL2) t.xr(pS2, R, x.get(R));  // y[R] += x[R]
       }
       if (lane == E) { t.put_term(hE, mid); live |= 1u << hE; }
       ++rank;
       ++cnt.plus;
-      wL0 = L2; wS0 = s2; wL1 = E; wS1 = hE;
-      touch(L1, s1);
-      touch(L2, wS0);
+      wL0 = pL2; wS0 = pS2; wL1 = E; wS1 = hE;
+      touch(pL1, pS1);
+      touch(pL2, wS0);
       touch(E, wS1);
       wL0 = wL1 = -1;
       return true;
