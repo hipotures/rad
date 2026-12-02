@@ -1,0 +1,43 @@
+== polish
+    Newton step 0: max|F(x)| = 1.068e-07
+    Newton step 1: max|F(x)| = 4.841e-16
+    Newton step 2: max|F(x)| = 6.815e-28
+    Newton step 3: max|F(x)| = 5.931e-56
+    Newton step 4: max|F(x)| = 2.651e-109
+    Newton step 5: max|F(x)| = 1.096e-218
+    Newton step 6: max|F(x)| = 0.000e+00
+    |x* - x0|_inf = 7.429255e-09 <= r = 2.384186e-07: the Newton limit is the certified zero
+    wrote data/oct_r24_xstar.txt; max |sum_t u_t v_t w_t - T_O| at x* = 0.000e+00
+== reps
+    character of O: e -> 8, 3-cycles -> 2, transpositions -> 0
+    O = 2(1+) + 2(1-) + 2(2);  dim (O x O x O)^S3 = (8^3 + 2*2^3 + 3*0^3)/6 = 88
+    120 orbits on the 512 index triples: active {1: 8, 3: 24, 6: 56} (88), sign-cancelling {3: 32} (32)
+    invariant equations by block (H = Fix P3, P = H-perp): HHH:32, HHP:0, HPH:0, HPP:16, PHH:0, PHP:16, PPH:16, PPP:8, total 88
+    blocks where T_O is nonzero: ['HHH', 'HPP', 'PHP', 'PPH']
+    derivations of O: dim 14 (Lie algebra of G2)
+    derivations commuting with P3, P2: dim 1 (so the centralizer of S3 in G2 is 1-dimensional)
+== blocks
+    Frobenius norm of each group of terms restricted to each block (X,Y,Z), X,Y,Z in {H, P=H-perp}:
+      block   T_O   fixed (6)  orbit 1    orbit 2    orbit 3
+      HHH   4.000   1.899e+01  2.001e+01  9.236e+00  8.862e+00
+      HHP   0.000   3.608e-59  4.977e-59  3.186e-59  2.879e-59
+      HPH   0.000   1.442e-60  1.270e-59  2.285e-59  1.529e-59
+      HPP   4.000   0.000e+00  4.979e+00  1.901e+01  1.822e+01
+      PHH   0.000   5.098e-60  2.542e-59  2.133e-59  3.117e-59
+      PHP   4.000   1.689e-120  9.717e+00  1.966e+01  1.278e+01
+      PPH   4.000   0.000e+00  4.226e+00  1.471e+01  1.353e+01
+      PPP   0.000   0.000e+00  8.115e+00  1.752e+01  1.426e+01
+    HHH block (quaternion product, real rank 8): fixed terms give a tensor with flattening
+      ranks (4, 4, 4), the 18 orbit terms one with flattening ranks (4, 4, 4)
+      orbit 1 alone on HHH: flattening ranks (2, 2, 2)
+      orbit 2 alone on HHH: flattening ranks (2, 2, 2)
+      orbit 3 alone on HHH: flattening ranks (2, 2, 2)
+    centralizer generator moves x* (|D.x*| = 6.729e+00) and not by rescaling: True
+== jacobian
+    pivots 491..496: ['4.27e-02', '3.37e-02', '1.13e-02', '1.35e-14', '1.74e-14', '1.33e-14']
+    numerical rank of the 512 x 576 Jacobian at x* = 494 (largest pivot ratio 8.4e+11 at position 494)
+    so the variety of rank-24 decompositions has local dimension >= 576 - 494 = 82 at x*
+
+real	0m8,951s
+user	0m8,860s
+sys	0m0,018s

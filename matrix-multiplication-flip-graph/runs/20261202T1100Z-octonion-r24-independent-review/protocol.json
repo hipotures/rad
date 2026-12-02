@@ -1,0 +1,48 @@
+{
+  "run_id": "20261202T1100Z-octonion-r24-independent-review",
+  "utc": "2026-12-02T11:00:00Z",
+  "objective": "Independent review (stages 1-3 of the Paper 8 brief) of the R_R(T_O) <= 24 Krawczyk certificate without reusing octlm.rs or verify_octonion_bounds.py; structural analysis; core-Lean formalization of the discrete part.",
+  "inputs": {
+    "certificate": {
+      "path": "runs/20261202T0830Z-octonion-r24-real-cert/results/oct_r24_s3_krawczyk.cert.txt",
+      "sha256": "3eeea66b24b0f4b610c6a97954c4353b9ebee4e765077d6393c3194ec332cac9"
+    },
+    "lean_library": "hipotures/conjectures lean/ at commit 2886157 (copy, with OctonionMM/OctR24.lean added)"
+  },
+  "environment": {
+    "verifier": "Python 3.14.10 standard library only (fractions, decimal), local, 1 thread",
+    "analysis": "Python 3.14 + numpy (float64 Jacobian/fiber), Decimal Newton (360 digits) and PSLQ (600 digits) on the 4090 server",
+    "lean": "leanprover/lean4:v4.36.0, core only, decide +kernel, no native_decide, 4090 server (16 cores, 62 GB)"
+  },
+  "settings": {
+    "box_radius": "2^-22",
+    "x0_scale": "2^26",
+    "Y_scale": "2^16",
+    "pslq": {"digits": 600, "max_degree": 12, "coeff_bound": "10^(0.8*digits/n)"},
+    "jacobian_rank_tolerance": "complete pivoting, pivot ratio gap"
+  },
+  "authored_sources": {
+    "status": "not in Git; awaiting publication in hipotures/conjectures results/octonion-multiplication-rank-24/",
+    "backup": "4090 server ~/work-p8/p8-scratch-backup-20261202.tgz",
+    "files": {
+      "verify.py": "c0733c3f286248109e63ed3f603fabd83b4e571bed7791eed9541853b4b313fc",
+      "analysis.py": "4346ff08583e8eab72fe2db7de2b23d21922c71781c7d3f148945b4fee8e1f79",
+      "OctR24.lean": "1446856b208aff0ab88a16cb4c11049c63fdede023f7c15ecdcad10c8e545bed"
+    }
+  },
+  "results": {
+    "verdict": "certificate valid; no error found",
+    "kappa": 2.856675e-3,
+    "omega_verifier": 2.987755e-2,
+    "omega_lean": 3.2362e-2,
+    "eta": 7.430553e-9,
+    "margin_verifier": 31.04,
+    "margin_lean": 30.96,
+    "pslq": "no relation of degree <= 12 with norm < 1.003e36 for any of the 88 free coordinates",
+    "jacobian_rank_full": 494,
+    "local_dimension_lower_bound": 82,
+    "parity_obstruction": "16 representative equations read 2P = +-1; no solution unless 2 is a unit",
+    "lean_build_seconds": 48,
+    "lean_peak_rss_gb": 2.69
+  }
+}

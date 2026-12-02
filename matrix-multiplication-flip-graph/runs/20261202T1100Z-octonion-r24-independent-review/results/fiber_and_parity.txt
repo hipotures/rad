@@ -1,0 +1,18 @@
+Tangent space of the rank-24 decomposition variety at x* (numerical, float64, 512 x 576 Jacobian
+of all 24 terms with unrestricted factors):
+  numerical rank 494 -> kernel dimension 82 (pivots 494 / 495: 1.1e-2 / 1.4e-14)
+  rescalings (u,v,w) -> (a u, b v, w/(ab)) per term:     rank 48
+  + Lie algebra of G2 acting on all three factors:        rank 62  (+14)
+  + tangent of the S3-ansatz family (108 parameters, Jacobian rank 88 -> 20-dim family,
+    pushed forward rank 20):                              rank 69  (+7)
+  remaining kernel directions not explained by these:     13
+  max |J v| over the 48 + 14 + 20 generated vectors:      8.4e-15
+
+Parity obstruction of the S3 ansatz (exact, symbolic):
+  P2 fixes the indices 0..3 with signs (1, 1, -1, -1) and acts freely on the 24 terms, mapping
+  each term to one with the same parameters. For the 32 triples in {0..3}^3 with an even number
+  of indices in {2, 3} (sign product +1) the terms t and P2 t contribute the same monomial, so
+  these 32 of the 88 representative Brent polynomials have all non-constant coefficients even;
+  16 of these 32 have constant term +-1, i.e. read 2 P = +-1, e.g. (0,0,0): 2 P - 1 = 0.
+  Hence the ansatz has no solution over any commutative ring in which 2 is not a unit
+  (in particular none over F_2 or Z); no SAT solver is needed.

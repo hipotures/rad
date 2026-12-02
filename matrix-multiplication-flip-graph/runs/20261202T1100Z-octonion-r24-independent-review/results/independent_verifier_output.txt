@@ -1,0 +1,24 @@
+[1] T_O by Cayley-Dickson doubling == Lean cdMul transcription; 64 entries +-1;
+    unit e0, e_a e_b = +-e_(a xor b); alternativity x(xy) = (xx)y, (yx)x = y(xx)
+    and the Hurwitz identity N(xy) = N(x)N(y) hold as polynomial identities
+    (all 8^4 products expanded; 64 monomials x_a^2 y_b^2 remain, coefficient 1)
+[2] signed isomorphism to Baez (f_i f_(i+1) = f_(i+3)): e_i -> s_i f_pi(i),
+    pi = [0, 1, 2, 4, 3, 7, 5, 6]  s = [1, 1, 1, 1, 1, 1, 1, -1]
+[3] P3, P2 are automorphisms; P3^3 = P2^2 = 1, P2 P3 P2 = P3^2; <P3,P2> has order 6
+[4] 512 Brent polynomials in Z[x0..x107]: 96 identically 0, the other 416 each
+    identically +-(one of 88 distinct polynomials); all monomials squarefree
+    certificate: 88 free, 20 pinned (12 ones, 8 zeros); x0 = p/2^26, Y = q/2^16, r = 2^-22
+    equation order of the certificate: canonical (first triple of each class in lexicographic order, sign +1)
+[5] exact Krawczyk quantities on the box |x - x0|_inf <= r:
+    kappa = ||I - Y J(x0)||_inf      = 2.856675e-03
+    omega >= sup ||Y(J(z) - J(x0))|| = 2.987755e-02
+    K = kappa + omega               = 3.273423e-02  (< 1: True)
+    eta = ||Y F(x0)||_inf            = 7.430553e-09
+    (1 - K) r                       = 2.306141e-07  (eta <= (1-K) r: True, margin 31.04x)
+[6] all 24 terms are nonzero on the box (each factor has a coordinate bounded away from 0);
+    max_abc |B_abc(x0)| over all 512 Brent equations = 1.068390e-07
+VERIFIED: T_O has a real decomposition with 24 rank-one terms, so R_R(T_O) <= 24.
+
+real	0m1,767s
+user	0m1,741s
+sys	0m0,012s

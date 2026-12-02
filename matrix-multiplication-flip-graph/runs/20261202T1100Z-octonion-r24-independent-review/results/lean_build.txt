@@ -1,0 +1,24 @@
+Lean 4 v4.36.0 core only (no Mathlib), module OctonionMM/OctR24.lean, 725 lines, 90,320 bytes,
+built inside a copy of the conjectures `lean/` library on the 4090 server (16 cores, 62 GB).
+
+lake build (whole library, incremental): Built OctonionMM.OctR24 (48s); peak RSS 2.69 GB
+check_axioms.py: OK, 72 theorems; oct_r24_certificate depends on [Classical.choice, Quot.sound, propext]
+check_forbidden-equivalent over OctonionMM + StructuredMM: OK, 21 files
+(note: the repository script check_forbidden.py only scans ErdosGyarfas/**)
+
+Kernel type-checking time per heavy declaration (-Dprofiler, threshold 1 s):
+  S3_aut 2.7 s, zeros_ok 2.4 s, classes_ok 8.9 s, covered 4.4 s,
+  packing_ok 4.5 s, kappa_value 11.4 s, omega_value 5.7 s, eta_value 2.9 s
+
+Exact certificate integers (identical in an independent Python replica of the Lean definitions):
+  kappaNum = 843141498198319178     (2^68 kappa, kappa = 2.8567e-3)
+  omegaNum = 9551621777728430176    (2^68 omega, omega = 3.2362e-2; coarser than the Python
+                                     verifier's 2.9878e-2: unmerged monomials, triangle inequality)
+  etaNum   = 147177257832388018368  (2^94 eta,   eta   = 7.4306e-9)
+  contraction: kappaNum + omegaNum < 2^68                 (K = 0.03522)
+  self_map:    etaNum <= (2^68 - kappaNum - omegaNum) 2^4  (margin 30.96)
+
+Performance history (same machine): literal 88x88 Int list -> elaboration timeout (>100 s);
+packed rows (base 2^24) -> 3.8 s. Naive 88^3 kappa -> 129 s / 24 GB; base-2^92 packed rows with
+recursive balanced digits -> 53 s; direct Nat digit reads -> 11.4 s. Linear `fpos` lookups ->
+22 s per pass; packed base-2^8 / 2^32 lookup tables -> ~2 s.
