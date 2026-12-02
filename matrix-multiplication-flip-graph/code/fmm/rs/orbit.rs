@@ -260,8 +260,10 @@ fn settle_fast(
             orbits.swap_remove(i);
             canon.swap_remove(i);
             let mult = g / sz;
-            if mult % 2 == 1 && sz == 1 {
-                fixed.push(t);
+            if mult % 2 == 1 {
+                for k in 0..sz {
+                    fixed.push(act.apply_term(k, t));
+                }
             }
             if i < orbits.len() {
                 dirty.push(i);
@@ -378,22 +380,24 @@ fn step_orbit_fast(
                     return true;
                 }
             }
-            for p in 0..n_orb {
-                if orbits[p][mode] == fv {
-                    let mut np = orbits[p];
-                    np[m1] ^= fixed[f][m1];
-                    let ok_p = np[m1] == 0 || { let sz = act.term_orbit_size(np); sz == g || sz == 1 };
-                    if !ok_p { continue; }
-                    let mut orb_sum = 0u64;
-                    for k in 0..g {
-                        orb_sum ^= act.apply(k, m2, orbits[p][m2]);
+            if act.term_orbit_size(fixed[f]) == 1 {
+                for p in 0..n_orb {
+                    if orbits[p][mode] == fv {
+                        let mut np = orbits[p];
+                        np[m1] ^= fixed[f][m1];
+                        let ok_p = np[m1] == 0 || { let sz = act.term_orbit_size(np); sz == g || sz == 1 };
+                        if !ok_p { continue; }
+                        let mut orb_sum = 0u64;
+                        for k in 0..g {
+                            orb_sum ^= act.apply(k, m2, orbits[p][m2]);
+                        }
+                        orbits[p] = np;
+                        fixed[f][m2] ^= orb_sum;
+                        dirty.clear();
+                        dirty.push(p);
+                        settle_fast(act, orbits, canon, fixed, dirty);
+                        return true;
                     }
-                    orbits[p] = np;
-                    fixed[f][m2] ^= orb_sum;
-                    dirty.clear();
-                    dirty.push(p);
-                    settle_fast(act, orbits, canon, fixed, dirty);
-                    return true;
                 }
             }
             continue;

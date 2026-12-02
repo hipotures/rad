@@ -702,8 +702,8 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
         const F mine = sg_own > 0 ? t.get(s_own, e) : zneg(t.get(s_own, e));
         F b[4];
 #pragma unroll
-        for (int i = 0; i < 4; ++i) b[i] = __shfl_sync(kFull, mine, Ls[i]);
-        F acc = 0;
+        for (int i = 0; i < 4; ++i) b[i] = shfl_f(kFull, mine, Ls[i]);
+        F acc = zero_f<F>();
         if (active) {
 #pragma unroll
           for (int i = 0; i < 4; ++i) {
@@ -711,7 +711,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
             else if (lw[i] < 0) acc = f3add(acc, zneg(b[i]));
           }
         }
-        const uint32_t zb = __ballot_sync(kFull, active && acc == 0);
+        const uint32_t zb = __ballot_sync(kFull, active && is_zero(acc));
         if (zb) {
           const int z = __ffs(zb) - 1;
           int w[4];
@@ -719,7 +719,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
           int kdep = 3;
           while (kdep > 0 && w[kdep] == 0) --kdep;
           const int lk = Ls[kdep], wk_sgn = w[kdep];
-          const F ck = __shfl_sync(kFull, t.get(s_own, f), lk);
+          const F ck = shfl_f(kFull, t.get(s_own, f), lk);
           bool upd = false;
           for (int i = 0; i < m; ++i) {
             if (i != kdep && w[i] != 0 && lane == Ls[i]) {
@@ -728,7 +728,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
               upd = true;
             }
           }
-          if (lane == lk) { t.put_term(s_own, Tri<F>{0, 0, 0}); live &= ~(1u << s_own); }
+          if (lane == lk) { t.put_term(s_own, Tri<F>{zero_f<F>(), zero_f<F>(), zero_f<F>()}); live &= ~(1u << s_own); }
           --rank;
           ++cnt.groups;
           uint32_t todo = __ballot_sync(kFull, upd);
@@ -1106,7 +1106,8 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       if (lane == 0) f = *reinterpret_cast<volatile int*>(st.found);
       if (__shfl_sync(kFull, f, 0)) break;
     }
-    if (shuffle && (step & 1023u) == 1023u) {
+    constexpr uint32_t kShufMask = (S >= 6) ? 127u : 1023u;
+    if (shuffle && (step & kShufMask) == kShufMask) {
       const uint32_t r = xs(ws);
       const int m = 1 + static_cast<int>(((r >> 16) * 31u) >> 16);
       if constexpr (kCompact) {
@@ -1536,11 +1537,13 @@ void launch_f3(const Handle* h, unsigned long long steps) {
 
 template <int S>
 void launch_zt_wide(const Handle* h, unsigned long long steps) {
+  if (h->p.flags & kGroupReduce) return run<S64, S, true, true, true, true, false>(h, steps);
   run<S64, S, true, false, true, true, false>(h, steps);
 }
 
 template <int S>
 void launch_f3_wide(const Handle* h, unsigned long long steps) {
+  if (h->p.flags & kGroupReduce) return run<S64, S, true, true, true, true, true>(h, steps);
   run<S64, S, true, false, true, true, true>(h, steps);
 }
 
@@ -1631,8 +1634,8 @@ int fg_create(const FgParams* params, const uint64_t* start, uint32_t start_rank
     delete h;
     return 1;
   }
-  if (h->p.wide && h->p.ring && ((h->p.flags & kSmem) == 0 || (h->p.flags & kGroupReduce))) {
-    snprintf(g_err, sizeof g_err, "wide signed kernels require kSmem (bit 3) and no kGroupReduce (bit 1 clear)");
+  if (h->p.wide && h->p.ring && (h->p.flags & kSmem) == 0) {
+    snprintf(g_err, sizeof g_err, "wide signed kernels require kSmem (bit 3)");
     delete h;
     return 1;
   }

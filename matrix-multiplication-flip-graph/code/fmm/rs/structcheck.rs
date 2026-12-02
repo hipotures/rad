@@ -1980,6 +1980,277 @@ pub fn ss_tower_main(args: &[String]) -> i32 {
     }
 }
 
+fn format_assembled_scheme(op: &str, n: usize, terms: &[[Vec<Q>; 3]], source: &str) -> String {
+    let all_zt = terms.iter().all(|t| t.iter().all(|v| v.iter().all(|q| q.d == 1 && q.n.abs() <= 1)));
+    let max_den = terms.iter().flat_map(|t| t.iter().flat_map(|v| v.iter().map(|q| q.d))).max().unwrap_or(1);
+    let pow2 = max_den > 0 && (max_den & (max_den - 1)) == 0;
+    if all_zt {
+        let mut s = format!(
+            "# name={op}{n}_r{}_zt\n# rank={}\n# field=ZT\n# ring=ZT\n# source={source}\nshape={op}{n}\n",
+            terms.len(),
+            terms.len()
+        );
+        let fmt_zt = |v: &Vec<Q>| -> String {
+            v.iter().map(|q| if q.n > 0 { '+' } else if q.n < 0 { '-' } else { '0' }).collect()
+        };
+        for (idx, [a, b, c]) in terms.iter().enumerate() {
+            s.push_str(&format!("{idx}: {} | {} | {}\n", fmt_zt(a), fmt_zt(b), fmt_zt(c)));
+        }
+        s
+    } else {
+        let ring = if max_den == 1 { "Z" } else if pow2 { "Z[1/2]" } else { "Q" };
+        let tag = if max_den == 1 { "z" } else { "q" };
+        let mut s = format!(
+            "# name={op}{n}_r{}_{tag}\n# rank={}\n# field=Q\n# ring={ring}\n# source={source}\nshape={op}{n}\n",
+            terms.len(),
+            terms.len()
+        );
+        let fmt_q = |v: &Vec<Q>| -> String {
+            v.iter().map(|q| if q.d == 1 { format!("{}", q.n) } else { format!("{}/{}", q.n, q.d) }).collect::<Vec<_>>().join(",")
+        };
+        for (idx, [a, b, c]) in terms.iter().enumerate() {
+            s.push_str(&format!("{idx}: {} | {} | {}\n", fmt_q(a), fmt_q(b), fmt_q(c)));
+        }
+        s
+    }
+}
+
+/// `fmm assemble OP N SPLIT FILE...`:
+///   - `ug|gt N M UG_TOP G_MID UG_BOT` (N = M + K): assembles `ugN` (or `gtN` via mode 0<->2 swap)
+///     from `ug<M>x<N>`, `<M,K,N>`, and `ug<K>x<N>`.
+///   - `ul N M UL_TOP GGL_MID UGL_BOT` (N = M + K): assembles `ulN` from `ul<M>`, `ggl<M>x<K>x<M>`, `ugl<K>x<M>`.
+///   - `uu|ut N M UU_TOP UG_TOP UG_BOT_T UU_BOT` (N = M + K): assembles `uuN` (or `utN` via mode 0<->2 swap)
+///     from `uu<M>`, `ug<M>x<K>`, `ug<K>x<M>`, `uu<K>`.
+pub fn assemble_main(args: &[String]) -> i32 {
+    let run = || -> Result<String, String> {
+        if args.len() < 6 {
+            return Err("usage: fmm assemble (ug|gt|ul|uu|ut) N SPLIT FILES...".into());
+        }
+        let op = args[0].as_str();
+        let n: usize = args[1].parse().map_err(|_| format!("invalid N: {}", args[1]))?;
+        let m: usize = args[2].parse().map_err(|_| format!("invalid SPLIT: {}", args[2]))?;
+        if m == 0 || m >= n {
+            return Err(format!("SPLIT={m} must satisfy 0 < SPLIT < N={n}"));
+        }
+        let k = n - m;
+        let load = |p: &str| -> Result<Vec<[Vec<Q>; 3]>, String> {
+            let txt = std::fs::read_to_string(p).map_err(|e| format!("{p}: {e}"))?;
+            parse_fmm(&txt)
+        };
+        let ut_i = |sz: usize, r: usize, c: usize| -> usize { fmm::scheme::ut_idx(sz, r, c) };
+        let ut_p = |sz: usize, idx: usize| -> (usize, usize) { fmm::scheme::ut_pair(sz, idx) };
+        let mut terms: Vec<[Vec<Q>; 3]> = Vec::new();
+        let push_mapped = |out: &mut Vec<[Vec<Q>; 3]>,
+                           src: &[[Vec<Q>; 3]],
+                           dims: [usize; 3],
+                           swap_ab: bool,
+                           fa: &dyn Fn(usize) -> usize,
+                           fb: &dyn Fn(usize) -> usize,
+                           fc: &dyn Fn(usize) -> usize| {
+            for t in src {
+                let mut a = vec![Q::ZERO; dims[0]];
+                let mut b = vec![Q::ZERO; dims[1]];
+                let mut c = vec![Q::ZERO; dims[2]];
+                let (sa, sb) = if swap_ab { (&t[1], &t[0]) } else { (&t[0], &t[1]) };
+                for (i, &q) in sa.iter().enumerate() {
+                    if q.n != 0 { let dst = fa(i); a[dst] = a[dst] + q; }
+                }
+                for (i, &q) in sb.iter().enumerate() {
+                    if q.n != 0 { let dst = fb(i); b[dst] = b[dst] + q; }
+                }
+                for (i, &q) in t[2].iter().enumerate() {
+                    if q.n != 0 { let dst = fc(i); c[dst] = c[dst] + q; }
+                }
+                out.push([a, b, c]);
+            }
+        };
+
+        let check_op = match op {
+            "ug" | "gt" => {
+                if args.len() != 6 {
+                    return Err("usage: fmm assemble ug|gt N M UG_TOP G_MID UG_BOT".into());
+                }
+                let dims = [n * (n + 1) / 2, n * n, n * n];
+                let ug_top = load(&args[3])?;
+                let g_mid = load(&args[4])?;
+                let ug_bot = load(&args[5])?;
+                push_mapped(&mut terms, &ug_top, dims, false,
+                    &|i| { let (r, c) = ut_p(m, i); ut_i(n, r, c) },
+                    &|i| i,
+                    &|i| i);
+                push_mapped(&mut terms, &g_mid, dims, false,
+                    &|i| ut_i(n, i / k, m + (i % k)),
+                    &|i| (m + i / n) * n + (i % n),
+                    &|i| i);
+                push_mapped(&mut terms, &ug_bot, dims, false,
+                    &|i| { let (r, c) = ut_p(k, i); ut_i(n, m + r, m + c) },
+                    &|i| (m + i / n) * n + (i % n),
+                    &|i| (m + i / n) * n + (i % n));
+                if op == "gt" {
+                    for t in &mut terms { t.swap(0, 2); }
+                    "gt"
+                } else {
+                    "ug"
+                }
+            }
+            "ul" => {
+                if args.len() != 6 {
+                    return Err("usage: fmm assemble ul N M UL_TOP GGL_MID UGL_BOT".into());
+                }
+                let dims = [n * (n + 1) / 2, n * (n + 1) / 2, n * n];
+                let ul_top = load(&args[3])?;
+                let ggl_mid = load(&args[4])?;
+                let ugl_bot = load(&args[5])?;
+                let map_b_gl = |i: usize| -> usize {
+                    if i < k * m {
+                        let (j, col) = (i / m, i % m);
+                        ut_i(n, col, m + j)
+                    } else {
+                        let (col, j) = ut_p(k, i - k * m);
+                        ut_i(n, m + col, m + j)
+                    }
+                };
+                push_mapped(&mut terms, &ul_top, dims, false,
+                    &|i| { let (r, c) = ut_p(m, i); ut_i(n, r, c) },
+                    &|i| { let (col, row) = ut_p(m, i); ut_i(n, col, row) },
+                    &|i| (i / m) * n + (i % m));
+                push_mapped(&mut terms, &ggl_mid, dims, false,
+                    &|i| ut_i(n, i / k, m + (i % k)),
+                    &map_b_gl,
+                    &|i| i);
+                push_mapped(&mut terms, &ugl_bot, dims, false,
+                    &|i| { let (r, c) = ut_p(k, i); ut_i(n, m + r, m + c) },
+                    &map_b_gl,
+                    &|i| (m + i / n) * n + (i % n));
+                "ul"
+            }
+            "uu" | "ut" => {
+                if args.len() != 7 {
+                    return Err("usage: fmm assemble uu|ut N M UU_TOP UG_TOP UG_BOT_T UU_BOT".into());
+                }
+                let d = n * (n + 1) / 2;
+                let dims = [d, d, d];
+                let uu_top = load(&args[3])?;
+                let ug_top = load(&args[4])?;
+                let ug_bot_t = load(&args[5])?;
+                let uu_bot = load(&args[6])?;
+                push_mapped(&mut terms, &uu_top, dims, false,
+                    &|i| { let (r, c) = ut_p(m, i); ut_i(n, r, c) },
+                    &|i| { let (r, c) = ut_p(m, i); ut_i(n, r, c) },
+                    &|i| { let (r, c) = ut_p(m, i); ut_i(n, r, c) });
+                push_mapped(&mut terms, &ug_top, dims, false,
+                    &|i| { let (r, c) = ut_p(m, i); ut_i(n, r, c) },
+                    &|i| ut_i(n, i / k, m + (i % k)),
+                    &|i| ut_i(n, i / k, m + (i % k)));
+                push_mapped(&mut terms, &ug_bot_t, dims, true,
+                    &|i| ut_i(n, i % m, m + (k - 1 - i / m)),
+                    &|i| { let (r, c) = ut_p(k, i); ut_i(n, m + (k - 1 - c), m + (k - 1 - r)) },
+                    &|i| ut_i(n, i % m, m + (k - 1 - i / m)));
+                push_mapped(&mut terms, &uu_bot, dims, false,
+                    &|i| { let (r, c) = ut_p(k, i); ut_i(n, m + r, m + c) },
+                    &|i| { let (r, c) = ut_p(k, i); ut_i(n, m + r, m + c) },
+                    &|i| { let (r, c) = ut_p(k, i); ut_i(n, m + r, m + c) });
+                if op == "ut" {
+                    for t in &mut terms { t.swap(0, 2); }
+                    "ut"
+                } else {
+                    "uu"
+                }
+            }
+            _ => return Err(format!("unsupported assemble op {op:?}")),
+        };
+        verify_exact_q(check_op, n, &terms)?;
+        let src = format!("fmm assemble {} (exact Q/ZT verified)", args.join(" "));
+        Ok(format_assembled_scheme(check_op, n, &terms, &src))
+    };
+    match run() {
+        Ok(s) => { print!("{s}"); 0 }
+        Err(e) => { eprintln!("assemble: {e}"); 2 }
+    }
+}
+
+/// `fmm kt-residual N`: inspects the residual tensor after subtracting C(N, 3) skew-symmetric
+/// triple aggregates `T_{i,j,k}(s1)` from `kt_N`, verifying decoupling into N row tensors of
+/// size `(N-1) x (N-1) x N` and printing per-row residual slice matrices for algebraic analysis.
+pub fn kt_residual_main(args: &[String]) -> i32 {
+    let run = || -> Result<(), String> {
+        let [n_str] = args else { return Err("usage: fmm kt-residual N".into()); };
+        let n: usize = n_str.parse().map_err(|_| format!("invalid N: {n_str:?}"))?;
+        let d_k = n * (n - 1) / 2;
+        let d_s = n * (n + 1) / 2;
+        let want = build("kt", n)?;
+        let sign = |e: usize| -> i128 { if e % 2 == 0 { 1 } else { -1 } };
+        let k_idx = |i: usize, j: usize| -> (usize, i128) { pol(b'k', n, i, j).unwrap() };
+        let s_idx = |i: usize, j: usize| -> usize { sym_idx(n, i, j) };
+        for (name, mode) in [("alt_k-j-1", 0usize), ("const_plus1", 1), ("alt_i+j+k", 2)] {
+            let mut rem = want.clone();
+            for i in 0..n {
+                for j in (i + 1)..n {
+                    for k in (j + 1)..n {
+                        let s1 = match mode {
+                            0 => sign(k - j - 1),
+                            1 => 1,
+                            _ => sign(i + j + k),
+                        };
+                        let mut a = vec![Q::ZERO; d_k];
+                        let mut b = vec![Q::ZERO; d_k];
+                        let mut c = vec![Q::ZERO; d_s];
+                        let (aik, _) = k_idx(i, k);
+                        let (aij, _) = k_idx(i, j);
+                        let (bjk, _) = k_idx(j, k);
+                        a[aik] = Q::new(1, 1);
+                        a[aij] = Q::new(s1, 1);
+                        b[bjk] = Q::new(1, 1);
+                        b[aik] = Q::new(1, 1);
+                        c[s_idx(i, j)] = Q::new(1, 1);
+                        c[s_idx(i, k)] = Q::new(-s1, 1);
+                        c[s_idx(j, k)] = Q::new(s1, 1);
+                        for (x, &vx) in a.iter().enumerate().filter(|(_, q)| q.n != 0) {
+                            for (y, &vy) in b.iter().enumerate().filter(|(_, q)| q.n != 0) {
+                                let xy = vx * vy;
+                                for (z, &vz) in c.iter().enumerate().filter(|(_, q)| q.n != 0) {
+                                    let p = xy * vz;
+                                    let e = rem.entry((x, y, z)).or_insert(Q::ZERO);
+                                    *e = *e + Q::new(-p.n, p.d);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            rem.retain(|_, v| v.n != 0);
+            // Count any remaining 3-distinct-index monomials (should be 0!)
+            let mut cross = 0usize;
+            let mut shared_2 = 0usize;
+            for (&(x, y, z), _) in &rem {
+                let mut ka = (0, 0);
+                let mut kb = (0, 0);
+                for p in 0..n {
+                    for q in (p + 1)..n {
+                        if k_idx(p, q).0 == x { ka = (p, q); }
+                        if k_idx(p, q).0 == y { kb = (p, q); }
+                    }
+                }
+                let (ci, ck) = fmm::scheme::ut_pair(n, z);
+                let mut common = 0;
+                for r in 0..n {
+                    if (r == ka.0 || r == ka.1) && (r == kb.0 || r == kb.1) && (r == ci || r == ck) {
+                        common += 1;
+                    }
+                }
+                if common == 0 { cross += 1; } else if common == 2 { shared_2 += 1; }
+            }
+            println!("kt{n} triple-mode={name}: C(n,3)={} rem_nnz={} cross_3idx={cross} ambiguous_2row={shared_2}",
+                n * n.saturating_sub(1) * n.saturating_sub(2) / 6, rem.len());
+        }
+        Ok(())
+    };
+    match run() {
+        Ok(()) => 0,
+        Err(e) => { eprintln!("kt-residual: {e}"); 2 }
+    }
+}
+
 /// Returns 0 when the scheme matches the tensor, 1 otherwise (printed summary line as before).
 pub fn main(args: &[String]) -> i32 {
     let [op, n, path] = args else {
