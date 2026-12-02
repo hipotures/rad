@@ -128,7 +128,7 @@ def prepare_starts(fmm_bin: Path, starts_dir: Path) -> dict[str, Path]:
 
     f3_specs = [
         ("oct8_r25_f3", "oct", 8, RES_OCT),
-        ("ug8_r226_f3", "ug", 8, RES_N6 / "ug8_r226_zt.scheme.txt"),
+        ("ug8_r225_f3", "ug", 8, RES_N6 / "ug8_r225_zt.scheme.txt"),
         ("sw6_r113_f3", "sw", 6, RES_N6 / "sw6_r113_zt.scheme.txt"),
         ("ww6_r114_f3", "ww", 6, RES_N6 / "ww6_r114_q.scheme.txt"),
         ("ss6_r97_f3",  "ss", 6, RES_N6 / "ss6_r97_q.scheme.txt"),
@@ -232,8 +232,8 @@ def build_playlist(mode: str, worker: int, job_sec: int, lift_threads: int) -> l
         return [
             f3_job("w1_oct8_25_f3_s6",     "oct8_r25_f3", 24, slack=6, plateau=100000),
             f3_job("w1_oct8_25_f3_s8",     "oct8_r25_f3", 24, slack=8, plateau=500000),
-            f3_job("w1_ug8_226_f3_s6",     "ug8_r226_f3", 225, slack=6, plateau=100000),
-            f3_job("w1_ug8_226_f3_s8",     "ug8_r226_f3", 225, slack=8, plateau=100000),
+            f3_job("w1_ug8_225_f3_s6",     "ug8_r225_f3", 224, slack=6, plateau=100000),
+            f3_job("w1_ug8_225_f3_s8",     "ug8_r225_f3", 224, slack=8, plateau=100000),
             f3_job("w1_oct8_25_f3_s6_pd2", "oct8_r25_f3", 24, slack=6, plateau=250000, extra=["--pool-delta", "2", "--pool-every", "5"]),
         ]
     elif worker == 2:
