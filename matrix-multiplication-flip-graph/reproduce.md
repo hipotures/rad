@@ -117,3 +117,32 @@ $B lift --budget 4000000 work/derived/known-zt-f2/*.scheme.txt work/derived/f2-r
 
 Expected: every known ZT file verifies over Z; all F2 images lift (`"lifted":true`); the three F2
 records report `"general_mod4":false`.
+
+## Run 20261202T1858Z-structured-catalog-v1-audit (catalog v1.0.0 snapshot, baselines, double verification)
+
+CPU only, one worker (desktop limit). Requires the `fmm` binary (`work/builds/fmm-dev/release/fmm`, or
+`cargo build --release --no-default-features --manifest-path code/fmm/Cargo.toml` for a CPU-only build;
+without it `build_catalog.py` falls back to `catalog/verify.py`).
+
+```bash
+# (optional) refresh the general <a,b,c> table from the pinned catalog revisions
+D=work/inputs/sota-20261202; mkdir -p $D
+gh api "repos/sedoglavic/fmm_digest/contents/fmm_sota.json?ref=a804c27726cea38dbaf87c7da19c7af16b87b6fc" -H "Accept: application/vnd.github.raw" > $D/lille-fmm_sota.json
+gh api "repos/dronperminov/FastMatrixMultiplication/contents/docs/ranks.md?ref=c5b36d2cc70882d837b612d56df8fe1c734745a7" -H "Accept: application/vnd.github.raw" > $D/perminov-ranks.md
+python3 code/compute_baselines.py import-general --lille $D/lille-fmm_sota.json --perminov $D/perminov-ranks.md \
+  --lille-rev a804c27726cea38dbaf87c7da19c7af16b87b6fc --perminov-rev c5b36d2cc70882d837b612d56df8fe1c734745a7 \
+  --out catalog/general_mm_ranks.json
+# literature-only baselines with exact self-tests
+python3 code/compute_baselines.py baselines --self-test --out catalog/structured_baselines.json
+# snapshot, three verifications, comparison
+S=work/tmp/structured-mm-catalog-v1.0.0; FMM=$PWD/work/builds/fmm-dev/release/fmm
+python3 code/build_catalog.py --export-dir $S --version v1.0.0 --export-format both --workers 1
+python3 $S/verify.py --manifest $S/manifest.json --workers 1
+(cd $S && for f in schemes/* schemes_flipcpd/*; do b=$(basename $f); d=$(echo $b | sed -E 's/^[a-z]{2}-([0-9]+)-.*/\1/'); \
+  $FMM verify-struct ${b:0:2} ${d:0:$((${#d}/3))} $f; done) | grep -c ' mismatches=0 '
+(cd $S && sha256sum -c SHA256SUMS)
+python3 code/compute_baselines.py compare --manifest $S/manifest.json --out-dir runs/20261202T1858Z-structured-catalog-v1-audit/results
+```
+
+Expected: self-test lines for the matrix-vector constructions and 855 block decompositions; `202 passed, 0 failed`;
+`202` lines with `mismatches=0`; 202 `OK`; `cells: 76; Q: beats=71 matches=3 above=2; Z: beats=65 matches=3 above=0 n/a=8`.

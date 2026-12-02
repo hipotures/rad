@@ -377,13 +377,17 @@ def verify_manifest(manifest_path: Path, workers: int) -> int:
             rec = entry.get(slot)
             if not rec:
                 continue
-            rel = rec["file"]
-            key = (op, n, rel)
-            if key in seen:
-                continue
-            seen.add(key)
-            full = (resolve_root / rel).resolve()
-            jobs.append((op, n, str(full), rec.get("sha256"), rec.get("rank")))
+            # Every scheme file of the record: the fmm-format file and, when exported, its flip-cpd twin.
+            for file_key, sha_key in (("file", "sha256"), ("flipcpd_file", "flipcpd_sha256")):
+                rel = rec.get(file_key)
+                if not rel:
+                    continue
+                key = (op, n, rel)
+                if key in seen:
+                    continue
+                seen.add(key)
+                full = (resolve_root / rel).resolve()
+                jobs.append((op, n, str(full), rec.get(sha_key), rec.get("rank")))
 
     failures = 0
     with concurrent.futures.ProcessPoolExecutor(max_workers=workers) as ex:
@@ -392,7 +396,7 @@ def verify_manifest(manifest_path: Path, workers: int) -> int:
             if not ok:
                 failures += 1
 
-    print(f"\nVerified {len(jobs)} unique catalog schemes: {len(jobs) - failures} passed, {failures} failed.")
+    print(f"\nVerified {len(jobs)} unique catalog scheme files: {len(jobs) - failures} passed, {failures} failed.")
     return 1 if failures else 0
 
 

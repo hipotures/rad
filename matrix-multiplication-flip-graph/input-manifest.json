@@ -1,6 +1,6 @@
 {
  "topic": "matrix-multiplication-flip-graph",
- "updated": "2026-11-28",
+ "updated": "2026-12-02",
  "inputs": [
   {
    "id": "survey-md",
@@ -229,6 +229,38 @@
    "sha256": "4623fdb32a4af5f564c38ee03918f9e4ca94cada4af2b69dd2db4fb3d8488c44",
    "tracked": false,
    "recovery": "gh api repos/solven-eu/matmulcatalog/contents/<file>?ref=<revision> --jq '.content' | base64 -d > work/inputs/4x4x4-r48-dps2025.json"
+  },
+  {
+   "id": "lille-fmm-sota-20261201",
+   "path": "work/inputs/sota-20261202/lille-fmm_sota.json",
+   "role": "best known general MM ranks (characteristic 0), Lille catalogue digest",
+   "source": "https://github.com/sedoglavic/fmm_digest/blob/a804c27726cea38dbaf87c7da19c7af16b87b6fc/fmm_sota.json (fetched with gh api 2026-12-02)",
+   "revision": "a804c27726cea38dbaf87c7da19c7af16b87b6fc",
+   "bytes": 343798,
+   "sha256": "d02947a0312886b82ccd552539a70c2f0354cbe1c6fc5c0e39c38fa6df64e92e",
+   "tracked": false,
+   "recovery": "Downloadable at the pinned commit; the a,b,c <= 10 subset is tracked in catalog/general_mm_ranks.json."
+  },
+  {
+   "id": "perminov-ranks-20261202",
+   "path": "work/inputs/sota-20261202/perminov-ranks.md",
+   "role": "best known general MM ranks over Z_T, Z, Q (Perminov)",
+   "source": "https://github.com/dronperminov/FastMatrixMultiplication/blob/c5b36d2cc70882d837b612d56df8fe1c734745a7/docs/ranks.md (fetched with gh api 2026-12-02)",
+   "revision": "c5b36d2cc70882d837b612d56df8fe1c734745a7",
+   "bytes": 46064,
+   "sha256": "b3827dbdea3fc360c0bdc192fd780cd6a6bd398819750ee7a745eea98dd3c69f",
+   "tracked": false,
+   "recovery": "Downloadable at the pinned commit; the a,b,c <= 10 subset is tracked in catalog/general_mm_ranks.json."
+  },
+  {
+   "id": "flip-cpd-license",
+   "path": "catalog/LICENSE-flip-cpd.txt",
+   "role": "MIT license of khoruzhii/flip-cpd (third-party notice for the catalog snapshot)",
+   "source": "https://github.com/khoruzhii/flip-cpd/blob/9eeb17f487f14103d7128cf290ae61535d8983b1/LICENSE",
+   "revision": "9eeb17f487f14103d7128cf290ae61535d8983b1",
+   "bytes": 1073,
+   "sha256": "77c054e901d012d441ca217a22cbca1ed9b2c13cb8287c2438454419857a522c",
+   "tracked": true
   }
  ]
 }
