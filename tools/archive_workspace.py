@@ -89,7 +89,7 @@ def reason(path, data=None):
     """Check artifact role/size; audit can supply the actual indexed bytes."""
     relative = path.relative_to(ROOT)
     parts = relative.parts
-    if parts[0] not in {STUDY, "docs", "tools", "research", "benchmarks", "launchers"} | ROOT_TOPICS:
+    if parts[0] not in {STUDY, ".github", "docs", "tools", "research", "benchmarks", "launchers"} | ROOT_TOPICS:
         if not (len(parts) == 1 and path.name in ROOT_FILES):
             return "outside-managed-research"
     if path.is_symlink():

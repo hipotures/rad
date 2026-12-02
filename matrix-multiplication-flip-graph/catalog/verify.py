@@ -396,18 +396,54 @@ def verify_manifest(manifest_path: Path, workers: int) -> int:
     return 1 if failures else 0
 
 
+def verify_rank_catalog(catalog_path: Path, workers: int) -> int:
+    data = json.loads(catalog_path.read_text(encoding="utf-8"))
+    topic_root = catalog_path.parent
+    seen: set[Tuple[str, int, str]] = set()
+    jobs: List[Tuple[str, int, str, Optional[str], Optional[int]]] = []
+    for op, sizes in data.get("formats", {}).items():
+        if op not in STRUCT_OPS:
+            continue
+        for n_str, cell in sizes.items():
+            n = int(n_str)
+            for slot in ("best_overall", "best_zt"):
+                rec = cell.get(slot)
+                if not rec or not rec.get("path"):
+                    continue
+                rel = rec["path"]
+                key = (op, n, rel)
+                if key in seen:
+                    continue
+                seen.add(key)
+                full = (topic_root / rel).resolve()
+                jobs.append((op, n, str(full), None, rec.get("rank")))
+
+    failures = 0
+    with concurrent.futures.ProcessPoolExecutor(max_workers=workers) as ex:
+        for ok, msg in ex.map(_verify_job, jobs):
+            print(msg)
+            if not ok:
+                failures += 1
+
+    print(f"\nVerified {len(jobs)} unique rank-catalog winners: {len(jobs) - failures} passed, {failures} failed.")
+    return 1 if failures else 0
+
+
 def main(argv: Sequence[str]) -> int:
     ap = argparse.ArgumentParser(description="Exact rational verifier for structured matrix multiplication schemes.")
     ap.add_argument("--manifest", type=Path, help="Verify all schemes listed in a catalog manifest.json")
-    ap.add_argument("--workers", type=int, default=min(8, os.cpu_count() or 1), help="Parallel workers for --manifest")
+    ap.add_argument("--rank-catalog", type=Path, help="Verify all winning schemes listed in rank-catalog.json")
+    ap.add_argument("--workers", type=int, default=min(8, os.cpu_count() or 1), help="Parallel workers")
     ap.add_argument("pos", nargs="*", help="Single-file mode: <op> <n> <scheme_file>")
     args = ap.parse_args(argv)
 
     if args.manifest:
         return verify_manifest(args.manifest.resolve(), max(1, args.workers))
+    if args.rank_catalog:
+        return verify_rank_catalog(args.rank_catalog.resolve(), max(1, args.workers))
 
     if len(args.pos) != 3:
-        ap.error("Provide either --manifest <manifest.json> or <op> <n> <scheme_file>")
+        ap.error("Provide --manifest <manifest.json>, --rank-catalog <rank-catalog.json>, or <op> <n> <scheme_file>")
 
     op, n_str, file_str = args.pos
     res = verify_scheme(op, int(n_str), Path(file_str))

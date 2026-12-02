@@ -1,0 +1,117 @@
+name: Update Structured MM Scorecard
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "matrix-multiplication-flip-graph/runs/**/results/*.scheme.txt"
+      - "matrix-multiplication-flip-graph/code/build_scorecard.py"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-structured-mm-scorecard
+  cancel-in-progress: false
+
+jobs:
+  verify-and-update:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository (full history for progression timeline)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Verify newly added or modified structured char-0 schemes
+        if: github.event_name == 'push'
+        shell: bash
+        run: |
+          set -euo pipefail
+          before="${{ github.event.before }}"
+          after="${{ github.sha }}"
+          if [[ "$before" == "0000000000000000000000000000000000000000" ]]; then
+            exit 0
+          fi
+          python3 - "$before" "$after" <<'PY'
+          import re, subprocess, sys
+          from pathlib import Path
+
+          sys.path.insert(0, "matrix-multiplication-flip-graph/catalog")
+          import verify
+
+          before, after = sys.argv[1], sys.argv[2]
+          out = subprocess.check_output(
+              ["git", "diff", "--name-only", "--diff-filter=AM", before, after],
+              text=True,
+          )
+          pat = re.compile(r"^([a-z]{2})(\d+)_r(\d+)_[a-z0-9_]+\.scheme\.txt$")
+          checked = 0
+          for rel in out.splitlines():
+              if not rel.startswith("matrix-multiplication-flip-graph/runs/") or not rel.endswith(".scheme.txt"):
+                  continue
+              p = Path(rel)
+              m = pat.match(p.name)
+              if not m:
+                  continue
+              op, n_str, _ = m.groups()
+              if op not in verify.STRUCT_OPS:
+                  continue
+              text = p.read_text(encoding="utf-8")
+              if any(l.strip() in ("# field=F2", "# field=F3") for l in text.splitlines()):
+                  continue
+              res = verify.verify_scheme(op, int(n_str), p)
+              print(f"OK   {op}{n_str} rank={res['rank']} ring={res['ring']} nnz={res['nnz']} mismatches={res['mismatches']} {p.name}")
+              if res["mismatches"] != 0:
+                  sys.exit(1)
+              checked += 1
+          print(f"Verified {checked} newly added/modified structured char-0 schemes.")
+          PY
+
+      - name: Decide whether scorecard rebuild is needed
+        id: check
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            echo "rebuild=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed=$(git diff-tree --no-commit-id --name-only -r "${{ github.sha }}")
+          if grep -qx "matrix-multiplication-flip-graph/SCORECARD.md" <<<"$changed" \
+             && grep -qx "matrix-multiplication-flip-graph/rank-catalog.json" <<<"$changed"; then
+            echo "Scorecard and rank-catalog.json were already updated in this commit; skipping bot commit."
+            echo "rebuild=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "rebuild=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Rebuild SCORECARD.md and rank-catalog.json
+        if: steps.check.outputs.rebuild == 'true'
+        run: python3 matrix-multiplication-flip-graph/code/build_scorecard.py
+
+      - name: Independently verify all rank-catalog winners in pure Python
+        run: python3 matrix-multiplication-flip-graph/catalog/verify.py --rank-catalog matrix-multiplication-flip-graph/rank-catalog.json
+
+      - name: Commit and push updated scorecard if changed
+        if: steps.check.outputs.rebuild == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- matrix-multiplication-flip-graph/SCORECARD.md matrix-multiplication-flip-graph/rank-catalog.json; then
+            echo "No scorecard changes to commit."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- matrix-multiplication-flip-graph/SCORECARD.md matrix-multiplication-flip-graph/rank-catalog.json
+          git commit -m "Refresh structured MM SCORECARD.md and rank-catalog.json [skip ci]"
+          git pull --rebase origin main
+          git push origin main
