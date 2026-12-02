@@ -326,7 +326,7 @@ def render_scorecard(
         "Matrix parameterizations ($n \\times n$, with $T_n = n(n+1)/2$, $K_n = n(n-1)/2$):",
         "`g` general ($n^2$), `u` upper triangular ($T_n$), `l` lower triangular ($T_n$),",
         "`s` symmetric $A^T=A$ ($T_n$), `w` skew-off-diagonal + free diagonal ($T_n$), `k` skew-symmetric $A^T=-A$ ($K_n$).",
-        "Exact characteristic-0 tensor isomorphisms: **`uu ≅ ut`** (mode $0 \\leftrightarrow 2$ swap) and **`ug ≅ gt`** (cyclic mode permutation),",
+        "Exact characteristic-0 tensor isomorphisms: **`uu ≅ ut`** (mode $0 \\leftrightarrow 2$ swap) and **`ug ≅ gt`** (also the mode $0 \\leftrightarrow 2$ swap; schemes obtained from their twin by this swap carry `isotwin` in `source_file`),",
         "giving **17 distinct non-isomorphic tensors** per $n$. Over $\\mathbb{F}_2$ (where $-1 = +1$), `ss/sw/ww`, `st/wt`, `us/uw`, and `sg/wg` collapse to the same tensor.",
         "",
         "| Code | Group | Bilinear Map | Mode Dims | Notes / Isomorphisms |",

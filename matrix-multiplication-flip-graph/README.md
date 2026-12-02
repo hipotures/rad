@@ -13,7 +13,7 @@ structured bilinear maps, searched with flip graphs over F2, F3 or `{-1,0,1}`, f
 > **Release catalog `structured-mm-catalog` v1.0.0 (prepared, not yet published):** SOTA audit, literature-only
 > block/peeling baselines over Q and Z, and double verification of the frozen snapshot in
 > [run 20261202T1858Z](runs/20261202T1858Z-structured-catalog-v1-audit/report.md)
-> (71/76 cells strictly below the best known / block baseline over Q, 65 over Z; tools in [`catalog/`](catalog/README.md)).
+> (71/77 cells strictly below the best known / block baseline over Q, 65 over Z; tools in [`catalog/`](catalog/README.md)).
 
 ## Status (2026-11-28)
 

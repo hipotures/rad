@@ -9,6 +9,7 @@ Standalone verification and frozen-snapshot export tooling for the **19 structur
 - **Literature-only baselines**: [`../code/compute_baselines.py`](../code/compute_baselines.py) — recursive block/peeling/general-relaxation upper bounds over Q and Z for all 19 formats, `n = 1..10`, built only from published data ([`structured_baselines.json`](structured_baselines.json); `--self-test` checks every construction exactly), plus `compare` against a snapshot manifest.
 - **General MM ranks** `<a,b,c>`, `a,b,c <= 10`: [`general_mm_ranks.json`](general_mm_ranks.json) (Lille `fmm_digest` and Perminov `ranks.md`, pinned commits and SHA-256).
 - **Announced claims without scheme files** (annotation only, never a baseline): [`announced_claims.json`](announced_claims.json).
+- **Isomorphic twins** (`uu ≅ ut`, `ug ≅ gt`, both a swap of modes A and C): [`../code/iso_twin.sh`](../code/iso_twin.sh) derives the exact twin of a scheme file (rank, ring and nnz preserved).
 - **Third-party license**: [`LICENSE-flip-cpd.txt`](LICENSE-flip-cpd.txt) (verbatim, `khoruzhii/flip-cpd` at `9eeb17f4`), reproduced in every snapshot `LICENSE`.
 - **v1.0.0 audit** (SOTA review, baseline comparison, double verification): [`../runs/20261202T1858Z-structured-catalog-v1-audit/report.md`](../runs/20261202T1858Z-structured-catalog-v1-audit/report.md).
 

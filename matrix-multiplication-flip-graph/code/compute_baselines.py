@@ -29,7 +29,7 @@ Constructions (for every format f and size n = 1..10):
 
 Rectangular sub-families: XG(x, m, r) = (m x m structured x) * (general m x r),
 with x in {u, s, w, k}; triu(X Z^T) for X, Z general m x q is isomorphic to
-XG(u, m, q) (cyclic mode permutation, the rectangular form of ug ~ gt).
+XG(u, m, q) (swap of modes A and C, the rectangular form of ug ~ gt).
 Matrix-vector bases: XG(u|s|w, m, 1) = T_m (exact constructions, integer),
 XG(k, m, 1) <= (m-1)(m+2)/2 over Z[1/2] (explicit construction, the count of
 Fawzi et al. 2022) and <= min(m(m-1), T_m) over Z.  All matrix-vector

@@ -57,12 +57,16 @@ profile. The baselines reproduce independently derived values from the 2026-11-2
 Output: [`../../catalog/structured_baselines.json`](../../catalog/structured_baselines.json). It holds 190 entries
 (19 formats × `n = 1..10`), each with value and construction over Q and Z.
 
-## 3. Results: catalog vs best known / block baseline (76 cells, `n = 4..10`)
+## 3. Results: catalog vs best known / block baseline (77 cells, `n = 4..10`)
+
+The counts include the `gt4` cell added by the follow-up run
+[`20261202T1932Z-structured-iso-twins`](../20261202T1932Z-structured-iso-twins/report.md).
+Before that run there were 76 cells, with 3 ties over Q and 3 over Z.
 
 | | below baseline | equal | above | no integer scheme |
 |---|---:|---:|---:|---:|
-| over Q (best scheme over any ring vs rational baseline) | **71** | 3 | 2 | — |
-| over Z (best integer scheme vs integer baseline) | **65** | 3 | 0 | 8 |
+| over Q (best scheme over any ring vs rational baseline) | **71** | 4 | 2 | — |
+| over Z (best integer scheme vs integer baseline) | **65** | 4 | 0 | 8 |
 | below over Q **and** over Z | **62** | | | |
 
 At `n >= 6`, 66 of 67 cells are strictly below the rational baseline. The exception is `ul8`.
@@ -81,7 +85,7 @@ At `n >= 6`, 66 of 67 cells are strictly below the rational baseline. The except
 |---|---|---|---|---|
 | `ul8` | 170 `Z_T` | **170** / 171 | 4+4 split: `ul4 + ul4 + 2·XG(u,4,4) + R(<4,4,4>) = 27+27+34+34+48` | equal over Q; integer rank is 1 below Z baseline (`<4,4,4>` = 49 over Z) |
 | `uu10`, `ut10` | 189 `Q` (lcm-den 3·5·7·11·13·17·37·137) / 190 `Z_T` | 190 / **190** | 5+5 split: `uu5 + uu5 + 2·ug5 = 32+32+63+63` | integer scheme only matches the block baseline; the rational one is 1 below |
-| `ug4` | 34 `Z_T` | **34** / **34** | published ISSAC '26 | equal (not new) |
+| `ug4`, `gt4` | 34 `Z_T` | **34** / **34** | published ISSAC '26 | equal (not new); `gt4` is the exact twin of `ug4` |
 | `st5` | 35 `Z[1/2]` | **35** / 39 | published ISSAC '26 (Q) | equal (not new); no integer scheme of ours (published Z is 39) |
 | `wt5` | 41 `Z_T` | **40** / 44 | published ISSAC '26 (Q) | above over Q by 1; below over Z by 3 |
 | `sw4` | 33 `Z_T` | **31** / 35 | published ISSAC '26 (Q) | above over Q by 2; below over Z by 2 |
@@ -96,33 +100,40 @@ records. It does not for any cell at `n >= 6`. At `n <= 5` the only lower values
 for `wt5` (40) and `sw4` (31), which are not in our results directories.
 
 **Isomorphic pairs (`uu ≅ ut`, `ug ≅ gt`).**
-* Ranks agree for every `n`.
-* Asymmetries:
-  * `ug4` (34) has no `gt4` twin in the results;
-  * `ug6`/`gt6` rank 106 (Q): nnz 1547 vs 1575;
-  * `uu7`/`ut7` rank 74: nnz 801 vs 912 (all three slots).
 
-  The sparser scheme transfers exactly through the isomorphism (a signed mode permutation), so these can be
-  equalized before release.
+Both isomorphisms swap modes A and C. There are no signs and the index maps are identical (checked on the
+tensors for `n = 1..8`). The first export had three asymmetries:
+* `ug4` had no `gt4` twin;
+* `ug6`/`gt6` (rank 106, Q) had nnz 1547 / 1575;
+* `uu7`/`ut7` (rank 74) had nnz 801 / 912.
+
+Run [`20261202T1932Z-structured-iso-twins`](../20261202T1932Z-structured-iso-twins/report.md) added exact twins.
+Every pair is now identical in rank, ring, nnz and lcm-denominator for each slot (overall, integer, ternary):
+* `ut7` has nnz 801.
+* `ug6` and `gt6` use the scheme with lcm-denominator 28672 (nnz 1575), because the catalog ranks smaller
+  denominators before nnz. The nnz-1547 scheme has lcm-denominator 200704.
 
 ## 4. Snapshot `structured-mm-catalog` v1.0.0 and double verification (Answer 3)
 
 Path (ignored, deterministic up to timestamps): **`work/tmp/structured-mm-catalog-v1.0.0/`**. It contains
-76 cells and 101 schemes, each in two formats (`schemes/` in `fmm` format and `schemes_flipcpd/` in the ISSAC
-`m1 = (...)(...)` format), 202 files and 4.2 MB in total. Also included: `README.md`, `SCORECARD.md`,
+77 cells and 102 schemes, each in two formats (`schemes/` in `fmm` format and `schemes_flipcpd/` in the ISSAC
+`m1 = (...)(...)` format), 204 files and 4.2 MB in total. Also included: `README.md`, `SCORECARD.md`,
 `manifest.json`, `CITATION.cff`, `LICENSE` (MIT plus the flip-cpd MIT notice), `verify.py`,
 `issac26_baseline.json` and `baselines/`.
 
 | Check | Command | Result |
 |---|---|---|
-| exact rational + SHA-256 (Python `fractions`) | `python3 verify.py --manifest manifest.json --workers 1` | **202 / 202 passed** (both formats of every record) |
-| exact, independent Rust implementation | `fmm verify-struct <op> <n> <file>` for every file in `schemes/` and `schemes_flipcpd/` | **202 / 202 `mismatches=0`** |
-| integrity | `sha256sum -c SHA256SUMS` | **202 / 202 OK** |
-| cross-format consistency | rank and nnz of each `fmm`/`flip-cpd` pair vs `manifest.json` | 211 record slots, 0 differences |
+| exact rational + SHA-256 (Python `fractions`) | `python3 verify.py --manifest manifest.json --workers 1` | **204 / 204 passed** (both formats of every record) |
+| exact, independent Rust implementation | `fmm verify-struct <op> <n> <file>` for every file in `schemes/` and `schemes_flipcpd/` | **204 / 204 `mismatches=0`** |
+| integrity | `sha256sum -c SHA256SUMS` | **204 / 204 OK** |
+| cross-format consistency | rank and nnz of each `fmm`/`flip-cpd` pair vs `manifest.json` | 214 record slots, 0 differences |
 
-Logs (gzip): [`../../evidence/20261202T1858Z-structured-catalog-v1-audit/`](../../evidence/20261202T1858Z-structured-catalog-v1-audit/).
-Manifest sha256 `f65c293a…4a697b23`, `SHA256SUMS` sha256 `7b35e2e0…c48bc3` (built from `daa98126e`, which includes the Cycle 50 records `ss7` = 152 and `sk8` = 235); the `fmm` binary sha256 is in `protocol.json`.
-The scan selected 406 candidate files; all passed `fmm verify-struct` before winners were chosen.
+Logs (gzip):
+* 204-file snapshot (current): [`../../evidence/20261202T1932Z-structured-iso-twins/`](../../evidence/20261202T1932Z-structured-iso-twins/);
+* earlier 202-file export from `daa98126e`, before the twins: [`../../evidence/20261202T1858Z-structured-catalog-v1-audit/`](../../evidence/20261202T1858Z-structured-catalog-v1-audit/).
+`SHA256SUMS` sha256 `dd47c1a1…bdb01040`. It is stable across re-exports; `manifest.json` also contains the generation time and source commit.
+The snapshot was built from `d8ffecc1a`, which includes the Cycle 50 records `ss7` = 152 and `sk8` = 235, plus the three twin files.
+The `fmm` binary sha256 is in `protocol.json`. The scan selected 409 candidate files; all passed `fmm verify-struct` before winners were chosen.
 
 ## 5. Changes to the tooling
 
@@ -150,7 +161,7 @@ The scan selected 406 candidate files; all passed `fmm verify-struct` before win
 ## 7. Before an external release (not done; needs the user's approval)
 
 * Optional fixes:
-  * equalize the isomorphic twins (add `gt4`; transfer the sparser `ug6` and `uu7` schemes);
+  * ~~equalize the isomorphic twins~~ (done in run `20261202T1932Z-structured-iso-twins`);
   * try to push `ul8` below 170 over Q and `uu10`/`ut10` below 190 over Z.
 * Check `CITATION.cff`: the author entry was copied from `hipotures/conjectures/CITATION.cff`. `repository-code`
   points to the planned `hipotures/structured-mm-catalog`. The README links `hipotures/rad` and the live catalog, as requested.

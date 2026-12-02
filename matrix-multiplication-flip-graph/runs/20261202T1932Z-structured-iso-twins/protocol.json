@@ -1,0 +1,29 @@
+{
+ "run_id": "20261202T1932Z-structured-iso-twins",
+ "question": "Equalize the exact isomorphic pairs uu~ut and ug~gt in the structured catalog (missing gt4 twin; nnz asymmetries ug6/gt6 and uu7/ut7) without any new search.",
+ "source_commit_base": "d8ffecc1a",
+ "gpu": false,
+ "method": "Swap of tensor modes A and C (code/iso_twin.sh). Identity checked on catalog/verify.py tensors: build_tensor(uu|ug, n) with (a,b,c)->(c,b,a) equals build_tensor(ut|gt, n) for n = 1..8.",
+ "inputs": [
+  {"file": "runs/20261129T1003Z-structured-formats-n6/results/uu7_r74_zt.scheme.txt", "sha256": "7644f563f6d1e29d9d123be96113910652a97756f61f69e47ba7dcb050c1db97"},
+  {"file": "runs/20261129T1003Z-structured-formats-n6/results/gt6_r106_q.scheme.txt", "sha256": "7142adc85b172bb958f348ebbf0145a6329a9a3cfc2f5b177fda9456edb0d8ce"},
+  {"file": "runs/20261129T1003Z-structured-formats-n6/results/ug4_r34_rec12_zt.scheme.txt", "sha256": "f7e19a4dd899b743a765dbffd277b0394ba77956b0cb71c4faf81f971d226ea5"}
+ ],
+ "outputs": [
+  {"file": "runs/20261129T1003Z-structured-formats-n6/results/ut7_r74_isotwin_zt.scheme.txt", "from": "uu7_r74_zt", "rank": 74, "ring": "Z_T", "nnz": 801, "sha256": "00e18e40665245c751a49939c9bdb617ee3b4e7b875f19c011267d4324474962"},
+  {"file": "runs/20261129T1003Z-structured-formats-n6/results/ug6_r106_isotwin_q.scheme.txt", "from": "gt6_r106_q", "rank": 106, "ring": "Z[1/2*7]", "nnz": 1575, "lcmden": 28672, "sha256": "e07800dad87658fc672ad22974c2a8c367faa4883878c2e79f1d75b27f230292"},
+  {"file": "runs/20261129T1003Z-structured-formats-n6/results/gt4_r34_isotwin_zt.scheme.txt", "from": "ug4_r34_rec12_zt", "rank": 34, "ring": "Z_T", "nnz": 350, "sha256": "f6fdfe3a44a5967d5e070e48826b4ee7cf9478fadcfcb3620adc75479860fe04"}
+ ],
+ "output_location_note": "Twin files are written into the scanned results directory because code/build_scorecard.py and code/build_catalog.py read only runs/20261129T1003Z-structured-formats-n6/results and runs/20261129T0925Z-structured-uu6/results.",
+ "verifiers": {"fmm": "work/builds/fmm-dev/release/fmm verify-struct (sha256 c9fcdd17b2f720642501feb42252669c0c12ff694b19e2f38ad90fc58ec5e32a)", "python": "catalog/verify.py (Fraction arithmetic)"},
+ "commands": [
+  "R=runs/20261129T1003Z-structured-formats-n6/results",
+  "code/iso_twin.sh $R/uu7_r74_zt.scheme.txt $R/ut7_r74_isotwin_zt.scheme.txt",
+  "code/iso_twin.sh $R/gt6_r106_q.scheme.txt $R/ug6_r106_isotwin_q.scheme.txt",
+  "code/iso_twin.sh $R/ug4_r34_rec12_zt.scheme.txt $R/gt4_r34_isotwin_zt.scheme.txt",
+  "fmm verify-struct <op> <n> <file>; python3 catalog/verify.py <op> <n> <file>  (inputs and outputs; results/verification.txt)",
+  "python3 code/build_catalog.py --export-dir work/tmp/structured-mm-catalog-v1.0.0 --version v1.0.0 --export-format both --workers 1",
+  "python3 work/tmp/structured-mm-catalog-v1.0.0/verify.py --manifest work/tmp/structured-mm-catalog-v1.0.0/manifest.json --workers 1; fmm verify-struct on all 204 snapshot files; sha256sum -c SHA256SUMS",
+  "python3 code/compute_baselines.py compare --manifest work/tmp/structured-mm-catalog-v1.0.0/manifest.json --out-dir runs/20261202T1858Z-structured-catalog-v1-audit/results"
+ ]
+}

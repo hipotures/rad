@@ -144,5 +144,26 @@ python3 $S/verify.py --manifest $S/manifest.json --workers 1
 python3 code/compute_baselines.py compare --manifest $S/manifest.json --out-dir runs/20261202T1858Z-structured-catalog-v1-audit/results
 ```
 
-Expected: self-test lines for the matrix-vector constructions and 855 block decompositions; `202 passed, 0 failed`;
-`202` lines with `mismatches=0`; 202 `OK`; `cells: 76; Q: beats=71 matches=3 above=2; Z: beats=65 matches=3 above=0 n/a=8`.
+Expected: self-test lines for the matrix-vector constructions and 855 block decompositions.
+
+| | `verify.py` | `mismatches=0` lines | `OK` | `compare` |
+|---|---|---|---|---|
+| at `daa98126e`, before the iso twins | `202 passed, 0 failed` | 202 | 202 | `cells: 76; Q: beats=71 matches=3 above=2; Z: beats=65 matches=3 above=0 n/a=8` |
+| with the twins of run `20261202T1932Z-structured-iso-twins` | 204 | 204 | 204 | `cells: 77` and 4 matches over Q and over Z |
+
+## Run 20261202T1932Z-structured-iso-twins (exact twins uu <-> ut, ug <-> gt)
+
+```bash
+R=runs/20261129T1003Z-structured-formats-n6/results; FMM=work/builds/fmm-dev/release/fmm
+code/iso_twin.sh $R/uu7_r74_zt.scheme.txt $R/ut7_r74_isotwin_zt.scheme.txt
+code/iso_twin.sh $R/gt6_r106_q.scheme.txt $R/ug6_r106_isotwin_q.scheme.txt
+code/iso_twin.sh $R/ug4_r34_rec12_zt.scheme.txt $R/gt4_r34_isotwin_zt.scheme.txt
+$FMM verify-struct ut 7 $R/ut7_r74_isotwin_zt.scheme.txt;  python3 catalog/verify.py ut 7 $R/ut7_r74_isotwin_zt.scheme.txt
+$FMM verify-struct ug 6 $R/ug6_r106_isotwin_q.scheme.txt;  python3 catalog/verify.py ug 6 $R/ug6_r106_isotwin_q.scheme.txt
+$FMM verify-struct gt 4 $R/gt4_r34_isotwin_zt.scheme.txt;  python3 catalog/verify.py gt 4 $R/gt4_r34_isotwin_zt.scheme.txt
+```
+
+Expected: `mismatches=0` for all six lines, and SHA-256 values equal to `runs/20261202T1932Z-structured-iso-twins/results/sha256.txt`.
+`iso_twin.sh` refuses to overwrite existing files, so delete the committed twins first if regenerating.
+Then rebuild and recheck the snapshot as in the previous section. Expected: 204 files, and
+`cells: 77; Q: beats=71 matches=4 above=2; Z: beats=65 matches=4 above=0 n/a=8`.
