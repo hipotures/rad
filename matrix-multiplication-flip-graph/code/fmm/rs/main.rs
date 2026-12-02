@@ -518,6 +518,53 @@ fn main() {
         "lift-oct" => std::process::exit(octlift::main(&args[2..])),
         "oct-lm" => std::process::exit(octlm::main(&args[2..])),
         "orbit-walk" => std::process::exit(orbit::main(&args[2..])),
+        "lift-quad" => {
+            let (mut out_dir, mut support, mut max_free, mut steps, mut tries, mut seed, mut files) =
+                (None::<String>, false, 2048usize, 64usize, 8usize, 1u64, Vec::new());
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--out" => { out_dir = Some(args[i + 1].clone()); i += 2; }
+                    "--support" => { support = true; i += 1; }
+                    "--max-free" => { max_free = args[i + 1].parse().unwrap_or_else(|e| die(format!("--max-free: {e}"))); i += 2; }
+                    "--steps" => { steps = args[i + 1].parse().unwrap_or_else(|e| die(format!("--steps: {e}"))); i += 2; }
+                    "--tries" => { tries = args[i + 1].parse().unwrap_or_else(|e| die(format!("--tries: {e}"))); i += 2; }
+                    "--seed" => { seed = args[i + 1].parse().unwrap_or_else(|e| die(format!("--seed: {e}"))); i += 2; }
+                    f => { files.push(f.to_string()); i += 1; }
+                }
+            }
+            for f in &files {
+                let text = std::fs::read_to_string(f).unwrap_or_else(|e| die(format!("{f}: {e}")));
+                let s = Scheme::parse(&text).and_then(|s| s.verify().map(|_| s)).unwrap_or_else(|e| die(format!("{f}: {e}")));
+                if s.ring != Ring::F2 { die(format!("{f}: lift-quad needs an F2 scheme")); }
+                let t0 = Instant::now();
+                let (out, d) = fmm::lift::hensel_quad_lift(&s, support, max_free, steps, tries, seed ^ s.fingerprint());
+                let status = match &out {
+                    fmm::lift::HenselOutcome::Stuck { step } => format!("stuck_step_{step}"),
+                    fmm::lift::HenselOutcome::NoReconstruction => "no_reconstruction".into(),
+                    fmm::lift::HenselOutcome::NotExact => "not_exact".into(),
+                    fmm::lift::HenselOutcome::Lifted { den, terms } => {
+                        if let Some(dir) = &out_dir {
+                            std::fs::create_dir_all(dir).unwrap_or_else(|e| die(format!("{dir}: {e}")));
+                            let name = format!("{}_r{}_{:016x}_q", s.fmt, s.rank(), s.fingerprint());
+                            let mut txt = format!("# name={name}\n# rank={}\n# field=Q (exact 2nd-order quadratic Hensel lift, den={den})\nshape={}\n", s.rank(), s.fmt);
+                            let fmt_v = |v: &[(i64, u64)]| v.iter().map(|&(p, q)| if q == 1 { format!("{p}") } else { format!("{p}/{q}") }).collect::<Vec<_>>().join(",");
+                            for (idx, t) in terms.iter().enumerate() {
+                                txt.push_str(&format!("{idx}: {} | {} | {}\n", fmt_v(&t[0]), fmt_v(&t[1]), fmt_v(&t[2])));
+                            }
+                            std::fs::write(format!("{dir}/{name}.txt"), txt).unwrap_or_else(|e| die(e.to_string()));
+                        }
+                        format!("lifted_den_{den}")
+                    }
+                };
+                println!(
+                    "{{\"file\":\"{f}\",\"format\":\"{}\",\"rank\":{},\"support\":{support},\"status\":\"{status}\",\"n_vars\":{},\"nrows\":{},\"n_free\":{},\"zero_pos\":{},\"check_rows\":{},\"obs0_z\":{},\"obs0_c\":{},\"active_free\":{},\"best_obs\":{},\"newton\":{},\"walk\":{},\"passed_step2\":{},\"seconds\":{:.3}}}",
+                    s.fmt, s.rank(), d.n_vars, d.nrows, d.n_free, d.n_zero_pos, d.n_check_rows,
+                    d.obs0_zero_fails, d.obs0_check_fails, d.active_free, d.best_obs,
+                    d.newton_accepts, d.walk_steps, d.passed_step2, t0.elapsed().as_secs_f64()
+                );
+            }
+        }
         "lift-f3" => {
             let (mut out_dir, mut files) = (None::<String>, Vec::new());
             let mut i = 2;

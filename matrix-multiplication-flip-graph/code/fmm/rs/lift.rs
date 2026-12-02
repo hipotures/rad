@@ -918,116 +918,853 @@ fn hensel_attempt(
                 d_bits[col >> 6] |= 1u64 << (col & 63);
             }
         }
-        for (c, &dc_) in d.iter().enumerate() {
-            if dc_ {
-                x[c] = x[c].wrapping_add(1u64 << k);
-            }
+    for (c, &dc_) in d.iter().enumerate() {
+        if dc_ {
+            x[c] = x[c].wrapping_add(1u64 << k);
         }
     }
-    // Rational reconstruction p/q of each 2-adic coordinate (q odd, |p|, q < 2^31).
-    let recon = |v: u64| -> Option<(i64, u64)> {
-        let bound: i128 = 1 << 31;
-        let (mut r0, mut r1): (i128, i128) = (1i128 << 64, v as i128);
-        let (mut s0, mut s1): (i128, i128) = (0, 1);
-        while r1 >= bound {
-            let q = r0 / r1;
-            (r0, r1) = (r1, r0 - q * r1);
-            (s0, s1) = (s1, s0 - q * s1);
-        }
-        let (mut p, mut q) = (r1, s1);
-        if q < 0 {
-            (p, q) = (-p, -q);
-        }
-        (q > 0 && q < bound && q % 2 == 1).then_some((p as i64, q as u64))
-    };
-    let mut coef = Vec::with_capacity(n);
-    for &v in &x {
-        match recon(v) {
-            Some(pq) => coef.push(pq),
-            None => return HenselOutcome::NoReconstruction,
-        }
     }
+    hensel_reconstruct_and_verify(fmt, r, col_of, targets, &x)
+}
+
+fn hensel_reconstruct_and_verify(
+    fmt: Format,
+    r: usize,
+    col_of: &[usize],
+    targets: &[i32],
+    x: &[u64],
+) -> HenselOutcome {
+    let dims = fmt.dims();
+    let [da, db, dc] = dims;
+    let off = [0, da, da + db];
+    let width = da + db + dc;
+    let positions = da * db * dc;
+    let n = x.len();
     fn gcd(a: u64, b: u64) -> u64 {
         if b == 0 { a } else { gcd(b, a % b) }
     }
-    let mut den = 1u64;
-    for &(_, q) in &coef {
-        den = den / gcd(den, q) * q;
-        if den > 1 << 20 {
-            return HenselOutcome::NoReconstruction;
+    let debug_recon = std::env::var_os("FMM_QUAD_DEBUG").is_some();
+    // Rational reconstruction p/q of each 2-adic coordinate mod 2^prec_bits (q odd, |p|, q < 2^(prec_bits/2 - 1)).
+    // Trying prec_bits < 64 recovers exact rationals whenever top bits near k=63 are corrupted by
+    // un-canceled k=64 boundary obstructions or even (2^m) Jacobian factors!
+    let mut last_err = HenselOutcome::NoReconstruction;
+    for &prec_bits in &[64u32, 62, 60, 56, 52, 48, 40] {
+        let modulus: i128 = 1i128 << prec_bits;
+        let mask: u64 = if prec_bits == 64 { u64::MAX } else { (1u64 << prec_bits) - 1 };
+        let bound: i128 = 1i128 << ((prec_bits / 2) - 1);
+        let recon = |v: u64| -> Option<(i64, u64)> {
+            let (mut r0, mut r1): (i128, i128) = (modulus, (v & mask) as i128);
+            let (mut s0, mut s1): (i128, i128) = (0, 1);
+            while r1 >= bound {
+                let q = r0 / r1;
+                (r0, r1) = (r1, r0 - q * r1);
+                (s0, s1) = (s1, s0 - q * s1);
+            }
+            let (mut p, mut q) = (r1, s1);
+            if q < 0 {
+                (p, q) = (-p, -q);
+            }
+            (q > 0 && q < bound && q % 2 == 1).then_some((p as i64, q as u64))
+        };
+        let mut coef = Vec::with_capacity(n);
+        let mut recon_fails = 0usize;
+        let mut max_q = 1u64;
+        for &v in x {
+            match recon(v) {
+                Some(pq) => {
+                    if pq.1 > max_q { max_q = pq.1; }
+                    coef.push(pq);
+                }
+                None => recon_fails += 1,
+            }
         }
+        if recon_fails > 0 {
+            if debug_recon && prec_bits == 56 {
+                eprintln!("  [recon prec={prec_bits}] recon_fails={recon_fails}/{n} max_q={max_q}");
+            }
+            continue;
+        }
+        let mut den = 1u64;
+        let mut den_ok = true;
+        for &(_, q) in &coef {
+            let g = gcd(den, q);
+            let Some(next) = (den / g).checked_mul(q) else {
+                den_ok = false;
+                break;
+            };
+            den = next;
+            if den > 1 << 36 {
+                den_ok = false;
+                break;
+            }
+        }
+        if !den_ok {
+            if debug_recon {
+                eprintln!("  [recon prec={prec_bits}] ALL {n} COORDS RECONSTRUCTED! max_q={max_q} but lcm den > 2^36!");
+            }
+            continue;
+        }
+        // Sparse exact check: sum_t (den u)(den v)(den w) = den^3 T over Z, with overflow-checked i128.
+        let ints: Vec<i128> = coef.iter().map(|&(p, q)| p as i128 * (den / q) as i128).collect();
+        let d3 = (den as i128).pow(3);
+        let mut exact = vec![0i128; positions];
+        let mut ea: Vec<(usize, i128)> = Vec::with_capacity(da);
+        let mut eb: Vec<(usize, i128)> = Vec::with_capacity(db);
+        let mut ec: Vec<(usize, i128)> = Vec::with_capacity(dc);
+        let mut overflow = false;
+        'terms: for t in 0..r {
+            ea.clear();
+            eb.clear();
+            ec.clear();
+            let base = t * width;
+            for a in 0..da {
+                let c = col_of[base + off[0] + a];
+                if c != usize::MAX && ints[c] != 0 {
+                    ea.push((a, ints[c]));
+                }
+            }
+            if ea.is_empty() { continue; }
+            for b in 0..db {
+                let c = col_of[base + off[1] + b];
+                if c != usize::MAX && ints[c] != 0 {
+                    eb.push((b, ints[c]));
+                }
+            }
+            if eb.is_empty() { continue; }
+            for c_idx in 0..dc {
+                let c = col_of[base + off[2] + c_idx];
+                if c != usize::MAX && ints[c] != 0 {
+                    ec.push((c_idx, ints[c]));
+                }
+            }
+            if ec.is_empty() { continue; }
+            for &(a, u) in &ea {
+                for &(b, v) in &eb {
+                    let Some(uv) = u.checked_mul(v) else { overflow = true; break 'terms; };
+                    let ab = (a * db + b) * dc;
+                    for &(c_idx, w) in &ec {
+                        let Some(uvw) = uv.checked_mul(w) else { overflow = true; break 'terms; };
+                        let Some(acc) = exact[ab + c_idx].checked_add(uvw) else { overflow = true; break 'terms; };
+                        exact[ab + c_idx] = acc;
+                    }
+                }
+            }
+        }
+        if overflow {
+            continue;
+        }
+        let mut ok = true;
+        for pos in 0..positions {
+            let want = d3 * targets[pos] as i128;
+            if exact[pos] != want {
+                ok = false;
+                break;
+            }
+        }
+        if !ok {
+            last_err = HenselOutcome::NotExact;
+            continue;
+        }
+        if debug_recon && prec_bits != 64 {
+            eprintln!("  [recon prec={prec_bits}] EXACT LIFT SUCCEEDED (den={den}, max_q={max_q})!");
+        }
+        let terms = (0..r)
+            .map(|t| {
+                let base = t * width;
+                [0, 1, 2].map(|d| {
+                    (0..dims[d])
+                        .map(|e| {
+                            let c = col_of[base + off[d] + e];
+                            if c == usize::MAX { (0, 1) } else { coef[c] }
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        return HenselOutcome::Lifted { den, terms };
     }
-    // Sparse exact check: sum_t (den u)(den v)(den w) = den^3 T over Z, with overflow-checked i128.
-    let ints: Vec<i128> = coef.iter().map(|&(p, q)| p as i128 * (den / q) as i128).collect();
-    let d3 = (den as i128).pow(3);
-    let mut exact = vec![0i128; positions];
-    let mut ea: Vec<(usize, i128)> = Vec::with_capacity(da);
-    let mut eb: Vec<(usize, i128)> = Vec::with_capacity(db);
-    let mut ec: Vec<(usize, i128)> = Vec::with_capacity(dc);
-    for t in 0..r {
-        ea.clear();
-        eb.clear();
-        ec.clear();
-        let base = t * width;
-        for a in 0..da {
-            let c = col_of[base + off[0] + a];
-            if c != usize::MAX && ints[c] != 0 {
-                ea.push((a, ints[c]));
-            }
-        }
-        if ea.is_empty() {
-            continue;
-        }
-        for b in 0..db {
-            let c = col_of[base + off[1] + b];
-            if c != usize::MAX && ints[c] != 0 {
-                eb.push((b, ints[c]));
-            }
-        }
-        if eb.is_empty() {
-            continue;
-        }
-        for c_idx in 0..dc {
-            let c = col_of[base + off[2] + c_idx];
-            if c != usize::MAX && ints[c] != 0 {
-                ec.push((c_idx, ints[c]));
-            }
-        }
-        if ec.is_empty() {
-            continue;
-        }
-        for &(a, u) in &ea {
-            for &(b, v) in &eb {
-                let Some(uv) = u.checked_mul(v) else { return HenselOutcome::NoReconstruction };
-                let ab = (a * db + b) * dc;
-                for &(c_idx, w) in &ec {
-                    let Some(uvw) = uv.checked_mul(w) else { return HenselOutcome::NoReconstruction };
-                    let Some(acc) = exact[ab + c_idx].checked_add(uvw) else { return HenselOutcome::NoReconstruction };
-                    exact[ab + c_idx] = acc;
+    last_err
+}
+
+/// Diagnostic summary from [`hensel_quad_lift`] (2nd-order obstruction-guided Hensel solver).
+#[derive(Debug, Clone)]
+pub struct QuadDiag {
+    pub n_vars: usize,
+    pub nrows: usize,
+    pub n_free: usize,
+    pub n_zero_pos: usize,
+    pub n_check_rows: usize,
+    pub obs0_zero_fails: usize,
+    pub obs0_check_fails: usize,
+    pub active_free: usize,
+    pub best_obs: usize,
+    pub newton_accepts: usize,
+    pub walk_steps: usize,
+    pub passed_step2: bool,
+}
+
+/// 2nd-order obstruction-guided Hensel lift (solves `O(alpha) = 0` over F2 for step-1 free vars
+/// `alpha` using 64-way bit-parallel exact obstruction evaluation, linearized F2 Newton deflation,
+/// and WalkSAT/coordinate descent on the exact degree-2 step-2 obstruction).
+pub fn hensel_quad_lift(
+    s: &Scheme,
+    support_only: bool,
+    max_free: usize,
+    max_steps: usize,
+    tries: usize,
+    seed: u64,
+) -> (HenselOutcome, QuadDiag) {
+    let fmt = s.fmt;
+    let dims = fmt.dims();
+    let [da, db, dc] = dims;
+    let r = s.rank();
+    let off = [0, da, da + db];
+    let width = da + db + dc;
+    let positions = da * db * dc;
+
+    let mut col_of = vec![usize::MAX; r * width];
+    let mut col_term = Vec::new();
+    let mut n = 0usize;
+    let mut init_one = Vec::new();
+    for (t, term) in s.terms.iter().enumerate() {
+        for d in 0..3 {
+            for e in 0..dims[d] {
+                let on = (term[d] >> e) & 1 == 1;
+                if !support_only || on {
+                    col_of[t * width + off[d] + e] = n;
+                    col_term.push(t);
+                    init_one.push(on);
+                    n += 1;
                 }
             }
         }
     }
-    for pos in 0..positions {
-        let want = d3 * targets[pos] as i128;
-        if exact[pos] != want {
-            return HenselOutcome::NotExact;
+
+    let mut row_vars: Vec<Vec<usize>> = vec![Vec::new(); positions];
+    if support_only {
+        for (t, &[u, v, w]) in s.terms.iter().enumerate() {
+            for a in bits(u) {
+                let ca = col_of[t * width + off[0] + a];
+                for b in bits(v) {
+                    let cb = col_of[t * width + off[1] + b];
+                    let ab = (a * db + b) * dc;
+                    for c in bits(w) {
+                        let rv = &mut row_vars[ab + c];
+                        rv.push(ca);
+                        rv.push(cb);
+                        rv.push(col_of[t * width + off[2] + c]);
+                    }
+                }
+            }
+        }
+    } else {
+        for (t, &[u, v, w]) in s.terms.iter().enumerate() {
+            for a in bits(u) {
+                for b in bits(v) {
+                    let ab = (a * db + b) * dc;
+                    for c in 0..dc {
+                        row_vars[ab + c].push(col_of[t * width + off[2] + c]);
+                    }
+                }
+                for c in bits(w) {
+                    for b in 0..db {
+                        row_vars[(a * db + b) * dc + c].push(col_of[t * width + off[1] + b]);
+                    }
+                }
+            }
+            for b in bits(v) {
+                for c in bits(w) {
+                    for a in 0..da {
+                        row_vars[(a * db + b) * dc + c].push(col_of[t * width + off[0] + a]);
+                    }
+                }
+            }
         }
     }
-    let terms = (0..r)
-        .map(|t| {
-            let base = t * width;
-            [0, 1, 2].map(|d| {
-                (0..dims[d])
-                    .map(|e| {
-                        let c = col_of[base + off[d] + e];
-                        if c == usize::MAX { (0, 1) } else { coef[c] }
-                    })
-                    .collect::<Vec<_>>()
-            })
-        })
-        .collect();
-    HenselOutcome::Lifted { den, terms }
+
+    let mut zero_pos: Vec<usize> = Vec::new();
+    let mut active_pairs: Vec<(usize, Vec<usize>)> = Vec::new();
+    for (pos, mut vars) in row_vars.into_iter().enumerate() {
+        if vars.is_empty() {
+            zero_pos.push(pos);
+            continue;
+        }
+        vars.sort_unstable();
+        let mut deduped = Vec::with_capacity(vars.len());
+        let mut idx = 0;
+        while idx < vars.len() {
+            let v = vars[idx];
+            let mut cnt = 1;
+            while idx + cnt < vars.len() && vars[idx + cnt] == v {
+                cnt += 1;
+            }
+            if cnt & 1 == 1 {
+                deduped.push(v);
+            }
+            idx += cnt;
+        }
+        if deduped.is_empty() {
+            zero_pos.push(pos);
+        } else {
+            active_pairs.push((pos, deduped));
+        }
+    }
+    active_pairs.sort_unstable_by_key(|(_, v)| v.len());
+    let mut active_pos = Vec::with_capacity(active_pairs.len());
+    let mut active_vars = Vec::with_capacity(active_pairs.len());
+    for (p, v) in active_pairs {
+        active_pos.push(p);
+        active_vars.push(v);
+    }
+    let nrows = active_pos.len();
+    let (pivots, pivot_order, free, check_rows, ops) = build_sparse_echelon(n, active_vars);
+
+    let mut targets = vec![0i32; positions];
+    for a in 0..da {
+        for b in 0..db {
+            for c in 0..dc {
+                targets[(a * db + b) * dc + c] = target(fmt, a, b, c);
+            }
+        }
+    }
+
+    let mut diag = QuadDiag {
+        n_vars: n,
+        nrows,
+        n_free: free.len(),
+        n_zero_pos: zero_pos.len(),
+        n_check_rows: check_rows.len(),
+        obs0_zero_fails: 0,
+        obs0_check_fails: 0,
+        active_free: 0,
+        best_obs: usize::MAX,
+        newton_accepts: 0,
+        walk_steps: 0,
+        passed_step2: false,
+    };
+
+    let words = n.div_ceil(64).max(1);
+    let eval_term_into = |t: usize, x_vec: &[u64], sign: i64, sum: &mut [u64], touched: &mut Vec<usize>| {
+        let base = t * width;
+        let mut ia: Vec<(usize, u64)> = Vec::with_capacity(da);
+        let mut ib: Vec<(usize, u64)> = Vec::with_capacity(db);
+        let mut ic: Vec<(usize, u64)> = Vec::with_capacity(dc);
+        for a in 0..da {
+            let c = col_of[base + off[0] + a];
+            if c != usize::MAX && x_vec[c] != 0 { ia.push((a, x_vec[c])); }
+        }
+        if ia.is_empty() { return; }
+        for b in 0..db {
+            let c = col_of[base + off[1] + b];
+            if c != usize::MAX && x_vec[c] != 0 { ib.push((b, x_vec[c])); }
+        }
+        if ib.is_empty() { return; }
+        for ci in 0..dc {
+            let c = col_of[base + off[2] + ci];
+            if c != usize::MAX && x_vec[c] != 0 { ic.push((ci, x_vec[c])); }
+        }
+        if ic.is_empty() { return; }
+        for &(a, u) in &ia {
+            for &(b, v) in &ib {
+                let uv = u.wrapping_mul(v);
+                let ab = (a * db + b) * dc;
+                for &(ci, w) in &ic {
+                    let prod = uv.wrapping_mul(w);
+                    let pos = ab + ci;
+                    if sign > 0 {
+                        sum[pos] = sum[pos].wrapping_add(prod);
+                    } else {
+                        sum[pos] = sum[pos].wrapping_sub(prod);
+                    }
+                    touched.push(pos);
+                }
+            }
+        }
+    };
+
+    let x0_base: Vec<u64> = init_one.iter().map(|&on| if on { 1u64 } else { 0u64 }).collect();
+    let mut sum0_base = vec![0u64; positions];
+    let mut dummy = Vec::new();
+    for t in 0..r {
+        eval_term_into(t, &x0_base, 1, &mut sum0_base, &mut dummy);
+    }
+
+    let back_sub = |rhs: Option<&[u8]>, free_cols: &[usize]| -> Vec<usize> {
+        let mut d = vec![false; n];
+        let mut d_bits = vec![0u64; words];
+        let mut cols = Vec::new();
+        for &fc in free_cols {
+            d[fc] = true;
+            d_bits[fc >> 6] |= 1u64 << (fc & 63);
+            cols.push(fc);
+        }
+        for &(col, row_idx) in pivot_order.iter().rev() {
+            let mut v = rhs.map_or(false, |rv| rv[row_idx] != 0);
+            if let Some((_, mask)) = &pivots[col] {
+                match mask {
+                    PivotMask::Sparse(sp) => {
+                        for &c in sp {
+                            if c != col { v ^= d[c]; }
+                        }
+                    }
+                    PivotMask::Dense(fw, pw) => {
+                        let base = *fw;
+                        let mut parity = 0u32;
+                        for (j, &w) in pw.iter().enumerate() {
+                            parity ^= (w & d_bits[base + j]).count_ones();
+                        }
+                        v ^= (parity & 1) == 1;
+                    }
+                }
+            }
+            if v {
+                d[col] = true;
+                d_bits[col >> 6] |= 1u64 << (col & 63);
+                cols.push(col);
+            }
+        }
+        cols
+    };
+
+    let m_obs = zero_pos.len() + check_rows.len();
+    let obs_words = m_obs.div_ceil(64).max(1);
+    let compute_obs_at = |sum_v: &[u64], bit_k: u32| -> (Vec<u64>, usize, usize) {
+        let mut obs = vec![0u64; obs_words];
+        let mut zf = 0usize;
+        for (j, &pos) in zero_pos.iter().enumerate() {
+            let diff = (targets[pos] as i64 as u64).wrapping_sub(sum_v[pos]);
+            if (diff >> bit_k) & 1 == 1 {
+                obs[j >> 6] |= 1u64 << (j & 63);
+                zf += 1;
+            }
+        }
+        let mut rhs_v = vec![0u8; nrows];
+        for (i, &pos) in active_pos.iter().enumerate() {
+            let diff = (targets[pos] as i64 as u64).wrapping_sub(sum_v[pos]);
+            rhs_v[i] = ((diff >> bit_k) & 1) as u8;
+        }
+        for &(dst, src) in &ops {
+            rhs_v[dst as usize] ^= rhs_v[src as usize];
+        }
+        let mut cf = 0usize;
+        let zlen = zero_pos.len();
+        for (j, &row) in check_rows.iter().enumerate() {
+            if rhs_v[row] != 0 {
+                let idx = zlen + j;
+                obs[idx >> 6] |= 1u64 << (idx & 63);
+                cf += 1;
+            }
+        }
+        (obs, zf, cf)
+    };
+
+    struct BasisVec {
+        cols: Vec<usize>,
+        terms: Vec<usize>,
+    }
+    let mut basis_built = false;
+    let mut basis: Vec<BasisVec> = Vec::new();
+    let mut rng = Rng::new(seed);
+    let mut pos_flip_mask = vec![0u64; positions];
+    let mut rhs_mask = vec![0u64; nrows];
+    let mut delta_buf = vec![0u64; positions];
+    let mut touched_pos: Vec<usize> = Vec::with_capacity(256);
+
+    // Helper: solve sum_k delta_k * sens[k] = obs_cur (mod 2) via dense F2 elimination.
+    let solve_linear_step = |cols_mat: &[Vec<u64>], target_obs: &[u64]| -> Option<Vec<usize>> {
+        let ncols = cols_mat.len();
+        let cwords = ncols.div_ceil(64).max(1);
+        let mut piv: Vec<Option<(Vec<u64>, bool)>> = vec![None; ncols];
+        for r_idx in 0..m_obs {
+            let rw = r_idx >> 6;
+            let rb = 1u64 << (r_idx & 63);
+            let mut row = vec![0u64; cwords];
+            let mut nz = false;
+            for (c, col) in cols_mat.iter().enumerate() {
+                if (col[rw] & rb) != 0 {
+                    row[c >> 6] |= 1u64 << (c & 63);
+                    nz = true;
+                }
+            }
+            let mut rhs = (target_obs[rw] & rb) != 0;
+            if !nz {
+                if rhs { return None; }
+                continue;
+            }
+            let mut placed = false;
+            'place: for w in 0..cwords {
+                while row[w] != 0 {
+                    let c = (w << 6) + row[w].trailing_zeros() as usize;
+                    if let Some((prow, prhs)) = &piv[c] {
+                        for k in w..cwords { row[k] ^= prow[k]; }
+                        rhs ^= *prhs;
+                    } else {
+                        piv[c] = Some((row, rhs));
+                        placed = true;
+                        break 'place;
+                    }
+                }
+            }
+            if !placed && rhs {
+                return None;
+            }
+        }
+        let mut sol = vec![false; ncols];
+        for c in (0..ncols).rev() {
+            if let Some((prow, prhs)) = &piv[c] {
+                let mut v = *prhs;
+                for w in (c >> 6)..cwords {
+                    let mut m = prow[w];
+                    if w == (c >> 6) { m &= !((1u64 << (c & 63)) | ((1u64 << (c & 63)) - 1)); }
+                    while m != 0 {
+                        let k = (w << 6) + m.trailing_zeros() as usize;
+                        m &= m - 1;
+                        v ^= sol[k];
+                    }
+                }
+                sol[c] = v;
+            }
+        }
+        Some(sol.iter().enumerate().filter(|(_, b)| **b).map(|(i, _)| i).collect())
+    };
+
+    // Multi-start multi-step obstruction-guided Hensel loop (k = 1..63):
+    // Builds Jacobian/basis ONCE, then tries `tries` small-integer target slices on free vars.
+    let mut best_outcome: Option<HenselOutcome> = None;
+    let rank_outcome = |o: &HenselOutcome| -> u32 {
+        match o {
+            HenselOutcome::Lifted { .. } => 1000,
+            HenselOutcome::NotExact => 500,
+            HenselOutcome::NoReconstruction => 400,
+            HenselOutcome::Stuck { step } => *step,
+        }
+    };
+    let mut free_target = vec![0u64; n];
+    let mut free_flips_k: Vec<usize> = Vec::new();
+    for attempt in 0..tries.max(1) {
+        let mut x_prev = x0_base.clone();
+        let mut sum_prev = sum0_base.clone();
+        for c in 0..n {
+            free_target[c] = if init_one[c] { 1u64 } else { 0u64 };
+        }
+        if attempt == 1 {
+            for &fc in &free {
+                if init_one[fc] {
+                    free_target[fc] = (-1i64) as u64;
+                }
+            }
+        } else if attempt == 2 {
+            for &fc in &free {
+                if init_one[fc] && rng.coin() {
+                    free_target[fc] = (-1i64) as u64;
+                }
+            }
+        } else if attempt >= 3 {
+            let sparse = attempt % 2 == 1;
+            for &fc in &free {
+                if sparse && rng.below(8) != 0 {
+                    continue;
+                }
+                if init_one[fc] {
+                    free_target[fc] = match rng.below(4) {
+                        0 => 1u64,
+                        1 => (-1i64) as u64,
+                        2 => 3u64,
+                        _ => (-3i64) as u64,
+                    };
+                } else {
+                    free_target[fc] = match rng.below(4) {
+                        0 | 1 => 0u64,
+                        2 => 2u64,
+                        _ => (-2i64) as u64,
+                    };
+                }
+            }
+        }
+
+        let mut stuck_out: Option<HenselOutcome> = None;
+        for k in 1..64u32 {
+            let mut all_zero = true;
+            for pos in 0..positions {
+                if (targets[pos] as i64 as u64).wrapping_sub(sum_prev[pos]) != 0 {
+                    all_zero = false;
+                    break;
+                }
+            }
+            if all_zero {
+                break;
+            }
+            for &pos in &zero_pos {
+                let diff = (targets[pos] as i64 as u64).wrapping_sub(sum_prev[pos]);
+                if (diff >> k) & 1 == 1 {
+                    stuck_out = Some(HenselOutcome::Stuck { step: k });
+                    break;
+                }
+            }
+            if stuck_out.is_some() {
+                break;
+            }
+            let mut rhs_k = vec![0u8; nrows];
+            for (i, &pos) in active_pos.iter().enumerate() {
+                let diff = (targets[pos] as i64 as u64).wrapping_sub(sum_prev[pos]);
+                rhs_k[i] = ((diff >> k) & 1) as u8;
+            }
+            for &(dst, src) in &ops {
+                rhs_k[dst as usize] ^= rhs_k[src as usize];
+            }
+            if check_rows.iter().any(|&i| rhs_k[i] != 0) {
+                stuck_out = Some(HenselOutcome::Stuck { step: k });
+                break;
+            }
+
+            free_flips_k.clear();
+            if attempt > 0 {
+                for &fc in &free {
+                    if ((free_target[fc].wrapping_sub(x_prev[fc]) >> k) & 1) == 1 {
+                        free_flips_k.push(fc);
+                    }
+                }
+            }
+            let dk_cols = back_sub(Some(&rhs_k), &free_flips_k);
+            let mut d_cur = vec![false; n];
+            for &c in &dk_cols {
+                d_cur[c] = true;
+            }
+            let bit_val = 1u64 << k;
+            let mut x_cur: Vec<u64> = (0..n)
+                .map(|c| if d_cur[c] { x_prev[c].wrapping_add(bit_val) } else { x_prev[c] })
+                .collect();
+            let mut sum_cur = vec![0u64; positions];
+            dummy.clear();
+            for t in 0..r {
+                eval_term_into(t, &x_cur, 1, &mut sum_cur, &mut dummy);
+            }
+
+            if k < 63 {
+                let next_k = k + 1;
+                let (mut obs_cur, zf0, cf0) = compute_obs_at(&sum_cur, next_k);
+                let mut cur_w = zf0 + cf0;
+                if attempt == 0 && k == 1 {
+                    diag.obs0_zero_fails = zf0;
+                    diag.obs0_check_fails = cf0;
+                    diag.best_obs = cur_w;
+                }
+                if cur_w > 0 {
+                    if !basis_built {
+                        let mut cand_free = free.clone();
+                        if cand_free.len() > max_free {
+                            for i in (1..cand_free.len()).rev() {
+                                let j = rng.below(i + 1);
+                                cand_free.swap(i, j);
+                            }
+                            cand_free.truncate(max_free);
+                        }
+                        basis.reserve(cand_free.len());
+                        for &fc in &cand_free {
+                            let cols = back_sub(None, &[fc]);
+                            let mut ts: Vec<usize> = cols.iter().map(|&c| col_term[c]).collect();
+                            ts.sort_unstable();
+                            ts.dedup();
+                            basis.push(BasisVec { cols, terms: ts });
+                        }
+                        basis_built = true;
+                    }
+
+                let compute_sens = |indices: &[usize],
+                                    d_c: &[bool],
+                                    x_c: &[u64],
+                                    sum_c: &[u64],
+                                    pos_flip: &mut [u64],
+                                    rhs_m: &mut [u64],
+                                    d_buf: &mut [u64],
+                                    t_pos: &mut Vec<usize>|
+                 -> Vec<Vec<u64>> {
+                    let mut x_tmp = x_c.to_vec();
+                    let mut sens = vec![vec![0u64; obs_words]; indices.len()];
+                    let zlen = zero_pos.len();
+                    for (chunk_idx, chunk) in indices.chunks(64).enumerate() {
+                        pos_flip.fill(0);
+                        for (bit, &bi) in chunk.iter().enumerate() {
+                            let bv = &basis[bi];
+                            for &c in &bv.cols {
+                                x_tmp[c] = if !d_c[c] { x_prev[c].wrapping_add(bit_val) } else { x_prev[c] };
+                            }
+                            t_pos.clear();
+                            for &t in &bv.terms {
+                                eval_term_into(t, x_c, -1, d_buf, t_pos);
+                                eval_term_into(t, &x_tmp, 1, d_buf, t_pos);
+                            }
+                            for &c in &bv.cols {
+                                x_tmp[c] = x_c[c];
+                            }
+                            t_pos.sort_unstable();
+                            t_pos.dedup();
+                            let bmask = 1u64 << bit;
+                            for &pos in t_pos.iter() {
+                                let dlt = d_buf[pos];
+                                d_buf[pos] = 0;
+                                if dlt != 0 {
+                                    let old_b = ((targets[pos] as i64 as u64).wrapping_sub(sum_c[pos]) >> next_k) & 1;
+                                    let new_b = ((targets[pos] as i64 as u64).wrapping_sub(sum_c[pos].wrapping_add(dlt)) >> next_k) & 1;
+                                    if old_b != new_b {
+                                        pos_flip[pos] |= bmask;
+                                    }
+                                }
+                            }
+                        }
+                        for (i, &pos) in active_pos.iter().enumerate() {
+                            rhs_m[i] = pos_flip[pos];
+                        }
+                        for &(dst, src) in &ops {
+                            rhs_m[dst as usize] ^= rhs_m[src as usize];
+                        }
+                        for (j, &pos) in zero_pos.iter().enumerate() {
+                            let mut m = pos_flip[pos];
+                            while m != 0 {
+                                let bit = m.trailing_zeros() as usize;
+                                m &= m - 1;
+                                sens[chunk_idx * 64 + bit][j >> 6] |= 1u64 << (j & 63);
+                            }
+                        }
+                        for (j, &row) in check_rows.iter().enumerate() {
+                            let mut m = rhs_m[row];
+                            let idx = zlen + j;
+                            while m != 0 {
+                                let bit = m.trailing_zeros() as usize;
+                                m &= m - 1;
+                                sens[chunk_idx * 64 + bit][idx >> 6] |= 1u64 << (idx & 63);
+                            }
+                        }
+                    }
+                    sens
+                };
+
+                let all_idx: Vec<usize> = (0..basis.len()).collect();
+                let mut sens_all = compute_sens(
+                    &all_idx, &d_cur, &x_cur, &sum_cur, &mut pos_flip_mask, &mut rhs_mask, &mut delta_buf, &mut touched_pos,
+                );
+                let active_idx: Vec<usize> = all_idx
+                    .into_iter()
+                    .zip(sens_all.iter())
+                    .filter(|(_, v)| v.iter().any(|&w| w != 0))
+                    .map(|(i, _)| i)
+                    .collect();
+                if k == 1 {
+                    diag.active_free = active_idx.len();
+                }
+                if !active_idx.is_empty() {
+                    let mut sens: Vec<Vec<u64>> = active_idx.iter().map(|&i| std::mem::take(&mut sens_all[i])).collect();
+                    let apply_flips = |flips: &[usize], d_c: &mut [bool], x_c: &mut [u64], sum_c: &mut [u64]| {
+                        let mut ts = Vec::new();
+                        for &ai in flips {
+                            ts.extend_from_slice(&basis[active_idx[ai]].terms);
+                        }
+                        ts.sort_unstable();
+                        ts.dedup();
+                        let mut tmp = Vec::new();
+                        for &t in &ts { eval_term_into(t, x_c, -1, sum_c, &mut tmp); }
+                        for &ai in flips {
+                            for &c in &basis[active_idx[ai]].cols {
+                                d_c[c] = !d_c[c];
+                                x_c[c] = if d_c[c] { x_prev[c].wrapping_add(bit_val) } else { x_prev[c] };
+                            }
+                        }
+                        for &t in &ts { eval_term_into(t, x_c, 1, sum_c, &mut tmp); }
+                    };
+                    for step in 0..max_steps {
+                        diag.walk_steps += 1;
+                        if step == 0 || step % 8 == 0 {
+                            if let Some(delta) = solve_linear_step(&sens, &obs_cur) {
+                                if !delta.is_empty() {
+                                    let mut d_try = d_cur.clone();
+                                    let mut x_try = x_cur.clone();
+                                    let mut sum_try = sum_cur.clone();
+                                    apply_flips(&delta, &mut d_try, &mut x_try, &mut sum_try);
+                                    let (obs_try, zf, cf) = compute_obs_at(&sum_try, next_k);
+                                    let w_try = zf + cf;
+                                    if w_try < cur_w {
+                                        d_cur = d_try;
+                                        x_cur = x_try;
+                                        sum_cur = sum_try;
+                                        obs_cur = obs_try;
+                                        cur_w = w_try;
+                                        diag.newton_accepts += 1;
+                                        if k == 1 && cur_w < diag.best_obs { diag.best_obs = cur_w; }
+                                        if cur_w == 0 { break; }
+                                        sens = compute_sens(
+                                            &active_idx, &d_cur, &x_cur, &sum_cur, &mut pos_flip_mask, &mut rhs_mask, &mut delta_buf, &mut touched_pos,
+                                        );
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
+                        let mut best_ai = 0usize;
+                        let mut best_w = usize::MAX;
+                        let mut ties = 0usize;
+                        for (ai, col) in sens.iter().enumerate() {
+                            let mut w = 0usize;
+                            for wk in 0..obs_words {
+                                w += (obs_cur[wk] ^ col[wk]).count_ones() as usize;
+                            }
+                            if w < best_w {
+                                best_w = w; best_ai = ai; ties = 1;
+                            } else if w == best_w {
+                                ties += 1;
+                                if rng.below(ties) == 0 { best_ai = ai; }
+                            }
+                        }
+                        let chosen = if best_w < cur_w || rng.below(100) >= 20 {
+                            best_ai
+                        } else {
+                            let mut fail_bits = Vec::new();
+                            for wk in 0..obs_words {
+                                let mut m = obs_cur[wk];
+                                while m != 0 {
+                                    fail_bits.push((wk << 6) + m.trailing_zeros() as usize);
+                                    m &= m - 1;
+                                }
+                            }
+                            let fb = fail_bits[rng.below(fail_bits.len())];
+                            let (fw, fmask) = (fb >> 6, 1u64 << (fb & 63));
+                            let cands: Vec<usize> = sens.iter().enumerate().filter(|(_, col)| (col[fw] & fmask) != 0).map(|(i, _)| i).collect();
+                            if cands.is_empty() { best_ai } else { cands[rng.below(cands.len())] }
+                        };
+                        apply_flips(&[chosen], &mut d_cur, &mut x_cur, &mut sum_cur);
+                        let (obs_new, zf, cf) = compute_obs_at(&sum_cur, next_k);
+                        obs_cur = obs_new;
+                        cur_w = zf + cf;
+                        if k == 1 && cur_w < diag.best_obs { diag.best_obs = cur_w; }
+                        if cur_w == 0 { break; }
+                        sens = compute_sens(
+                            &active_idx, &d_cur, &x_cur, &sum_cur, &mut pos_flip_mask, &mut rhs_mask, &mut delta_buf, &mut touched_pos,
+                        );
+                    }
+                }
+            }
+            if k == 1 && cur_w == 0 {
+                diag.passed_step2 = true;
+            }
+            if cur_w > 0 {
+                stuck_out = Some(HenselOutcome::Stuck { step: next_k });
+                break;
+            }
+        }
+        x_prev = x_cur;
+        sum_prev = sum_cur;
+    }
+        let outcome = match stuck_out {
+            Some(o) => o,
+            None => hensel_reconstruct_and_verify(fmt, r, &col_of, &targets, &x_prev),
+        };
+        if matches!(outcome, HenselOutcome::Lifted { .. }) {
+            return (outcome, diag);
+        }
+        if best_outcome.as_ref().map_or(true, |b| rank_outcome(&outcome) > rank_outcome(b)) {
+            best_outcome = Some(outcome);
+        }
+    }
+    (best_outcome.unwrap_or(HenselOutcome::Stuck { step: 1 }), diag)
 }
 
 fn bits(mut m: u64) -> impl Iterator<Item = usize> {
