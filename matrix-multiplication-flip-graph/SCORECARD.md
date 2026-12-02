@@ -2,10 +2,11 @@
 
 Auto-generated catalog of all independently verified characteristic-0 bilinear decompositions archived in [`hipotures/rad`](https://github.com/hipotures/rad/tree/main/matrix-multiplication-flip-graph).
 
-- **Updated (UTC):** `2026-12-02T17:38:36Z` (base commit [`2c1f49c66`](https://github.com/hipotures/rad/commit/2c1f49c66ea436d20d603e6cec4bd2b290bddb1d))
+- **Updated (UTC):** `2026-12-02T17:58:41Z` (base commit [`46a99f397`](https://github.com/hipotures/rad/commit/46a99f3972b3a9fee915d77725662c4316d34260))
 - **Coverage:** all **19** ISSAC '26 structured matrix families across **76** `(type, n)` pairs (`n = 4..10`), backed by **401** archived verified characteristic-0 `.scheme.txt` files (**48** best overall achieved in pure ternary `Z_T`, **28** strictly better over `Z[1/2]` / `Z[1/3]` / `Q`).
 - **Comparison baseline:** the published ISSAC '26 catalog ([`khoruzhii/flip-cpd`](https://github.com/khoruzhii/flip-cpd), arXiv:2511.10786) covers **`n = 2..5`** only (no `n >= 6` scheme files exist in it). Every `n = 6, 7, 8, 9, 10` entry below extends beyond the catalog.
-- **Live machine-readable catalog feed:** [`rank-catalog.json`](rank-catalog.json) ([raw GitHub JSON](https://raw.githubusercontent.com/hipotures/rad/main/matrix-multiplication-flip-graph/rank-catalog.json)) — includes full per-format progression history and global timeline for live web dashboards.
+- **Interactive live catalog:** [`https://hipotures.github.io/machina-visualis/bilinear/live-catalog.html`](https://hipotures.github.io/machina-visualis/bilinear/live-catalog.html)
+- **Live machine-readable catalog feed:** [`rank-catalog.json`](rank-catalog.json) ([raw GitHub JSON](https://raw.githubusercontent.com/hipotures/rad/main/matrix-multiplication-flip-graph/rank-catalog.json)) — includes full per-format progression history and global timeline, auto-verified & refreshed by GitHub Actions.
 - **Regenerate:** `python3 code/build_scorecard.py` (add `--verify` to re-verify all winners with `fmm verify-struct`).
 
 **Quick jump by type:** [`uu`](#uu) · [`ut`](#ut) · [`st`](#st) · [`kt`](#kt) · [`wt`](#wt) · [`ul`](#ul) · [`us`](#us) · [`uw`](#uw) · [`uk`](#uk) · [`ug`](#ug) · [`gt`](#gt) · [`sg`](#sg) · [`wg`](#wg) · [`kg`](#kg) · [`ss`](#ss) · [`sw`](#sw) · [`ww`](#ww) · [`sk`](#sk) · [`kk`](#kk) · [`octonion`](#octonion)
