@@ -26,14 +26,15 @@
     "jacobian_rank_tolerance": "complete pivoting, pivot ratio gap"
   },
   "authored_sources": {
-    "status": "published on hipotures/conjectures branch paper8-draft, commit af6862e (not merged, no release)",
+    "status": "published on hipotures/conjectures branch paper8-draft, commits af6862e, 95b1039 (triality follow-up), 7d748bc; not merged, no release",
     "location": "results/octonion-multiplication-rank-24/ and lean/OctonionMM/OctR24.lean",
     "files": {
       "verify.py": "c8507fcf181eaa4ebf37ea930bf2b6521288690ef509f85ce13b95a6089025c7",
       "analysis.py": "83c86ab0a951e50309a6e2d0862b620b258c01804f5e514ed70e90617fa4df92",
       "OctR24.lean": "42d9bd4917f80917d134323a8055d36604c2d57f6d0c07473346d27fb71347fd"
     },
-    "generator": "fmm crate snapshot at the certificate commit (src/); fmm oct-cert-s3 regenerates the certificate byte for byte"
+    "generator": "fmm crate snapshot at the certificate commit (src/); fmm oct-cert-s3 regenerates the certificate byte for byte",
+    "exploratory_scripts": "geom.py, gn.py, gn2.py, gn3.py: not in Git (no Python in this project); 4090 server ~/work-p8/geom-triality-scripts-20261202.tgz, sha256 6e7c620c3d75775dc017e242f9732e39117135ff1e87cc81f3b6ea7c6e8d2e82"
   },
   "results": {
     "verdict": "certificate valid; no error found",
@@ -49,8 +50,52 @@
     "lean_build_seconds": 48,
     "lean_peak_rss_gb": 2.69,
     "tangent_dimension_upper_bound": 82,
-    "local_dimension_lower_bound_numerical": 69,
-    "tangent_split": "48 rescalings + 14 G2 + 7 S3 family + 13 unexplained",
-    "lean_two_unit_theorem": "oct_r24_two_unit: a solution over A forces 2 to be a unit in A"
+    "tangent_split": "48 rescalings + 28 triality algebra (so(8)) + 6 moduli (5 in the S3 family, 1 of sign type, P3-invariant)",
+    "lean_two_unit_theorem": "oct_r24_two_unit: a solution over A forces 2 to be a unit in A",
+    "local_dimension": 82,
+    "local_dimension_note": "numerical (float64 ranks, lower bounds only); 82 = 48 rescalings + 28 triality algebra + 6 moduli",
+    "stabilizer_gl8_cubed": {
+      "dim": 30,
+      "skew_triality_algebra": 28,
+      "diagonal_G2": 14,
+      "centralizer_S3": {
+        "stabilizer": 5,
+        "triality": 3,
+        "G2": 1,
+        "abelian": true
+      },
+      "centralizer_P3": {
+        "triality": 10,
+        "G2": 4
+      }
+    },
+    "S3_family_split": "20 = 12 rescalings + 3 centralizer + 5 moduli",
+    "kerJ_S3_isotypic": {
+      "trivial": 20,
+      "sign": 20,
+      "two_dim_isotypic": 42
+    },
+    "P3_family": {
+      "invariant_term_space": 216,
+      "invariant_tensors": 176,
+      "rank_J_on_it": 176,
+      "dimension": 40,
+      "split": "24 rescalings + 10 P3-centralizer + 6 moduli"
+    },
+    "trilinear_signatures": {
+      "pairs": [
+        -0.022148324781,
+        0.711347119992,
+        5.292355838465
+      ],
+      "orbits": [
+        4.94378914663,
+        0.99571226143,
+        2.733313714048
+      ],
+      "sum": 64,
+      "rank_on_S3_family": 5,
+      "rank_on_kerJ": 6
+    }
   }
 }

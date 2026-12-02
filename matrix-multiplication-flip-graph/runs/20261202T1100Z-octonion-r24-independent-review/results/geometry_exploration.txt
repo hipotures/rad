@@ -1,0 +1,98 @@
+# Exploratory geometry checks at x* (2026-12-02), run on the RTX 4090 server
+# geom.py: standard-library Python (exact algebra over Q, float64 ranks); gn*.py: numpy 2.x via 'uv run --with numpy'.
+# The scripts are not in this repository (no Python in this project); archive ~/work-p8/geom-triality-scripts-20261202.tgz
+# on the 4090 server, sha256 6e7c620c3d75775dc017e242f9732e39117135ff1e87cc81f3b6ea7c6e8d2e82. Everything except the
+# Gauss-Newton tests is reproduced by analysis.py (sections triality, tangent) in hipotures/conjectures.
+
+===== geom.py =====
+== exact: the stabilizer of T_O in gl(8)^3
+    stabilizer: dim 30; skew part (triality algebra): dim 28; skew + scalars: rank 30
+    projections of the skew part to D1, D2, D3: ranks [28, 28, 28] (each an isomorphism onto so(8))
+    diagonal (D1 = D2 = D3) skew part: dim 14 (G2)
+    centralizer of S3: in the stabilizer dim 5, in the triality algebra dim 3 (abelian: True), in G2 dim 1
+    (5 s)
+== float: directions at x*
+    S3 family: rank 88 of the 88 x 108 Jacobian, family dimension 20
+    max |J v| over rescalings, stabilizer and family vectors: 5.7e-15
+    rank J = 494, pivots ['3.9e-02', '1.5e-02', '1.9e-14']
+    ranks: rescalings 48; + stabilizer 76; + skew part only 76; + S3 family 81; kernel 82
+    S3 family (20) meets rescalings in 12, contains the centralizer (rank fam+cent = 20), rescalings+centralizer rank 51
+    family directions explained by rescalings and Spin(8): 15; moduli 5
+    (11 s)
+== trilinear signatures s_t = <u_t v_t, w_t>
+    sum_t s_t - 64 = 0.0e+00
+    terms [0, 1]: s = -0.022148324781 (spread 0.0e+00)
+    terms [2, 3]: s = 0.711347119992 (spread 0.0e+00)
+    terms [4, 5]: s = 5.292355838465 (spread 0.0e+00)
+    terms [6, 7, 8, 9, 10, 11]: s = 4.943789146630 (spread 0.0e+00)
+    terms [12, 13, 14, 15, 16, 17]: s = 0.995712261430 (spread 0.0e+00)
+    terms [18, 19, 20, 21, 22, 23]: s = 2.733313714048 (spread 0.0e+00)
+    max |ds(v)| over rescalings and the triality algebra: 2.7e-15 (invariance)
+    max |ds(v)| over the whole stabilizer: 2.7e-15
+    rank of ds on the S3 family: 5
+    (11 s)
+== the kernel direction outside the known span
+    kernel of [J; known]: dim 1 (rank 575, pivots ['4.7e-02', '2.4e-02', '1.7e-14'])
+    |J ve| = 2.7e-15
+    rank of ds on family + ve: 6
+    |ds(ve)| = 2.153e-01
+    cokernel of J: dim 18
+    |C^T Q(ve)| = 9.022e-16; max |C^T B(ve, k)| over symmetry directions k: 2.0e-14
+    C^T B(ve, family) spans dim 18; relative residual of C^T Q(ve) against it: 2.184e-32
+    control: max |C^T Q(f)| over 5 unit family directions: 2.4e-15
+    (17 s)
+    wrote geom_state.json
+== exact: centralizer of P3 alone
+    in the triality algebra dim 10, in G2 dim 4
+
+===== gn.py =====
+T_M basis rank 81
+|F(x*)| = 3.552713678800501e-15  rank J(x*) = 494
+== extra kernel direction ve
+  eps 1e-01: GN  3 its, |F| 3.6e-15; moved 4.75e-04 (moved/eps^2 0.05); along d / eps = 0.999955; ve-component / eps = 0.999955; normal 4.76e-04; max|delta s| 2.17e-02
+  eps 3e-02: GN  3 its, |F| 2.3e-15; moved 1.56e-04 (moved/eps^2 0.17); along d / eps = 0.999995; ve-component / eps = 0.999995; normal 4.43e-05; max|delta s| 6.48e-03
+  eps 1e-02: GN  2 its, |F| 2.7e-15; moved 4.75e-06 (moved/eps^2 0.05); along d / eps = 1.000000; ve-component / eps = 1.000000; normal 6.19e-06; max|delta s| 2.16e-03
+  eps 3e-03: GN  2 its, |F| 2.4e-15; moved 5.78e-07 (moved/eps^2 0.06); along d / eps = 1.000000; ve-component / eps = 1.000000; normal 1.27e-06; max|delta s| 6.46e-04
+  eps 1e-03: GN  1 its, |F| 6.7e-15; moved 1.67e-06 (moved/eps^2 1.67); along d / eps = 1.000000; ve-component / eps = 1.000000; normal 4.01e-07; max|delta s| 2.15e-04
+== control: S3 modulus direction
+  eps 1e-01: GN  3 its, |F| 3.1e-15; moved 1.17e-03 (moved/eps^2 0.12); along d / eps = 0.999729; ve-component / eps = -0.000000; normal 1.16e-03; max|delta s| 7.01e-02
+  eps 3e-02: GN  3 its, |F| 3.0e-15; moved 1.49e-04 (moved/eps^2 0.17); along d / eps = 0.999975; ve-component / eps = -0.000000; normal 1.05e-04; max|delta s| 2.12e-02
+  eps 1e-02: GN  2 its, |F| 2.9e-15; moved 1.17e-05 (moved/eps^2 0.12); along d / eps = 0.999997; ve-component / eps = -0.000000; normal 1.17e-05; max|delta s| 7.07e-03
+  eps 3e-03: GN  2 its, |F| 2.6e-15; moved 1.59e-06 (moved/eps^2 0.18); along d / eps = 1.000000; ve-component / eps = 0.000000; normal 1.05e-06; max|delta s| 2.12e-03
+  eps 1e-03: GN  2 its, |F| 2.7e-15; moved 1.31e-05 (moved/eps^2 13.14); along d / eps = 1.000000; ve-component / eps = -0.000000; normal 1.17e-07; max|delta s| 7.07e-04
+== control: normal direction (row space of J)
+  eps 1e-01: GN  5 its, |F| 3.0e-15; moved 1.82e-01 (moved/eps^2 18.17); along d / eps = -0.000019; ve-component / eps = 0.219914; normal 2.21e-03; max|delta s| 2.90e-02
+  eps 3e-02: GN  4 its, |F| 2.5e-15; moved 4.53e-02 (moved/eps^2 50.31); along d / eps = -0.000010; ve-component / eps = 0.025596; normal 6.73e-04; max|delta s| 4.69e-03
+  eps 1e-02: GN  3 its, |F| 8.9e-15; moved 1.47e-02 (moved/eps^2 146.58); along d / eps = -0.000002; ve-component / eps = -0.021101; normal 1.59e-04; max|delta s| 1.31e-03
+  eps 3e-03: GN  4 its, |F| 2.4e-15; moved 4.40e-03 (moved/eps^2 489.02); along d / eps = -0.000001; ve-component / eps = -0.021260; normal 4.13e-05; max|delta s| 4.14e-04
+  eps 1e-03: GN  3 its, |F| 2.7e-15; moved 1.47e-03 (moved/eps^2 1469.71); along d / eps = -0.000000; ve-component / eps = -0.020967; normal 1.33e-05; max|delta s| 1.35e-04
+
+===== gn2.py =====
+T_M basis rank 81
+|F(x*)| = 3.552713678800501e-15  rank J(x*) = 494
+singular values 492..495: [7.58025529e-03 7.58025529e-03 3.50663196e-03 5.78148532e-15]
+trivial  isotypic part: ker J 20, rescalings+triality 15, S3 family 20, all known 20
+sign     isotypic part: ker J 20, rescalings+triality 19, S3 family  0, all known 19
+2-dim    isotypic part: ker J 42, rescalings+triality 42, S3 family  0, all known 42
+|sign part of ve| / |ve| = 1.000000;  ve - its sign part, outside T_M: 8.03e-14
+== Gauss-Newton from x* + eps * (sign direction): P3-invariant?
+  eps 1e-01: |F| 3.3e-15, |P3 x - x| 3.0e-06, |P2 x - x| 3.04e-02, rank J(x) 494, s-values [-4.386800e-02 -8.040000e-04  6.982310e-01  7.242750e-01  9.835550e-01
+  1.007694e+00  2.717027e+00  2.749794e+00  4.939521e+00  4.947979e+00
+  5.276838e+00  5.308621e+00]
+  eps 1e-02: |F| 2.7e-15, |P3 x - x| 6.7e-08, |P2 x - x| 3.04e-03, rank J(x) 494, s-values [-0.024301 -0.019995  0.710044  0.712648  0.994504  0.996919  2.731676
+  2.734953  4.943366  4.944211  5.290769  5.293948]
+== Gauss-Newton from random directions in ker J
+  trial 0 (ve-weight 0.07): eps 1e-01: |F| 3e-15 moved/eps^2 0.03 along/eps 1.000319; eps 3e-02: |F| 4e-15 moved/eps^2 0.55 along/eps 1.002565; eps 1e-02: |F| 3e-15 moved/eps^2 0.03 along/eps 1.000033; eps 3e-03: |F| 3e-15 moved/eps^2 0.04 along/eps 1.000018
+  trial 1 (ve-weight 0.13): eps 1e-01: |F| 3e-15 moved/eps^2 0.04 along/eps 0.999936; eps 3e-02: |F| 3e-15 moved/eps^2 0.52 along/eps 1.002772; eps 1e-02: |F| 3e-15 moved/eps^2 0.04 along/eps 0.999996; eps 3e-03: |F| 3e-15 moved/eps^2 0.04 along/eps 0.999994
+  trial 2 (ve-weight 0.11): eps 1e-01: |F| 4e-15 moved/eps^2 0.04 along/eps 1.000177; eps 3e-02: |F| 4e-15 moved/eps^2 0.63 along/eps 1.001263; eps 1e-02: |F| 4e-15 moved/eps^2 0.04 along/eps 1.000021; eps 3e-03: |F| 3e-15 moved/eps^2 0.05 along/eps 1.000013
+  trial 3 (ve-weight 0.00): eps 1e-01: |F| 3e-15 moved/eps^2 0.04 along/eps 0.999956; eps 3e-02: |F| 3e-15 moved/eps^2 0.76 along/eps 1.002269; eps 1e-02: |F| 3e-15 moved/eps^2 0.04 along/eps 0.999999; eps 3e-03: |F| 3e-15 moved/eps^2 0.05 along/eps 1.000000
+
+===== gn3.py =====
+dim W (P3-invariant term vectors) = 216
+dim of P3-invariant tensors = 176
+rank of J on W = 176; singular values around 176: [2.96039302e-02 2.12109132e-02 3.50663196e-03 1.25461522e-14
+ 7.24656321e-15]
+== symmetrised Gauss-Newton (iterates projected onto W) from x* + eps * sign direction
+  eps 1e-01: 2 its, |F| 3.3e-15, |P3 x - x| 2.2e-19, |P2 x - x| / eps 0.3035, ve-comp/eps 0.999955, moved/eps^2 0.048
+  eps 1e-02: 2 its, |F| 3.1e-15, |P3 x - x| 0.0e+00, |P2 x - x| / eps 0.3035, ve-comp/eps 1.000000, moved/eps^2 0.051
+  eps 1e-03: 1 its, |F| 2.5e-15, |P3 x - x| 0.0e+00, |P2 x - x| / eps 0.3035, ve-comp/eps 1.000000, moved/eps^2 0.145

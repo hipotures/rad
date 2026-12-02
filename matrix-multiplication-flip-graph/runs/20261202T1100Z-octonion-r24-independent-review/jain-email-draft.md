@@ -33,9 +33,11 @@ The second note, the reason for this email, proves R_ℝ(T_O) ≤ 24 (<Zenodo DO
 - **Independent checks.** A separately written exact checker repeats everything. The generator
   reproduces the certificate byte for byte.
 - **Other results.** The ansatz has no solution unless 2 is a unit, which has a one-line Lean
-  proof. PSLQ at 600 digits finds no minimal polynomial of degree ≤ 12 for any coordinate. The
-  tangent space at the solution has dimension 82, with 69 directions explained by rescalings,
-  G2 and the S3 family.
+  proof. PSLQ at 600 digits finds no minimal polynomial of degree ≤ 12 for any coordinate.
+  Numerically, the solution lies on a family of rank-24 decompositions of dimension 82. Of
+  these, 48 directions are rescalings and 28 come from the triality algebra (orthogonal
+  autotopies, Spin(8)). The remaining 6 are moduli: 5 within the S3-symmetric family and 1
+  P3-invariant deformation that breaks P2.
 
 I have two questions:
 

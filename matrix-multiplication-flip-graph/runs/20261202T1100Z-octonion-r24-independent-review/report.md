@@ -64,16 +64,16 @@ bound was not re-derived. All three give K < 1 with a large margin.
   - the fixed terms vanish on HPP, PPH and PPP.
 - **Centralizer.** The centralizer of S3 in G2 is 1-dimensional, and it moves `x*`.
 - **Local geometry.** The Jacobian of all 24 unrestricted terms (512 × 576) has numerical rank
-  494, so `x*` is a critical point. Its kernel has dimension 82, which is an **upper** bound for
-  the local dimension of the set of rank-24 decompositions. An earlier version of this report
-  and the stage-1–3 message to the user said "≥ 82"; that was wrong. The kernel splits as:
-  - 48 from rescalings;
-  - 14 from G2;
-  - 7 from the S3 family;
-  - 13 unexplained directions.
+  494, so `x*` is a critical point. Its kernel has dimension 82, an upper bound for the local
+  dimension of the set of rank-24 decompositions. The bound is attained, and the kernel is
+  `82 = 48 (rescalings) + 28 (triality algebra) + 6 (moduli)`. See the follow-up section below.
 
-  The first three give a numerical lower bound of 69, so the local dimension lies between 69
-  and 82. `analysis.py tangent` reproduces this split in pure Python.
+  This claim was revised twice:
+  - The stage-1–3 message to the user said "≥ 82", which was wrong.
+  - The first correction gave "between 69 and 82": 48 rescalings + 14 G2 + 7 S3 family, plus 13
+    unexplained directions.
+  - The follow-up section replaces G2 with the full triality algebra and shows that the local
+    dimension is exactly 82.
 - **No solution unless 2 is a unit.** Exactly, 32 of the 88 representative polynomials have all
   non-constant coefficients even. In 16 of them the constant is ±1, e.g. (0,0,0) reads
   `2P - 1 = 0`. The ansatz therefore has no solution over F2, over ℤ, or over any ring in which 2
@@ -104,13 +104,97 @@ and the performance history are in [`results/lean_build.txt`](results/lean_build
   kernel, the independent verifier, and agreement with the original Rust/Python numbers.
 - **Analytic step.** The step from the inequalities to a real zero (Krawczyk / Banach on the box)
   is a paper proof.
-- **Local geometry.** The tangent dimension (82), the lower bound 69 and the 13 unexplained
-  directions are numerical (float64) results.
+- **Local geometry.** The Lie algebra dimensions (30, 28, 14, 3, 10, 1) are exact over ℚ. The
+  ranks at `x*` (494, 76, 81, 176, 82, and the signature ranks 5 and 6) are float64 results with
+  pivot gaps ≥ 1e11. The conclusion "local dimension exactly 82" uses only lower bounds on ranks,
+  which are open conditions. It could be certified with interval arithmetic, but this was not
+  done.
 - **Recovery.** The authored sources are in hipotures/conjectures, branch `paper8-draft`
   (commit `af6862e`) under `results/octonion-multiplication-rank-24/`: the verifier, the
   analysis script, the Lean module `lean/OctonionMM/OctR24.lean` and its data emitter, and a
   snapshot of the `fmm` generator crate at the certificate commit. Per the project rule there
   is no Python in this repository.
+- **Recovery gap.** The exploratory geometry scripts (`geom.py`, and the numpy Gauss–Newton
+  tests `gn*.py`) are only in the server archive `~/work-p8/geom-triality-scripts-20261202.tgz`
+  (sha256 `6e7c620c…`). Their outputs are in `results/geometry_exploration.txt`. Everything
+  except the Gauss–Newton cross-check is reproduced by `analysis.py` in conjectures.
+
+## Follow-up: the kernel explained by the triality algebra (user request, 2026-12-02)
+
+**Question.** The user proposed that the 13 unexplained kernel directions come from the full
+autotopy (triality) symmetry of `T_O`, of dimension 28, rather than from G2 (14). The proposal
+was:
+- centralizer of S3 in Spin(8) = T³ (dimension 3, only 1 dimension in G2);
+- S3 family `20 = 12 + 3 + 5`;
+- full kernel `82 = 48 + 28 + 6`, with 5 moduli in S3 and 1 outside;
+- the trilinear signatures `s_r = <u_r v_r, w_r>` have rank 5/5 on the S3 family.
+
+**Method.** Two from-scratch implementations, outputs in
+[`results/analysis_output.txt`](results/analysis_output.txt) and
+[`results/geometry_exploration.txt`](results/geometry_exploration.txt):
+- an exploratory script;
+- the new `analysis.py` sections `triality` and `tangent` in the conjectures package.
+
+The stabilizer of `T_O` in gl(8)³ is the set of triples with
+`(D1⊗1⊗1 + 1⊗D2⊗1 + 1⊗1⊗D3) T_O = 0`. It is computed exactly over ℚ (192 unknowns, 512
+equations), together with its skew part, diagonal part and centralizers. Ranks at `x*` use
+float64 elimination with complete pivoting, from the 330-digit `x*`.
+
+**Results.** Every number in the proposal is confirmed:
+
+| Quantity | Value |
+|---|---|
+| stabilizer of T_O in gl(8)³ | 30 = 28 (skew: triality algebra) + 2 (scalars a+b+c=0) |
+| projections of the triality algebra to D1, D2, D3 | ranks 28, 28, 28 (isomorphisms onto so(8)) |
+| diagonal part | 14 (G2) |
+| centralizer of S3 | stabilizer 5, triality algebra 3 (abelian), G2 1 |
+| centralizer of P3 alone | triality algebra 10, G2 4 |
+| ranks at x*: rescalings / + triality / + S3 family / ker J | 48 / 76 / 81 / 82 |
+| S3 family (dim 20) | 12 rescalings + 3 centralizer + 5 moduli |
+| signatures | sum 64 (exact to 360 digits); invariant (max \|ds\| 2.4e-15 on symmetries); rank 5 on the S3 family, 6 on ker J; kernel of ds on ker J = the 76 symmetry directions |
+
+**Findings beyond the proposal.**
+
+1. **The sixth modulus has sign type.** As an S3-representation, ker J is
+   `20·1+ ⊕ 20·1- ⊕ 21·2`:
+   - the trivial part is exactly the S3 family;
+   - the 2-dimensional part consists entirely of symmetry directions;
+   - the sign part is 19 symmetry directions plus the sixth modulus, which is P3-invariant and
+     P2-odd.
+2. **The sixth modulus is a true deformation.** On the 216-dimensional space of P3-invariant
+   term vectors, J has rank 176, which equals `dim (O⊗O⊗O)^{Z3} = (512 + 2·2³)/3`. The pivots are
+   9.6e-3 and then 2.6e-15. By the implicit function theorem, the P3-invariant decompositions
+   near `x*` form a smooth manifold of dimension `40 = 24 + 10 + 6` (rescalings, P3-centralizer,
+   moduli), tangent to the sixth modulus. Its tangent space and the symmetry directions span all
+   82 dimensions of ker J. So the local dimension is exactly 82. This is the same
+   176-equation/216-parameter P3 ansatz that converged in 40/200 runs in the earlier searches.
+3. **Gauss–Newton cross-check** (numpy, exploratory). The test projects `x* + ε d` back onto
+   the solution set for ε from 1e-1 to 1e-3:
+   - **d = the sixth modulus:** the projection moves only O(ε²) (moved/ε² ≈ 0.05–0.17) and keeps
+     the full ε component along d.
+   - **d = an S3 modulus:** identical behaviour.
+   - **d = 4 random kernel directions:** identical behaviour.
+   - **d = a normal direction (control):** the projection moves back by ≈ 1.5–1.8 ε.
+   - **Symmetric variant:** Gauss–Newton restricted to P3-invariant vectors finds exact
+     P3-invariant solutions with `|P2 x - x| ≈ 0.30 ε`. The signatures split from 6 to 12
+     distinct values.
+   - **Earlier second-order test:** `C^T Q(ve) = 9e-16`, the same size as the control.
+
+**Not checked.** The proposal also said that the 6-equation T³-invariant cuts (such as u_no2m)
+are overdetermined. The u_no2m ansatz was not run, so this remark was not checked.
+
+**Paper changes.** On conjectures branch `paper8-draft`:
+- commit `95b1039` rewrites Section 6.3 and updates the abstract, the P3-ansatz item of
+  Section 7, the open questions and `analysis.py`; the paper is now 9 pages;
+- commit `7d748bc` updates the page count in the top-level README.
+
+The Lean module and the certificate are unchanged. `analysis.py polish reps blocks triality
+jacobian tangent` runs in 17 s and leaves `data/oct_r24_xstar.txt` unchanged. The pdflatex log
+has no warnings except microtype's font-expansion note.
+
+**Open attribution question.** The "Use of AI tools" paragraph does not yet credit the source
+of the triality interpretation, which came with the user's request. It awaits the user's
+decision.
 
 ## Stage 4: paper package (draft)
 
@@ -118,7 +202,7 @@ The paper package is on branch `paper8-draft` of hipotures/conjectures, commit `
 has not been merged. There is no tag and no Zenodo release. The branch contains:
 
 - `results/octonion-multiplication-rank-24/`:
-  - `paper.tex` and `paper.pdf` (8 pages, category B);
+  - `paper.tex` and `paper.pdf` (9 pages after the follow-up, category B);
   - `README.md` with the "What is checked, and by what" table;
   - `data/`: the certificate (sha256 `3eeea66b…`) and x* to 60 digits;
   - `verify.py`, with step 7 checking that the Lean module holds this certificate;

@@ -33,14 +33,34 @@
       orbit 2 alone on HHH: flattening ranks (2, 2, 2)
       orbit 3 alone on HHH: flattening ranks (2, 2, 2)
     centralizer generator moves x* (|D.x*| = 6.729e+00) and not by rescaling: True
+== triality
+    stabilizer of T_O in gl(8)^3: dim 30 = 28 (skew part, the triality algebra) + 2 (scalars a + b + c = 0): rank 30
+    the projections of the triality algebra to D1, D2, D3 have ranks [28, 28, 28], so each is an isomorphism onto so(8)
+    its diagonal part D1 = D2 = D3 has dim 14 (the derivations, Lie algebra of G2)
+    centralizer of S3: in the stabilizer dim 5, in the triality algebra dim 3 (abelian: True), in G2 dim 1
+    centralizer of P3 alone: in the triality algebra dim 10, in G2 dim 4
 == jacobian
     pivots 491..496: ['4.27e-02', '3.37e-02', '1.13e-02', '1.35e-14', '1.74e-14', '1.33e-14']
     numerical rank of the 512 x 576 Jacobian at x* = 494 (largest pivot ratio 8.4e+11 at position 494)
     so x* is a critical point of the Brent map, and its kernel (dimension 576 - 494 = 82)
     bounds the local dimension of the set of rank-24 decompositions at x* from above
 == tangent
-    S3 family: 88 x 108 Jacobian at x* has rank 88, so the family has dimension 20
-    max |J v| over the 82 generated vectors: 5.7e-15
-    rank of rescalings 48; + G2 (14 derivations) 62; + S3 family 69
-    kernel dimension 82 = 48 (rescalings) + 14 (G2) + 7 (S3 family) + 13 (not explained);
-    the orbits of the S3 family under rescalings and G2 give local dimension >= 69
+    S3 family: the 88 x 108 Jacobian at x* has rank 88, so the family has dimension 20
+    max |J v| over the 96 rescaling, triality and family directions: 5.7e-15
+    rank J = 494 (pivots 1.5e-02, 1.9e-14), kernel dimension 82
+    ranks: rescalings 48; + triality algebra 76; + S3 family 81
+    S3 family: 20 = 12 (rescalings) + 3 (centralizer of S3; rank of family + centralizer 20) + 5 (moduli)
+    ker J by S3-isotypic type: trivial 20 (symmetries 15; the S3 family is all of it), sign 20 (symmetries 19), 2-dimensional 42 (symmetries 42)
+    Z3 = <P3>: P3-invariant term vectors, dim 216; P3-invariant tensors, dim (512 + 2*2^3)/3 = 176; rank of J on them 176 (pivots 9.6e-03, 2.6e-15)
+    so the P3-invariant decompositions near x* form a manifold of dimension 40 = 24 (rescalings) + 10 (centralizer of P3) + 6 (moduli)
+    its tangent space (dim 40) and the symmetry directions span 82 dimensions = the kernel of J
+    kernel dimension 82 = 48 (rescalings) + 28 (triality algebra) + 6 (moduli: 5 in the S3 family, 1 of sign type)
+    signatures s_t = <u_t v_t, w_t>: sum_t s_t - 64 = 2.0e-58
+      terms [0, 1]                     s = -0.022148324781 (spread 0e+00)
+      terms [2, 3]                     s = +0.711347119992 (spread 0e+00)
+      terms [4, 5]                     s = +5.292355838465 (spread 0e+00)
+      terms [6, 7, 8, 9, 10, 11]       s = +4.943789146630 (spread 3e-59)
+      terms [12, 13, 14, 15, 16, 17]   s = +0.995712261430 (spread 1e-59)
+      terms [18, 19, 20, 21, 22, 23]   s = +2.733313714048 (spread 1e-59)
+    max |ds| on the rescaling and triality directions: 2.4e-15 (s is invariant)
+    rank of ds on the S3 family 5; on ker J 6, so its kernel there has dimension 76 (the symmetry directions span 76)
