@@ -18,31 +18,39 @@
     "box_radius": "2^-22",
     "x0_scale": "2^26",
     "Y_scale": "2^16",
-    "pslq": {"digits": 600, "max_degree": 12, "coeff_bound": "10^(0.8*digits/n)"},
+    "pslq": {
+      "digits": 600,
+      "max_degree": 12,
+      "coeff_bound": "10^(0.8*digits/n)"
+    },
     "jacobian_rank_tolerance": "complete pivoting, pivot ratio gap"
   },
   "authored_sources": {
-    "status": "not in Git; awaiting publication in hipotures/conjectures results/octonion-multiplication-rank-24/",
-    "backup": "4090 server ~/work-p8/p8-scratch-backup-20261202.tgz",
+    "status": "published on hipotures/conjectures branch paper8-draft, commit af6862e (not merged, no release)",
+    "location": "results/octonion-multiplication-rank-24/ and lean/OctonionMM/OctR24.lean",
     "files": {
-      "verify.py": "c0733c3f286248109e63ed3f603fabd83b4e571bed7791eed9541853b4b313fc",
-      "analysis.py": "4346ff08583e8eab72fe2db7de2b23d21922c71781c7d3f148945b4fee8e1f79",
-      "OctR24.lean": "1446856b208aff0ab88a16cb4c11049c63fdede023f7c15ecdcad10c8e545bed"
-    }
+      "verify.py": "c8507fcf181eaa4ebf37ea930bf2b6521288690ef509f85ce13b95a6089025c7",
+      "analysis.py": "83c86ab0a951e50309a6e2d0862b620b258c01804f5e514ed70e90617fa4df92",
+      "OctR24.lean": "42d9bd4917f80917d134323a8055d36604c2d57f6d0c07473346d27fb71347fd"
+    },
+    "generator": "fmm crate snapshot at the certificate commit (src/); fmm oct-cert-s3 regenerates the certificate byte for byte"
   },
   "results": {
     "verdict": "certificate valid; no error found",
-    "kappa": 2.856675e-3,
-    "omega_verifier": 2.987755e-2,
-    "omega_lean": 3.2362e-2,
-    "eta": 7.430553e-9,
+    "kappa": 0.002856675,
+    "omega_verifier": 0.02987755,
+    "omega_lean": 0.032362,
+    "eta": 7.430553e-09,
     "margin_verifier": 31.04,
     "margin_lean": 30.96,
     "pslq": "no relation of degree <= 12 with norm < 1.003e36 for any of the 88 free coordinates",
     "jacobian_rank_full": 494,
-    "local_dimension_lower_bound": 82,
     "parity_obstruction": "16 representative equations read 2P = +-1; no solution unless 2 is a unit",
     "lean_build_seconds": 48,
-    "lean_peak_rss_gb": 2.69
+    "lean_peak_rss_gb": 2.69,
+    "tangent_dimension_upper_bound": 82,
+    "local_dimension_lower_bound_numerical": 69,
+    "tangent_split": "48 rescalings + 14 G2 + 7 S3 family + 13 unexplained",
+    "lean_two_unit_theorem": "oct_r24_two_unit: a solution over A forces 2 to be a unit in A"
   }
 }

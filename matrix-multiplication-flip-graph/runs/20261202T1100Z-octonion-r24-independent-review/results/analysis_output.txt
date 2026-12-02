@@ -36,8 +36,11 @@
 == jacobian
     pivots 491..496: ['4.27e-02', '3.37e-02', '1.13e-02', '1.35e-14', '1.74e-14', '1.33e-14']
     numerical rank of the 512 x 576 Jacobian at x* = 494 (largest pivot ratio 8.4e+11 at position 494)
-    so the variety of rank-24 decompositions has local dimension >= 576 - 494 = 82 at x*
-
-real	0m8,951s
-user	0m8,860s
-sys	0m0,018s
+    so x* is a critical point of the Brent map, and its kernel (dimension 576 - 494 = 82)
+    bounds the local dimension of the set of rank-24 decompositions at x* from above
+== tangent
+    S3 family: 88 x 108 Jacobian at x* has rank 88, so the family has dimension 20
+    max |J v| over the 82 generated vectors: 5.7e-15
+    rank of rescalings 48; + G2 (14 derivations) 62; + S3 family 69
+    kernel dimension 82 = 48 (rescalings) + 14 (G2) + 7 (S3 family) + 13 (not explained);
+    the orbits of the S3 family under rescalings and G2 give local dimension >= 69
