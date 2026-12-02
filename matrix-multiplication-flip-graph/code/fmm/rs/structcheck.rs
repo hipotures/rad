@@ -2036,12 +2036,14 @@ fn format_assembled_scheme(op: &str, n: usize, terms: &[[Vec<Q>; 3]], source: &s
 ///   - `ug|gt N M UG_TOP G_MID UG_BOT` (N = M + K): assembles `ugN` (or `gtN` via mode 0<->2 swap)
 ///     from `ug<M>x<N>`, `<M,K,N>`, and `ug<K>x<N>`.
 ///   - `ul N M UL_TOP GGL_MID UGL_BOT` (N = M + K): assembles `ulN` from `ul<M>`, `ggl<M>x<K>x<M>`, `ugl<K>x<M>`.
+///   - `us|uw|uk N M UGX_TOP GGX_MID UGX_BOT` (N = M + K): assembles `usN`/`uwN`/`ukN`
+///     from `ug<x><M>x<K>`, `gg<x><M>x<K>x<M>`, `ug<x><K>x<M>`.
 ///   - `uu|ut N M UU_TOP UG_TOP UG_BOT_T UU_BOT` (N = M + K): assembles `uuN` (or `utN` via mode 0<->2 swap)
 ///     from `uu<M>`, `ug<M>x<K>`, `ug<K>x<M>`, `uu<K>`.
 pub fn assemble_main(args: &[String]) -> i32 {
     let run = || -> Result<String, String> {
         if args.len() < 6 {
-            return Err("usage: fmm assemble (ug|gt|ul|uu|ut) N SPLIT FILES...".into());
+            return Err("usage: fmm assemble (ug|gt|ul|us|uw|uk|uu|ut) N SPLIT FILES...".into());
         }
         let op = args[0].as_str();
         let n: usize = args[1].parse().map_err(|_| format!("invalid N: {}", args[1]))?;
@@ -2057,6 +2059,30 @@ pub fn assemble_main(args: &[String]) -> i32 {
         let ut_i = |sz: usize, r: usize, c: usize| -> usize { fmm::scheme::ut_idx(sz, r, c) };
         let ut_p = |sz: usize, idx: usize| -> (usize, usize) { fmm::scheme::ut_pair(sz, idx) };
         let mut terms: Vec<[Vec<Q>; 3]> = Vec::new();
+        let push_mapped_signed = |out: &mut Vec<[Vec<Q>; 3]>,
+                                  src: &[[Vec<Q>; 3]],
+                                  dims: [usize; 3],
+                                  swap_ab: bool,
+                                  fa: &dyn Fn(usize) -> (usize, i128),
+                                  fb: &dyn Fn(usize) -> (usize, i128),
+                                  fc: &dyn Fn(usize) -> (usize, i128)| {
+            for t in src {
+                let mut a = vec![Q::ZERO; dims[0]];
+                let mut b = vec![Q::ZERO; dims[1]];
+                let mut c = vec![Q::ZERO; dims[2]];
+                let (sa, sb) = if swap_ab { (&t[1], &t[0]) } else { (&t[0], &t[1]) };
+                for (i, &q) in sa.iter().enumerate() {
+                    if q.n != 0 { let (dst, sg) = fa(i); a[dst] = a[dst] + Q::new(q.n * sg, q.d); }
+                }
+                for (i, &q) in sb.iter().enumerate() {
+                    if q.n != 0 { let (dst, sg) = fb(i); b[dst] = b[dst] + Q::new(q.n * sg, q.d); }
+                }
+                for (i, &q) in t[2].iter().enumerate() {
+                    if q.n != 0 { let (dst, sg) = fc(i); c[dst] = c[dst] + Q::new(q.n * sg, q.d); }
+                }
+                out.push([a, b, c]);
+            }
+        };
         let push_mapped = |out: &mut Vec<[Vec<Q>; 3]>,
                            src: &[[Vec<Q>; 3]],
                            dims: [usize; 3],
@@ -2064,22 +2090,7 @@ pub fn assemble_main(args: &[String]) -> i32 {
                            fa: &dyn Fn(usize) -> usize,
                            fb: &dyn Fn(usize) -> usize,
                            fc: &dyn Fn(usize) -> usize| {
-            for t in src {
-                let mut a = vec![Q::ZERO; dims[0]];
-                let mut b = vec![Q::ZERO; dims[1]];
-                let mut c = vec![Q::ZERO; dims[2]];
-                let (sa, sb) = if swap_ab { (&t[1], &t[0]) } else { (&t[0], &t[1]) };
-                for (i, &q) in sa.iter().enumerate() {
-                    if q.n != 0 { let dst = fa(i); a[dst] = a[dst] + q; }
-                }
-                for (i, &q) in sb.iter().enumerate() {
-                    if q.n != 0 { let dst = fb(i); b[dst] = b[dst] + q; }
-                }
-                for (i, &q) in t[2].iter().enumerate() {
-                    if q.n != 0 { let dst = fc(i); c[dst] = c[dst] + q; }
-                }
-                out.push([a, b, c]);
-            }
+            push_mapped_signed(out, src, dims, swap_ab, &|i| (fa(i), 1), &|i| (fb(i), 1), &|i| (fc(i), 1));
         };
 
         let check_op = match op {
@@ -2140,6 +2151,64 @@ pub fn assemble_main(args: &[String]) -> i32 {
                     &map_b_gl,
                     &|i| (m + i / n) * n + (i % n));
                 "ul"
+            }
+            "us" | "uw" | "uk" => {
+                if args.len() != 6 {
+                    return Err("usage: fmm assemble (us|uw|uk) N M UGX_TOP GGX_MID UGX_BOT".into());
+                }
+                let xk = match op {
+                    "us" => fmm::scheme::Kind::S,
+                    "uw" => fmm::scheme::Kind::W,
+                    _ => fmm::scheme::Kind::K,
+                };
+                let dims = [n * (n + 1) / 2, xk.params(n), n * n];
+                let ugx_top = load(&args[3])?;
+                let ggx_mid = load(&args[4])?;
+                let ugx_bot = load(&args[5])?;
+                let x_pair = |sz: usize, idx: usize| -> (usize, usize) {
+                    if xk == fmm::scheme::Kind::K {
+                        fmm::scheme::skew_pair(sz, idx)
+                    } else {
+                        ut_p(sz, idx)
+                    }
+                };
+                let pol_n = |r: usize, c: usize| -> (usize, i128) {
+                    let (idx, sg) = xk.pol(n, r, c).unwrap();
+                    (idx, sg as i128)
+                };
+                let map_b_top = |i: usize| -> (usize, i128) {
+                    if i < m * k {
+                        pol_n(i / k, m + (i % k))
+                    } else {
+                        let (r, c) = x_pair(m, i - m * k);
+                        pol_n(r, c)
+                    }
+                };
+                let map_b_bot = |i: usize| -> (usize, i128) {
+                    if i < k * m {
+                        pol_n(m + (i / m), i % m)
+                    } else {
+                        let (r, c) = x_pair(k, i - k * m);
+                        pol_n(m + r, m + c)
+                    }
+                };
+                push_mapped_signed(&mut terms, &ugx_top, dims, false,
+                    &|i| { let (r, c) = ut_p(m, i); (ut_i(n, r, c), 1) },
+                    &map_b_top,
+                    &|i| {
+                        let (row, col) = (i / n, i % n);
+                        let dst_c = if col < k { m + col } else { col - k };
+                        (row * n + dst_c, 1)
+                    });
+                push_mapped_signed(&mut terms, &ggx_mid, dims, false,
+                    &|i| (ut_i(n, i / k, m + (i % k)), 1),
+                    &map_b_bot,
+                    &|i| (i, 1));
+                push_mapped_signed(&mut terms, &ugx_bot, dims, false,
+                    &|i| { let (r, c) = ut_p(k, i); (ut_i(n, m + r, m + c), 1) },
+                    &map_b_bot,
+                    &|i| (m * n + i, 1));
+                op
             }
             "uu" | "ut" => {
                 if args.len() != 7 {
@@ -2279,6 +2348,29 @@ pub fn rect_seed_main(args: &[String]) -> i32 {
                     &|i| g_off + i,
                     &|i| (i / m) * p_tot + p1 + (i % m));
                 format!("ugl{m}x{p1}")
+            }
+            "ugs" | "ugw" | "ugk" => {
+                let xk = match kind {
+                    "ugs" => fmm::scheme::Kind::S,
+                    "ugw" => fmm::scheme::Kind::W,
+                    _ => fmm::scheme::Kind::K,
+                };
+                let m: usize = args[1].parse().map_err(|_| "bad M")?;
+                let p1: usize = args[2].parse().map_err(|_| "bad P1")?;
+                let p_tot = p1 + m;
+                let g_off = m * p1;
+                let dims = [m * (m + 1) / 2, g_off + xk.params(m), m * p_tot];
+                let sg = load(&args[3])?;
+                let sx = load(&args[4])?;
+                push_mapped(&mut terms, &sg, dims, false,
+                    &|i| i,
+                    &|i| i,
+                    &|i| (i / p1) * p_tot + (i % p1));
+                push_mapped(&mut terms, &sx, dims, false,
+                    &|i| i,
+                    &|i| g_off + i,
+                    &|i| (i / m) * p_tot + p1 + (i % m));
+                format!("{kind}{m}x{p1}")
             }
             "ggl" => {
                 let m: usize = args[1].parse().map_err(|_| "bad M")?;

@@ -52,6 +52,10 @@ pub enum RectOp {
     UGL { m: usize, p1: usize },
     /// `ggl<m>x<k>x<p1>`: `G_{m x k} * [G_{k x p1} | L_{k x k}]` (dims: `m*k`, `k*p1 + k(k+1)/2`, `m*(p1+k)`).
     GGL { m: usize, k: usize, p1: usize },
+    /// `ug<x><m>x<p1>` (`x` in `s, w, k`): `U_{m x m} * [G_{m x p1} | X_{m x m}]`.
+    UGX { kind: Kind, m: usize, p1: usize },
+    /// `gg<x><m>x<k>x<p1>` (`x` in `s, w, k`): `G_{m x k} * [G_{k x p1} | X_{k x k}]`.
+    GGX { kind: Kind, m: usize, k: usize, p1: usize },
     /// `pair<m>x<p>`: `(A, [G1 | G2]) -> [A*G2 | A^T*G1]` where `A` is `m x m` and `G1, G2` are `m x p`.
     PairT { m: usize, p: usize },
     /// `kg<n>x<p>`, `sg<n>x<p>`, `wg<n>x<p>`: structured `n x n` matrix `X` (`K`, `S`, or `W`) times `n x p` general panel `G`.
@@ -64,6 +68,8 @@ impl RectOp {
             RectOp::UG { m, p } => [m * (m + 1) / 2, m * p, m * p],
             RectOp::UGL { m, p1 } => [m * (m + 1) / 2, m * p1 + m * (m + 1) / 2, m * (p1 + m)],
             RectOp::GGL { m, k, p1 } => [m * k, k * p1 + k * (k + 1) / 2, m * (p1 + k)],
+            RectOp::UGX { kind, m, p1 } => [m * (m + 1) / 2, m * p1 + kind.params(m), m * (p1 + m)],
+            RectOp::GGX { kind, m, k, p1 } => [m * k, k * p1 + kind.params(k), m * (p1 + k)],
             RectOp::PairT { m, p } => [m * m, 2 * m * p, 2 * m * p],
             RectOp::Panel { kind, n, p } => [kind.params(n), n * p, n * p],
         }
@@ -110,6 +116,40 @@ impl RectOp {
                         for col in 0..=j {
                             let b = g_off + ut_idx(k, col, j);
                             v.push((a, b, i * p_tot + p1 + col, 1));
+                        }
+                    }
+                }
+            }
+            RectOp::UGX { kind, m, p1 } => {
+                let p_tot = p1 + m;
+                let g_off = m * p1;
+                for i in 0..m {
+                    for j in i..m {
+                        let a = ut_idx(m, i, j);
+                        for col in 0..p1 {
+                            v.push((a, j * p1 + col, i * p_tot + col, 1));
+                        }
+                        for col in 0..m {
+                            if let Some((bx, sg)) = kind.pol(m, j, col) {
+                                v.push((a, g_off + bx, i * p_tot + p1 + col, sg));
+                            }
+                        }
+                    }
+                }
+            }
+            RectOp::GGX { kind, m, k, p1 } => {
+                let p_tot = p1 + k;
+                let g_off = k * p1;
+                for i in 0..m {
+                    for j in 0..k {
+                        let a = i * k + j;
+                        for col in 0..p1 {
+                            v.push((a, j * p1 + col, i * p_tot + col, 1));
+                        }
+                        for col in 0..k {
+                            if let Some((bx, sg)) = kind.pol(k, j, col) {
+                                v.push((a, g_off + bx, i * p_tot + p1 + col, sg));
+                            }
                         }
                     }
                 }
@@ -202,7 +242,7 @@ impl Kind {
         }
     }
     /// Parameter index and sign of matrix entry `(r, c)` (`None` when the entry is structurally zero).
-    fn pol(self, n: usize, r: usize, c: usize) -> Option<(usize, i32)> {
+    pub fn pol(self, n: usize, r: usize, c: usize) -> Option<(usize, i32)> {
         let (lo, hi) = (r.min(c), r.max(c));
         match self {
             Kind::G => Some((r * n + c, 1)),
@@ -339,6 +379,19 @@ pub fn lie_entries(n: usize) -> Vec<(usize, usize, usize, i32)> {
     v
 }
 
+/// Inverse of `Kind::K` parameter index: returns `(i, j)` with `0 <= i < j < n`.
+#[inline]
+pub fn skew_pair(n: usize, mut idx: usize) -> (usize, usize) {
+    for i in 0..n {
+        let len = n - 1 - i;
+        if idx < len {
+            return (i, i + 1 + idx);
+        }
+        idx -= len;
+    }
+    unreachable!("skew-symmetric index out of range")
+}
+
 impl Format {
     pub fn new(m: usize, n: usize, p: usize) -> Result<Self, String> {
         let f = Format::MatMul { m, n, p };
@@ -387,7 +440,8 @@ impl Format {
         Format::new(v[0], v[1], v[2])
     }
 
-    /// Rectangular structured formats: `ug<m>x<p>`, `ugl<m>x<p1>`, `ggl<m>x<k>x<p1>`, `pair<m>x<p>`, `kg<n>x<p>`, `sg<n>x<p>`, `wg<n>x<p>`.
+    /// Rectangular structured formats: `ug<m>x<p>`, `ugl<m>x<p1>`, `ggl<m>x<k>x<p1>`,
+    /// `ug(s|w|k)<m>x<p1>`, `gg(s|w|k)<m>x<k>x<p1>`, `pair<m>x<p>`, `kg<n>x<p>`, `sg<n>x<p>`, `wg<n>x<p>`.
     fn parse_rect(t: &str) -> Option<Result<Self, String>> {
         let low = t.to_ascii_lowercase();
         let op = if let Some(rest) = low.strip_prefix("ugl") {
@@ -400,6 +454,21 @@ impl Format {
                 return Some(Err(format!("bad format {t:?}: dimensions must be > 0")));
             }
             RectOp::UGL { m, p1 }
+        } else if let Some((kind, rest)) = low
+            .strip_prefix("ugs")
+            .map(|r| (Kind::S, r))
+            .or_else(|| low.strip_prefix("ugw").map(|r| (Kind::W, r)))
+            .or_else(|| low.strip_prefix("ugk").map(|r| (Kind::K, r)))
+        {
+            let parts: Vec<&str> = rest.split('x').collect();
+            if parts.len() != 2 {
+                return None;
+            }
+            let (m, p1) = (parts[0].parse::<usize>().ok()?, parts[1].parse::<usize>().ok()?);
+            if m == 0 || p1 == 0 || (kind == Kind::K && m < 2) {
+                return Some(Err(format!("bad format {t:?}: invalid dimensions")));
+            }
+            RectOp::UGX { kind, m, p1 }
         } else if let Some(rest) = low.strip_prefix("ggl") {
             let parts: Vec<&str> = rest.split('x').collect();
             if parts.len() != 3 {
@@ -414,6 +483,25 @@ impl Format {
                 return Some(Err(format!("bad format {t:?}: dimensions must be > 0")));
             }
             RectOp::GGL { m, k, p1 }
+        } else if let Some((kind, rest)) = low
+            .strip_prefix("ggs")
+            .map(|r| (Kind::S, r))
+            .or_else(|| low.strip_prefix("ggw").map(|r| (Kind::W, r)))
+            .or_else(|| low.strip_prefix("ggk").map(|r| (Kind::K, r)))
+        {
+            let parts: Vec<&str> = rest.split('x').collect();
+            if parts.len() != 3 {
+                return None;
+            }
+            let (m, k, p1) = (
+                parts[0].parse::<usize>().ok()?,
+                parts[1].parse::<usize>().ok()?,
+                parts[2].parse::<usize>().ok()?,
+            );
+            if m == 0 || k == 0 || p1 == 0 || (kind == Kind::K && k < 2) {
+                return Some(Err(format!("bad format {t:?}: invalid dimensions")));
+            }
+            RectOp::GGX { kind, m, k, p1 }
         } else if let Some(rest) = low.strip_prefix("ug") {
             let parts: Vec<&str> = rest.split('x').collect();
             if parts.len() != 2 {
@@ -562,6 +650,8 @@ impl fmt::Display for Format {
                 RectOp::UG { m, p } => write!(f, "ug{m}x{p}"),
                 RectOp::UGL { m, p1 } => write!(f, "ugl{m}x{p1}"),
                 RectOp::GGL { m, k, p1 } => write!(f, "ggl{m}x{k}x{p1}"),
+                RectOp::UGX { kind, m, p1 } => write!(f, "ug{}{m}x{p1}", kind.to_char()),
+                RectOp::GGX { kind, m, k, p1 } => write!(f, "gg{}{m}x{k}x{p1}", kind.to_char()),
                 RectOp::PairT { m, p } => write!(f, "pair{m}x{p}"),
                 RectOp::Panel { kind, n, p } => write!(f, "{}g{n}x{p}", kind.to_char()),
             },
@@ -1213,6 +1303,48 @@ mod tests {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn rect_ugx_ggx_formats() {
+        let cases: &[(&str, [usize; 3])] = &[
+            ("ugs3x4", [6, 18, 21]),
+            ("ugw3x4", [6, 18, 21]),
+            ("ugk3x4", [6, 15, 21]),
+            ("ggs3x4x3", [12, 22, 21]),
+            ("ggw3x4x3", [12, 22, 21]),
+            ("ggk3x4x3", [12, 18, 21]),
+            ("ugs4x4", [10, 26, 32]),
+            ("ugw4x4", [10, 26, 32]),
+            ("ugk4x4", [10, 22, 32]),
+            ("ggs4x4x4", [16, 26, 32]),
+            ("ggw4x4x4", [16, 26, 32]),
+            ("ggk4x4x4", [16, 22, 32]),
+        ];
+        for &(name, dims) in cases {
+            let f = Format::parse(name).unwrap();
+            assert_eq!(f.dims(), dims, "{name}");
+            assert_eq!(f.to_string(), name);
+            assert_eq!(Format::parse(&f.to_string()).unwrap(), f);
+            for &ring in &[Ring::F2, Ring::ZT, Ring::F3] {
+                let s = Scheme::naive_in(f, ring);
+                s.verify().unwrap_or_else(|e| panic!("{name} {ring:?}: {e}"));
+                assert_eq!(Scheme::parse(&s.to_text(name, "test")).unwrap(), s);
+            }
+        }
+        // Over F2, ugs/ugw and ggs/ggw have identical tensors.
+        for (a, b) in [("ugs4x4", "ugw4x4"), ("ggs4x4x4", "ggw4x4x4")] {
+            let mut s = Scheme::naive_in(Format::parse(a).unwrap(), Ring::F2);
+            s.fmt = Format::parse(b).unwrap();
+            s.verify().unwrap();
+        }
+        for n in 2..=8 {
+            for idx in 0..(n * (n - 1) / 2) {
+                let (i, j) = skew_pair(n, idx);
+                assert_eq!(Kind::K.pol(n, i, j), Some((idx, 1)));
+                assert_eq!(Kind::K.pol(n, j, i), Some((idx, -1)));
             }
         }
     }
