@@ -1,0 +1,54 @@
+{
+  "run_id": "20261202T2214Z-octonion-r24-tau-and-norm",
+  "utc_start": "2026-12-02T22:14:00Z",
+  "objective": "Test three targeted routes toward rational or Q(sqrt(3)) rank-24 octonion multiplication schemes: (1) order-12 S3 x <tau> octonion-conjugation symmetry, (2) Riemannian norm/energy minimization on M_{S3} with 200-digit KKT polishing and PSLQ over Q(sqrt(d)) and deg <= 12, and (3) sigma-equivariant F_9 / F_49 flip-graph with Gaussian descent (s + 3p <= 24) and exact mod-p^2 Hensel obstruction checks.",
+  "hardware": "16-core CPU (local RTX 4070 Ti kept paused)",
+  "code": [
+    "code/oct_tau_and_norm.rs",
+    "code/oct_polish_minima_pslq.py",
+    "code/oct_f9_flip.rs"
+  ],
+  "inputs": [
+    "runs/20261202T0830Z-octonion-r24-real-cert/results/oct_r24_s3_krawczyk.cert.txt",
+    "runs/20261202T1230Z-octonion-r24-pool-subscheme-and-zorn-r21/results/octonion_r25_z12_nnz291.txt",
+    "runs/20261129T0840Z-gpu-f3-octonion/results/oct_r21_37369e2b83aa36d0.scheme.txt"
+  ],
+  "experiments": {
+    "tau_sweep": {
+      "configs": 25,
+      "equations": 44,
+      "starts_per_config": 200,
+      "lm_iters": 1200,
+      "threads": 12
+    },
+    "tau_deep": {
+      "config": "f2p2_f2pair_o6p2_o6pair",
+      "boxes": [3.0, 6.0, 15.0, 50.0, 500.0],
+      "starts_per_box": 300,
+      "lm_iters": 3000,
+      "threads": 12
+    },
+    "norm_min": {
+      "rand_lm_starts": 160,
+      "smooth_ms3_starts_collected": 21,
+      "objectives": ["etot", "hhh", "mixed", "eqsig", "zerosig0"],
+      "total_continuation_jobs": 90,
+      "max_steps": 2000,
+      "threads": 12
+    },
+    "pslq_kkt_200d": {
+      "dps": 200,
+      "kkt_system_dim": 181,
+      "invariants_per_point": 22,
+      "fields_tested": ["Q", "Q(sqrt(3))", "Q(sqrt(2))", "Q(sqrt(5))", "alg_deg<=12"]
+    },
+    "fp2_sigma_flip": {
+      "primes": [3, 7],
+      "max_pairs": 4,
+      "threads": 12,
+      "f9_from_char0_steps": 232907224,
+      "f9_with_r21_steps": 208951957,
+      "f49_from_char0_steps": 356758715
+    }
+  }
+}
