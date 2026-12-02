@@ -1,23 +1,21 @@
 #!/usr/bin/env python3
-"""Deterministic builder and snapshot exporter for the structured MM scheme catalog.
+"""Deterministic frozen-snapshot exporter for the structured MM scheme catalog.
 
-Scans tracked result directories for exact characteristic-0 structured matrix
-multiplication schemes across the 19 ISSAC '26 (khoruzhii/flip-cpd) formats,
-verifies every candidate with `fmm verify-struct` (or pure-Python fallback),
-selects the best overall, best integer (Z), and best ternary (Z_T) schemes per
-`(fmt, n)`, and writes:
-  - catalog/manifest.json
-  - catalog/SCORECARD.md
+For the live index updated after every GPU cycle, see `../SCORECARD.md`,
+`../rank-catalog.json`, and `code/build_scorecard.py`.
 
-With `--export-dir <DIR>`, also exports a clean, self-contained ISSAC '26-style
-release snapshot containing only the winning schemes, standalone `verify.py`,
-`manifest.json`, `SCORECARD.md`, `SHA256SUMS`, and `README.md` (suitable for
-versioned Zenodo / GitHub releases: v1.0.0, v1.1.0, ...).
+This tool scans tracked result directories for exact characteristic-0 structured
+matrix multiplication schemes across the 19 ISSAC '26 (`khoruzhii/flip-cpd`)
+formats, verifies every candidate with `fmm verify-struct` (or pure-Python
+fallback via `catalog/verify.py`), selects the winning overall, integer (`Z`),
+and ternary (`Z_T`) schemes per `(fmt, n)`, and exports a clean, self-contained
+ISSAC '26-style release snapshot containing only the winning schemes, standalone
+`verify.py`, `manifest.json`, `SCORECARD.md`, `SHA256SUMS`, and `README.md`
+(suitable for versioned Zenodo / GitHub releases: v1.0.0, v1.1.0, ...).
 
 Usage:
-  python3 code/build_catalog.py
   python3 code/build_catalog.py --export-dir work/tmp/catalog-v1.0.0 --version v1.0.0
-  python3 code/build_catalog.py --export-dir work/tmp/catalog-v1.0.0 --export-format both
+  python3 code/build_catalog.py --export-dir work/tmp/catalog-v1.0.0 --version v1.0.0 --export-format both
 """
 
 from __future__ import annotations
@@ -604,14 +602,13 @@ def export_snapshot(
 
 
 def main(argv: Sequence[str]) -> int:
-    ap = argparse.ArgumentParser(description="Build structured MM catalog manifest and SCORECARD.md.")
+    ap = argparse.ArgumentParser(description="Export a frozen ISSAC '26-style structured MM catalog snapshot.")
+    ap.add_argument("--export-dir", type=Path, required=True, help="Output directory for the frozen snapshot")
+    ap.add_argument("--version", default="v1.0.0", help="Snapshot version label (e.g. v1.0.0)")
+    ap.add_argument("--export-format", choices=("fmm", "flip-cpd", "both"), default="both", help="Scheme file format in snapshot")
     ap.add_argument("--dirs", nargs="+", default=DEFAULT_RESULT_DIRS, help="Result directories to scan (relative to topic root)")
     ap.add_argument("--fmm", default=DEFAULT_FMM_BIN, help="Path to fmm binary (relative to topic root); falls back to pure Python if missing")
     ap.add_argument("--workers", type=int, default=min(8, os.cpu_count() or 1), help="Parallel verification workers")
-    ap.add_argument("--export-dir", type=Path, help="Optional directory for a clean ISSAC '26-style frozen snapshot export")
-    ap.add_argument("--version", default="v1.0.0", help="Snapshot version label (used with --export-dir)")
-    ap.add_argument("--export-format", choices=("fmm", "flip-cpd", "both"), default="fmm", help="Scheme file format in --export-dir")
-    ap.add_argument("--no-write-live", action="store_true", help="Do not overwrite catalog/manifest.json and catalog/SCORECARD.md")
     args = ap.parse_args(argv)
 
     fmm_path = TOPIC_ROOT / args.fmm
@@ -675,53 +672,21 @@ def main(argv: Sequence[str]) -> int:
     generated_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     git_sha = git_head_sha()
 
-    if not args.no_write_live:
-        live_manifest = {
-            "schema_version": "1.0",
-            "path_base": "topic_root",
-            "generated_at": generated_at,
-            "source_commit": git_sha,
-            "verified_candidates": len(verified),
-            "issac26_reference": {
-                "repo": issac["source_repo"],
-                "commit": issac["commit"],
-                "citation": issac["citation"],
-            },
-            "types": TYPE_SPECS,
-            "entries": entries_list,
-        }
-        (TOPIC_ROOT / "catalog" / "manifest.json").write_text(
-            json.dumps(live_manifest, indent=2) + "\n", encoding="utf-8"
-        )
-        scorecard = render_scorecard(
-            entries_map,
-            issac,
-            version=None,
-            generated_at=generated_at,
-            git_sha=git_sha,
-            total_scanned=len(verified),
-            link_prefix="../",
-            is_snapshot=False,
-        )
-        (TOPIC_ROOT / "catalog" / "SCORECARD.md").write_text(scorecard, encoding="utf-8")
-        print(
-            f"Built live catalog: {len(verified)}/{len(jobs)} verified candidates -> "
-            f"{len(entries_list)} (fmt, n) entries in catalog/manifest.json and catalog/SCORECARD.md"
-        )
-
-    if args.export_dir:
-        out_dir = args.export_dir if args.export_dir.is_absolute() else (TOPIC_ROOT / args.export_dir)
-        export_snapshot(
-            out_dir,
-            entries_map,
-            issac,
-            version=args.version,
-            generated_at=generated_at,
-            git_sha=git_sha,
-            total_scanned=len(verified),
-            export_format=args.export_format,
-        )
-        print(f"Exported clean snapshot ({args.version}, format={args.export_format}) to {out_dir}")
+    out_dir = args.export_dir if args.export_dir.is_absolute() else (TOPIC_ROOT / args.export_dir)
+    export_snapshot(
+        out_dir,
+        entries_map,
+        issac,
+        version=args.version,
+        generated_at=generated_at,
+        git_sha=git_sha,
+        total_scanned=len(verified),
+        export_format=args.export_format,
+    )
+    print(
+        f"Exported frozen snapshot ({args.version}, format={args.export_format}): "
+        f"{len(verified)}/{len(jobs)} verified candidates -> {len(entries_list)} (fmt, n) entries in {out_dir}"
+    )
 
     return 0
 
