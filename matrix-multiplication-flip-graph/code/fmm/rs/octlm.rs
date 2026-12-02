@@ -2226,3 +2226,1882 @@ pub fn s3_probe_main(_args: &[String]) -> i32 {
     }
     0
 }
+
+// ================================================================================================
+// Higher-symmetry octonion rank-24 probe (`fmm oct-sym-probe`) and S3 8D manifold rationality /
+// sparsification hunter (`fmm oct-s3-rat`):
+//   1. Works on the exact cyclically-symmetric octonion trilinear form
+//        T_tilde(a, b, c) = kappa(c) * T_O(a, b, c),  kappa = [1, -1, -1, -1, -1, -1, -1, -1],
+//      which is invariant under Aut_pm(O) x S3_mode (including C3_mode cyclic mode permutations
+//      and transpose-conjugation!).
+//   2. Explores Z3 x C3_mode, S3 x C3_mode, D6 = S3 x <tau>, D6 x C3_mode, A4 = V4 x| C3,
+//      S4 = V4 x| S3, S4 x C3_mode, and S4 x <tau>.
+//   3. Runs full-96-free-variable projected log-sparsity + rational-grid flow along the certified
+//      8D S3 rank-24 variety, with overdetermined LM snapping, exact rational Q recognition +
+//      verification (`mismatches=0`), and quadratic field Q(sqrt(d)) detection.
+// ================================================================================================
+
+const KAP_I: [i32; D] = [1, -1, -1, -1, -1, -1, -1, -1];
+const KAP_F: [f64; D] = [1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0];
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct SymElem {
+    /// Spatial automorphism: e_i -> s[i] * e_{pi[i]} (must fix e_0 with sign +1).
+    pi: [usize; D],
+    s: [i32; D],
+    /// Mode permutation on T_tilde: new mode `m` reads from old mode `mp[m]`.
+    /// Odd mode permutations automatically multiply all 3 modes by `KAP_I` (conjugation).
+    mp: [usize; 3],
+}
+
+impl SymElem {
+    fn id() -> Self {
+        Self { pi: [0, 1, 2, 3, 4, 5, 6, 7], s: [1; D], mp: [0, 1, 2] }
+    }
+    fn is_odd_mp(&self) -> bool {
+        matches!(self.mp, [1, 0, 2] | [0, 2, 1] | [2, 1, 0])
+    }
+    fn mul(&self, rhs: &Self) -> Self {
+        let mut pi = [0usize; D];
+        let mut s = [0i32; D];
+        for i in 0..D {
+            let j = rhs.pi[i];
+            pi[i] = self.pi[j];
+            s[i] = rhs.s[i] * self.s[j];
+        }
+        // Apply rhs then self to a tensor: new mode m reads from self.mp[m], which in rhs came from rhs.mp[self.mp[m]].
+        let mp = [rhs.mp[self.mp[0]], rhs.mp[self.mp[1]], rhs.mp[self.mp[2]]];
+        Self { pi, s, mp }
+    }
+    /// Action on a tensor coordinate `(a, b, c)` of T_tilde: returns `(ta, tb, tc, sign)`.
+    fn act_coord(&self, c: [usize; 3]) -> ([usize; 3], i32) {
+        let mut out = [0usize; 3];
+        let mut sg = 1i32;
+        let odd = self.is_odd_mp();
+        for m in 0..3 {
+            let src_idx = c[self.mp[m]];
+            out[m] = self.pi[src_idx];
+            sg *= self.s[src_idx];
+            if odd { sg *= KAP_I[out[m]]; }
+        }
+        (out, sg)
+    }
+    /// Apply `self` to a `Z3TermMap` (in T_tilde coordinates).
+    fn act_map(&self, base: &Z3TermMap) -> Z3TermMap {
+        let mut inv_p = [0usize; D];
+        for i in 0..D { inv_p[self.pi[i]] = i; }
+        let odd = self.is_odd_mp();
+        let mut var = [[0usize; D]; 3];
+        let mut sgn = [[0.0f64; D]; 3];
+        for m in 0..3 {
+            let src_m = self.mp[m];
+            for dst in 0..D {
+                let src = inv_p[dst];
+                var[m][dst] = base.var[src_m][src];
+                let mut f = (self.s[src] as f64) * base.sgn[src_m][src];
+                if odd { f *= KAP_F[dst]; }
+                sgn[m][dst] = f;
+            }
+        }
+        Z3TermMap { var, sgn }
+    }
+}
+
+fn generate_group(gens: &[SymElem]) -> Vec<SymElem> {
+    let mut grp = vec![SymElem::id()];
+    let mut head = 0;
+    while head < grp.len() {
+        let cur = grp[head];
+        head += 1;
+        for g in gens {
+            let nxt = g.mul(&cur);
+            if !grp.contains(&nxt) {
+                grp.push(nxt);
+                assert!(grp.len() <= 2048, "group too large");
+            }
+        }
+    }
+    grp
+}
+
+fn oct_tilde_dense() -> [f64; M] {
+    let t = oct_dense();
+    let mut tt = [0.0f64; M];
+    for a in 0..D {
+        for b in 0..D {
+            for c in 0..D {
+                tt[(a * D + b) * D + c] = KAP_F[c] * t[(a * D + b) * D + c];
+            }
+        }
+    }
+    tt
+}
+
+fn verify_group_on_tilde(grp: &[SymElem], tt: &[f64; M]) -> Result<(), String> {
+    for (gi, g) in grp.iter().enumerate() {
+        for a in 0..D {
+            for b in 0..D {
+                for c in 0..D {
+                    let v = tt[(a * D + b) * D + c];
+                    let (t, sg) = g.act_coord([a, b, c]);
+                    let v2 = tt[(t[0] * D + t[1]) * D + t[2]];
+                    if ((sg as f64) * v - v2).abs() > 1e-12 {
+                        return Err(format!("group elem {gi} fails T_tilde invariance at ({a},{b},{c})"));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn build_group_equations(grp: &[SymElem], tt: &[f64; M]) -> Vec<(usize, usize, usize, f64, usize)> {
+    let mut seen = [false; M];
+    let mut eqs = Vec::new();
+    for a in 0..D {
+        for b in 0..D {
+            for c in 0..D {
+                let idx = (a * D + b) * D + c;
+                if seen[idx] { continue; }
+                let mut _sz = 0usize;
+                let mut anti = false;
+                for g in grp {
+                    let (t, sg) = g.act_coord([a, b, c]);
+                    if t == [a, b, c] && sg == -1 { anti = true; }
+                    let id = (t[0] * D + t[1]) * D + t[2];
+                    if !seen[id] { seen[id] = true; _sz += 1; }
+                }
+                if anti {
+                    assert!(tt[idx].abs() < 1e-12, "T_tilde nonzero on anti-fixed orbit ({a},{b},{c})");
+                } else {
+                    eqs.push((a, b, c, tt[idx], 1)); // unweighted for uniform LM conditioning
+                }
+            }
+        }
+    }
+    eqs
+}
+
+/// Deduplicate an orbit of `Z3TermMap`s generated by acting with `grp` on `seed_map`,
+/// collapsing duplicates that match up to an overall mode sign flip `su*sv*sw == +1`.
+fn orbit_of_map(grp: &[SymElem], seed_map: &Z3TermMap) -> Vec<Z3TermMap> {
+    let mut out: Vec<Z3TermMap> = Vec::new();
+    for g in grp {
+        let cand = g.act_map(seed_map);
+        let dup = out.iter().any(|ex| {
+            let mut prod_s = 1i32;
+            for m in 0..3 {
+                let mut ms = 0i32;
+                for a in 0..D {
+                    let s1 = cand.sgn[m][a];
+                    let s2 = ex.sgn[m][a];
+                    if s1 == 0.0 && s2 == 0.0 { continue; }
+                    if s1 == 0.0 || s2 == 0.0 || cand.var[m][a] != ex.var[m][a] { return false; }
+                    let rel = if (s1 > 0.0) == (s2 > 0.0) { 1 } else { -1 };
+                    if ms == 0 { ms = rel; } else if ms != rel { return false; }
+                }
+                if ms == 0 { return false; }
+                prod_s *= ms;
+            }
+            prod_s == 1
+        });
+        if !dup {
+            out.push(cand);
+        }
+    }
+    out
+}
+
+/// Continued-fraction best rational approximation `p/q` with `1 <= q <= max_den`.
+fn approx_rational(x: f64, max_den: i64, tol: f64) -> Option<(i64, i64)> {
+    if !x.is_finite() { return None; }
+    if x.abs() < tol { return Some((0, 1)); }
+    let sign = if x < 0.0 { -1i64 } else { 1i64 };
+    let ax = x.abs();
+    let (mut p0, mut q0) = (0i64, 1i64);
+    let (mut p1, mut q1) = (1i64, 0i64);
+    let mut r = ax;
+    let mut best: Option<(i64, i64, f64)> = None;
+    for _ in 0..32 {
+        let a = r.floor();
+        if a > 1e12 { break; }
+        let ai = a as i64;
+        let p2 = match ai.checked_mul(p1).and_then(|v| v.checked_add(p0)) { Some(v) => v, None => break };
+        let q2 = match ai.checked_mul(q1).and_then(|v| v.checked_add(q0)) { Some(v) => v, None => break };
+        if q2 > max_den { break; }
+        let err = (ax - (p2 as f64) / (q2 as f64)).abs();
+        if best.is_none_or(|b| err < b.2) { best = Some((sign * p2, q2, err)); }
+        if err < tol { return Some((sign * p2, q2)); }
+        let frac = r - a;
+        if frac < 1e-13 { break; }
+        r = 1.0 / frac;
+        p0 = p1; q0 = q1; p1 = p2; q1 = q2;
+    }
+    best.and_then(|(p, q, err)| if err < tol { Some((p, q)) } else { None })
+}
+
+/// Check if `x` is close to a root of `a*x^2 + b*x + c = 0` with `1 <= a <= max_c`, `|b|,|c| <= max_c`.
+/// Returns `(a, b, c, disc_squarefree)` for the smallest-height quadratic match.
+fn approx_quadratic(x: f64, max_c: i64, tol: f64) -> Option<(i64, i64, i64, i64)> {
+    let mut best: Option<(i64, i64, i64, i64, i64)> = None;
+    let x2 = x * x;
+    for a in 1..=max_c {
+        for b in -max_c..=max_c {
+            let cf = -(a as f64 * x2 + b as f64 * x);
+            let c = cf.round() as i64;
+            if c.abs() > max_c { continue; }
+            let val = (a as f64) * x2 + (b as f64) * x + (c as f64);
+            let deriv = (2.0 * (a as f64) * x + (b as f64)).abs().max(1.0);
+            if val.abs() / deriv < tol {
+                let disc = b * b - 4 * a * c;
+                if disc <= 0 { continue; }
+                // Squarefree part of disc
+                let mut sf = disc;
+                let mut k = 2i64;
+                while k * k <= sf {
+                    while sf % (k * k) == 0 { sf /= k * k; }
+                    k += 1;
+                }
+                let h = a + b.abs() + c.abs();
+                if best.is_none_or(|prev| h < prev.4) {
+                    best = Some((a, b, c, sf, h));
+                }
+            }
+        }
+    }
+    best.map(|(a, b, c, sf, _)| (a, b, c, sf))
+}
+
+/// Analyze algebraic structure (zeros, rationals, quadratic fields) of a converged parameter vector,
+/// and if ALL entries are rational, verify the expanded 24-term octonion scheme in exact `i128`!
+fn analyze_and_verify_solution(
+    label: &str,
+    x: &[f64],
+    maps: &[Z3TermMap],
+    is_tilde: bool,
+    save_dir: Option<&str>,
+) {
+    let mut n_zero = 0usize;
+    let mut n_rat12 = 0usize;
+    let mut n_rat1000 = 0usize;
+    let mut rats: Vec<(i64, i64)> = Vec::with_capacity(x.len());
+    let mut all_rat = true;
+    let mut quad_sf: std::collections::BTreeMap<i64, usize> = std::collections::BTreeMap::new();
+    for &v in x {
+        if v.abs() < 1e-9 {
+            n_zero += 1;
+            n_rat12 += 1;
+            n_rat1000 += 1;
+            rats.push((0, 1));
+            continue;
+        }
+        if let Some((p, q)) = approx_rational(v, 12, 1e-7) {
+            n_rat12 += 1;
+            n_rat1000 += 1;
+            rats.push((p, q));
+        } else if let Some((p, q)) = approx_rational(v, 1000, 1e-8) {
+            n_rat1000 += 1;
+            rats.push((p, q));
+        } else {
+            all_rat = false;
+            if let Some((_, _, _, sf)) = approx_quadratic(v, 24, 1e-8) {
+                *quad_sf.entry(sf).or_insert(0) += 1;
+            }
+        }
+    }
+    let top_q: Vec<String> = quad_sf.iter().filter(|&(&sf, &c)| sf > 1 && c >= 2).map(|(sf, c)| format!("sqrt({sf}):{c}")).collect();
+    println!(
+        "  [ANALYZE {label}] vars={} zeros={n_zero} rat12={n_rat12} rat1000={n_rat1000} quad=[{}]",
+        x.len(),
+        top_q.join(", ")
+    );
+    if all_rat {
+        // Exact i128 verification against all 512 entries of OCTO_SIGN!
+        fn gcd_i128(mut a: i128, mut b: i128) -> i128 {
+            a = a.abs(); b = b.abs();
+            while b != 0 { let t = a % b; a = b; b = t; }
+            a.max(1)
+        }
+        fn lcm_i128(a: i128, b: i128) -> i128 { a / gcd_i128(a, b) * b }
+        let mut den_l = 1i128;
+        for &(_, q) in &rats { den_l = lcm_i128(den_l, q as i128); }
+        let target = oct_dense();
+        let r = maps.len();
+        let mut u = vec![[0i128; D]; r];
+        let mut v = vec![[0i128; D]; r];
+        let mut w = vec![[0i128; D]; r];
+        for t in 0..r {
+            for a in 0..D {
+                let get_q = |m: usize, idx: usize| -> i128 {
+                    let s = maps[t].sgn[m][idx];
+                    if s == 0.0 { return 0; }
+                    let si: i128 = if s > 0.0 { 1 } else { -1 };
+                    let (p, q) = rats[maps[t].var[m][idx]];
+                    let k = if is_tilde && m == 2 { KAP_I[idx] as i128 } else { 1 };
+                    si * k * (p as i128) * (den_l / (q as i128))
+                };
+                u[t][a] = get_q(0, a);
+                v[t][a] = get_q(1, a);
+                w[t][a] = get_q(2, a);
+            }
+        }
+        let den3 = den_l.checked_mul(den_l).and_then(|d2| d2.checked_mul(den_l));
+        if let Some(d3) = den3 {
+            let mut mismatches = 0usize;
+            for a in 0..D {
+                for b in 0..D {
+                    for c in 0..D {
+                        let mut sum = 0i128;
+                        for t in 0..r { sum += u[t][a] * v[t][b] * w[t][c]; }
+                        let want = (target[(a * D + b) * D + c].round() as i128) * d3;
+                        if sum != want { mismatches += 1; }
+                    }
+                }
+            }
+            println!("  *** EXACT RATIONAL CHECK {label}: rank={r} lcmden={den_l} mismatches={mismatches}/512 ***");
+            if mismatches == 0 {
+                if let Some(dir) = save_dir {
+                    let _ = std::fs::create_dir_all(dir);
+                    let path = format!("{dir}/oct_r{r}_{label}_q.scheme.txt");
+                    let mut out = format!("# Exact rational octonion rank-{r} scheme ({label}, lcmden={den_l})\nshape=oct\n");
+                    for t in 0..r {
+                        let fmt_vec = |arr: &[i128; D]| -> String {
+                            arr.iter().map(|&num| {
+                                let g = gcd_i128(num, den_l);
+                                let p = num / g;
+                                let q = den_l / g;
+                                if q == 1 { format!("{p}") } else { format!("{p}/{q}") }
+                            }).collect::<Vec<_>>().join(",")
+                        };
+                        out.push_str(&format!("{t}: {} | {} | {}\n", fmt_vec(&u[t]), fmt_vec(&v[t]), fmt_vec(&w[t])));
+                    }
+                    let _ = std::fs::write(&path, out);
+                    println!("  *** SAVED EXACT RATIONAL SCHEME TO {path} ***");
+                }
+            }
+        }
+    }
+}
+
+/// `fmm oct-sym-probe [--starts N] [--out DIR]`: systematically probes higher-symmetry subgroups
+/// of Aut_pm(O) x S3_mode (Z3 x C3_mode, S3 x C3_mode, D6 = S3 x <tau>, D6 x C3_mode,
+/// A4 = V4 x| C3, S4 = V4 x| S3, S4 x C3_mode, S4 x <tau>) at ranks 24 (and 22, 23).
+pub fn sym_probe_main(args: &[String]) -> i32 {
+    if let Err(e) = verify_p3_automorphism() { eprintln!("oct-sym-probe: {e}"); return 2; }
+    let Some((pi2, s2)) = find_s3_involution() else { eprintln!("no P2"); return 2; };
+    let mut starts = 60usize;
+    let mut out_dir: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--starts" => { starts = args[i + 1].parse().unwrap_or(60); i += 2; }
+            "--out" => { out_dir = Some(args[i + 1].clone()); i += 2; }
+            _ => { i += 1; }
+        }
+    }
+
+    let tt = oct_tilde_dense();
+    // Verify cyclic and transpose-conjugate symmetries of T_tilde!
+    let g_p3 = SymElem { pi: PI3, s: S3, mp: [0, 1, 2] };
+    let g_p2 = SymElem { pi: pi2, s: s2, mp: [0, 1, 2] };
+    let g_tau = SymElem { pi: [0, 1, 2, 3, 4, 5, 6, 7], s: [1, -1, 1, -1, 1, -1, 1, -1], mp: [0, 1, 2] };
+    let g_v1 = SymElem { pi: [0, 1, 2, 3, 4, 5, 6, 7], s: [1, 1, -1, -1, 1, 1, -1, -1], mp: [0, 1, 2] };
+    let g_c3m = SymElem { pi: [0, 1, 2, 3, 4, 5, 6, 7], s: [1; D], mp: [1, 2, 0] };
+    let g_sig = SymElem { pi: [0, 1, 2, 3, 4, 5, 6, 7], s: [1; D], mp: [1, 0, 2] };
+
+    for (name, g) in [("P3", g_p3), ("P2", g_p2), ("tau", g_tau), ("V1", g_v1), ("C3m", g_c3m), ("sig", g_sig)] {
+        if let Err(e) = verify_group_on_tilde(&[g], &tt) {
+            eprintln!("generator {name} invalid: {e}");
+            return 2;
+        }
+    }
+
+    // Helper: build a generator Z3TermMap for a given subspace template.
+    // Templates:
+    //   "full"    : 24 vars (arbitrary u, v, w in R^8)
+    //   "fix_p3"  : 12 vars (u, v, w in Fix(P3), 4D each)
+    //   "fix_p3_sym": 4 vars (u = v = w in Fix(P3))
+    //   "full_sym": 8 vars (u = v = w in R^8)
+    //   "tau_ppp" : 12 vars (u, v, w in even indices {0,2,4,6})
+    //   "tau_pmm" : 12 vars (u even, v odd, w odd)
+    //   "tau_fix_ppp": 6 vars (in Fix(P3), even under tau: {e0, e2+e4+e6})
+    //   "tau_fix_pmm": 6 vars (in Fix(P3), u even, v odd, w odd)
+    //   "v4_fix"  : 6 vars (u, v, w in Fix(V4) = span(e0, e1))
+    //   "v1_ppp"  : 12 vars (u, v, w in +1 eigenspace of V1: {0,1,4,5})
+    //   "v1_pmm"  : 12 vars (u in {0,1,4,5}, v,w in {2,3,6,7})
+    //   "sig_fix" : 12 vars (v = KAP*u, w = KAP*w => w in {e0} or use w even: actually v = KAP*u, w in e0 only? No, sig fixes (u, KAP*u, e0) -> 9 vars)
+    let make_seed = |kind: &str, base: usize| -> (Z3TermMap, usize) {
+        let mut var = [[0usize; D]; 3];
+        let mut sgn = [[0.0f64; D]; 3];
+        const FIX_OFF: [usize; D] = [0, 1, 2, 3, 2, 3, 2, 3];
+        const FIX_SGN: [f64; D] = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, -1.0];
+        match kind {
+            "full" => {
+                for m in 0..3 { for a in 0..D { var[m][a] = base + m * 8 + a; sgn[m][a] = 1.0; } }
+                (Z3TermMap { var, sgn }, 24)
+            }
+            "full_sym" => {
+                for m in 0..3 { for a in 0..D { var[m][a] = base + a; sgn[m][a] = 1.0; } }
+                (Z3TermMap { var, sgn }, 8)
+            }
+            "fix_p3" => {
+                for m in 0..3 { for a in 0..D { var[m][a] = base + m * 4 + FIX_OFF[a]; sgn[m][a] = FIX_SGN[a]; } }
+                (Z3TermMap { var, sgn }, 12)
+            }
+            "fix_p3_sym" => {
+                for m in 0..3 { for a in 0..D { var[m][a] = base + FIX_OFF[a]; sgn[m][a] = FIX_SGN[a]; } }
+                (Z3TermMap { var, sgn }, 4)
+            }
+            "tau_ppp" => {
+                for m in 0..3 {
+                    for (j, &a) in [0usize, 2, 4, 6].iter().enumerate() { var[m][a] = base + m * 4 + j; sgn[m][a] = 1.0; }
+                }
+                (Z3TermMap { var, sgn }, 12)
+            }
+            "tau_pmm" => {
+                for (j, &a) in [0usize, 2, 4, 6].iter().enumerate() { var[0][a] = base + j; sgn[0][a] = 1.0; }
+                for m in 1..3 {
+                    for (j, &a) in [1usize, 3, 5, 7].iter().enumerate() { var[m][a] = base + m * 4 + j; sgn[m][a] = 1.0; }
+                }
+                (Z3TermMap { var, sgn }, 12)
+            }
+            "tau_mpm" => {
+                for (j, &a) in [1usize, 3, 5, 7].iter().enumerate() { var[0][a] = base + j; sgn[0][a] = 1.0; }
+                for (j, &a) in [0usize, 2, 4, 6].iter().enumerate() { var[1][a] = base + 4 + j; sgn[1][a] = 1.0; }
+                for (j, &a) in [1usize, 3, 5, 7].iter().enumerate() { var[2][a] = base + 8 + j; sgn[2][a] = 1.0; }
+                (Z3TermMap { var, sgn }, 12)
+            }
+            "tau_mmp" => {
+                for m in 0..2 {
+                    for (j, &a) in [1usize, 3, 5, 7].iter().enumerate() { var[m][a] = base + m * 4 + j; sgn[m][a] = 1.0; }
+                }
+                for (j, &a) in [0usize, 2, 4, 6].iter().enumerate() { var[2][a] = base + 8 + j; sgn[2][a] = 1.0; }
+                (Z3TermMap { var, sgn }, 12)
+            }
+            "tau_fix_ppp" => {
+                for m in 0..3 {
+                    var[m][0] = base + m * 2; sgn[m][0] = 1.0;
+                    for a in [2usize, 4, 6] { var[m][a] = base + m * 2 + 1; sgn[m][a] = 1.0; }
+                }
+                (Z3TermMap { var, sgn }, 6)
+            }
+            "tau_fix_pmm" => {
+                var[0][0] = base; sgn[0][0] = 1.0;
+                for a in [2usize, 4, 6] { var[0][a] = base + 1; sgn[0][a] = 1.0; }
+                for m in 1..3 {
+                    var[m][1] = base + m * 2; sgn[m][1] = 1.0;
+                    var[m][3] = base + m * 2 + 1; sgn[m][3] = 1.0;
+                    var[m][5] = base + m * 2 + 1; sgn[m][5] = 1.0;
+                    var[m][7] = base + m * 2 + 1; sgn[m][7] = -1.0;
+                }
+                (Z3TermMap { var, sgn }, 6)
+            }
+            "v1_ppp" => {
+                for m in 0..3 {
+                    for (j, &a) in [0usize, 1, 4, 5].iter().enumerate() { var[m][a] = base + m * 4 + j; sgn[m][a] = 1.0; }
+                }
+                (Z3TermMap { var, sgn }, 12)
+            }
+            "v1_pmm" => {
+                for (j, &a) in [0usize, 1, 4, 5].iter().enumerate() { var[0][a] = base + j; sgn[0][a] = 1.0; }
+                for m in 1..3 {
+                    for (j, &a) in [2usize, 3, 6, 7].iter().enumerate() { var[m][a] = base + m * 4 + j; sgn[m][a] = 1.0; }
+                }
+                (Z3TermMap { var, sgn }, 12)
+            }
+            "v4_fix" => {
+                for m in 0..3 {
+                    var[m][0] = base + m * 2; sgn[m][0] = 1.0;
+                    var[m][1] = base + m * 2 + 1; sgn[m][1] = 1.0;
+                }
+                (Z3TermMap { var, sgn }, 6)
+            }
+            "full_p3diag" => {
+                // Diagonal C3_mode == P3: v = P3(u), w = P3^2(u) => 8 vars!
+                for a in 0..D { var[0][a] = base + a; sgn[0][a] = 1.0; }
+                let mut inv1 = [0usize; D];
+                for a in 0..D { inv1[PI3[a]] = a; }
+                for dst in 0..D {
+                    let s1 = inv1[dst];
+                    var[1][dst] = base + s1; sgn[1][dst] = S3[s1] as f64;
+                    let s2 = inv1[s1];
+                    var[2][dst] = base + s2; sgn[2][dst] = (S3[s2] * S3[s1]) as f64;
+                }
+                (Z3TermMap { var, sgn }, 8)
+            }
+            _ => panic!("unknown template {kind}"),
+        }
+    };
+
+    let g_z3_c3m = generate_group(&[g_p3, g_c3m]);
+    let g_z3_s3m = generate_group(&[g_p3, g_c3m, g_sig]);
+    let g_s3_c3m = generate_group(&[g_p3, g_p2, g_c3m]);
+    let g_s3_s3m = generate_group(&[g_p3, g_p2, g_c3m, g_sig]);
+    let g_d6 = generate_group(&[g_p3, g_p2, g_tau]);
+    let g_d6_c3m = generate_group(&[g_p3, g_p2, g_tau, g_c3m]);
+    let g_a4 = generate_group(&[g_p3, g_v1]);
+    let g_a4_c3m = generate_group(&[g_p3, g_v1, g_c3m]);
+    let g_s4 = generate_group(&[g_p3, g_p2, g_v1]);
+    let g_s4_c3m = generate_group(&[g_p3, g_p2, g_v1, g_c3m]);
+    let g_s4_tau = generate_group(&[g_p3, g_p2, g_v1, g_tau]);
+
+    let suite: Vec<(&str, &[SymElem], &[&str])> = vec![
+        // 1. Z3 x C3_mode (order 9): 2 fix_p3 (6) + 2 full (18) = 24, 72 vars
+        ("Z3xC3m_2f_2o", &g_z3_c3m, &["fix_p3", "fix_p3", "full", "full"]),
+        // 2. S3 x C3_mode (order 18): 1 fix_p3 (6) + 1 full (18) = 24, ONLY 36 VARS!!
+        ("S3xC3m_1f_1o", &g_s3_c3m, &["fix_p3", "full"]),
+        // 3. S3 x C3_mode with symmetric cubes in Fix(P3): 3 fix_p3_sym (6) + 1 full (18) = 24, 36 vars
+        ("S3xC3m_3fsym_1o", &g_s3_c3m, &["fix_p3_sym", "fix_p3_sym", "fix_p3_sym", "full"]),
+        // 4. S3 x C3_mode with P3-diagonal orbits: 1 fix_p3 (6) + 3 full_p3diag (18) = 24, 36 vars
+        ("S3xC3m_1f_3diag", &g_s3_c3m, &["fix_p3", "full_p3diag", "full_p3diag", "full_p3diag"]),
+        // 5. Z3 x S3_mode (order 18): 1 fix_p3 (6) + 1 full (18) = 24, 36 vars!
+        ("Z3xS3m_1f_1o", &g_z3_s3m, &["fix_p3", "full"]),
+        // 6. S3 x S3_mode (order 36): 2 fix_p3 (24? wait fix_p3 has orbit 12 under S3xS3m -> 24!)
+        ("S3xS3m_2f", &g_s3_s3m, &["fix_p3", "fix_p3"]),
+        // 7. D6 = S3 x <tau> (order 12):
+        ("D6_2full", &g_d6, &["full", "full"]),
+        ("D6_1f_1tauf_1full_1tauppp", &g_d6, &["fix_p3", "tau_fix_ppp", "full", "tau_ppp"]),
+        ("D6_1f_1taufpmm_1full_1taupmm", &g_d6, &["fix_p3", "tau_fix_pmm", "full", "tau_pmm"]),
+        ("D6_3tf_1full_1tppp", &g_d6, &["tau_fix_ppp", "tau_fix_pmm", "tau_fix_pmm", "full", "tau_ppp"]),
+        ("D6_3tf_3to_mix", &g_d6, &["tau_fix_ppp", "tau_fix_pmm", "tau_fix_pmm", "tau_ppp", "tau_pmm", "tau_mpm"]),
+        // 8. D6 x C3_mode (order 36): 1 tau_fix_ppp (6) + 1 tau_pmm (18) = 24, 18 vars!
+        ("D6xC3m_1tfppp_1tpmm", &g_d6_c3m, &["tau_fix_ppp", "tau_pmm"]),
+        ("D6xC3m_1tfpmm_1tppp", &g_d6_c3m, &["tau_fix_pmm", "tau_ppp"]),
+        ("D6xC3m_1tfppp_1tppp_mix", &g_d6_c3m, &["tau_fix_ppp", "tau_ppp", "tau_ppp"]),
+        // 9. A4 = V4 x| C3 (order 12):
+        ("A4_2full", &g_a4, &["full", "full"]),
+        ("A4_1full_2v1pmm", &g_a4, &["full", "v1_pmm", "v1_pmm"]),
+        ("A4_1full_1v1ppp_1v1pmm", &g_a4, &["full", "v1_ppp", "v1_pmm"]),
+        ("A4_3v4fix_1full_1v1pmm", &g_a4, &["v4_fix", "v4_fix", "v4_fix", "full", "v1_pmm"]),
+        // 10. A4 x C3_mode (order 36):
+        ("A4xC3m_1v4_1v1pmm", &g_a4_c3m, &["v4_fix", "v1_pmm"]),
+        // 11. S4 = V4 x| S3 (order 24):
+        ("S4_1full", &g_s4, &["full"]),
+        ("S4_2v1pmm", &g_s4, &["v1_pmm", "v1_pmm"]),
+        ("S4_1v1ppp_1v1pmm", &g_s4, &["v1_ppp", "v1_pmm"]),
+        // 12. S4 x C3_mode (order 72): 1 v1_pmm (36? or v1_ppp)
+        ("S4xC3m_1full_sym", &g_s4_c3m, &["full_sym"]),
+        // 13. S4 x <tau> (order 48): 1 tau_pmm (24!)
+        ("S4xTau_1tpmm", &g_s4_tau, &["tau_pmm"]),
+        ("S4xTau_1tppp", &g_s4_tau, &["tau_ppp"]),
+    ];
+
+    for (label, grp, tmpls) in &suite {
+        let eqs = build_group_equations(grp, &tt);
+        let mut maps = Vec::new();
+        let mut nv = 0usize;
+        for &t in *tmpls {
+            let (seed_m, d_nv) = make_seed(t, nv);
+            nv += d_nv;
+            let orb = orbit_of_map(grp, &seed_m);
+            maps.extend(orb);
+        }
+        let rank = maps.len();
+        let mut conv = 0usize;
+        let mut best_l2 = f64::INFINITY;
+        let mut best_ma = 0.0f64;
+        let mut best_x: Option<Vec<f64>> = None;
+        for s in 0..starts {
+            let seed = 950001u64.wrapping_add((s as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+            let (l2, _linf, ma, x) = solve_generic_maps(nv, &maps, &eqs, &tt, seed, 240);
+            if l2 < 1e-11 && ma < 50.0 {
+                conv += 1;
+                if best_x.is_none() || ma < best_ma {
+                    best_ma = ma;
+                    best_x = Some(x);
+                }
+            }
+            if l2 < best_l2 {
+                best_l2 = l2;
+                if best_x.is_none() { best_ma = ma; }
+            }
+        }
+        println!(
+            "{label:<28} |G|={:<2} eqs={:<3} rank={:<2} vars={:<3} conv={conv:>2}/{starts} best_l2={best_l2:.3e} max_abs={best_ma:.3}",
+            grp.len(), eqs.len(), rank, nv
+        );
+        if let Some(ref bx) = best_x {
+            // Gauge-normalize each generator's first two modes to largest entry = +1 before analyzing!
+            analyze_and_verify_solution(label, bx, &maps, true, out_dir.as_deref());
+        }
+    }
+    0
+}
+
+/// Overdetermined (or square/underdetermined) Levenberg-Marquardt on free subset `free_cols`,
+/// solving `(J_f^T J_f + lam I) dx = -J_f^T r` (works even when `free_cols.len() < n_eq`!).
+fn lm_subset_polish(
+    x: &mut [f64],
+    free_cols: &[usize],
+    maps: &[Z3TermMap],
+    eqs: &[(usize, usize, usize, f64, usize)],
+    steps: usize,
+) -> f64 {
+    let nf = free_cols.len();
+    let n_eq = eqs.len();
+    let n_var = x.len();
+    let mut res = vec![0.0f64; n_eq];
+    let mut res2 = vec![0.0f64; n_eq];
+    let mut jac = vec![0.0f64; n_eq * n_var];
+    let mut sq = eval_z3_res_and_jac(x, maps, eqs, &mut res, None);
+    if nf == 0 { return sq.sqrt(); }
+    let mut h = vec![0.0f64; nf * nf];
+    let mut hw = vec![0.0f64; nf * nf];
+    let mut g = vec![0.0f64; nf];
+    let mut dx = vec![0.0f64; nf];
+    let mut x2 = x.to_vec();
+    let mut lam = 1e-4f64;
+    for _ in 0..steps {
+        if sq < 1e-29 { break; }
+        sq = eval_z3_res_and_jac(x, maps, eqs, &mut res, Some(&mut jac));
+        for a in 0..nf {
+            let ca = free_cols[a];
+            let mut ga = 0.0;
+            for i in 0..n_eq { ga -= jac[i * n_var + ca] * res[i]; }
+            g[a] = ga;
+            for b in 0..=a {
+                let cb = free_cols[b];
+                let mut s = 0.0;
+                for i in 0..n_eq { s += jac[i * n_var + ca] * jac[i * n_var + cb]; }
+                h[a * nf + b] = s;
+                h[b * nf + a] = s;
+            }
+        }
+        let mut ok = false;
+        for _ in 0..10 {
+            hw.copy_from_slice(&h);
+            for a in 0..nf {
+                hw[a * nf + a] += lam;
+                dx[a] = g[a];
+            }
+            if !cholesky(&mut hw, nf) { lam *= 10.0; continue; }
+            cholesky_solve(&hw, nf, &mut dx);
+            x2.copy_from_slice(x);
+            for a in 0..nf { x2[free_cols[a]] += dx[a]; }
+            let sq2 = eval_z3_res_and_jac(&x2, maps, eqs, &mut res2, None);
+            if sq2 < sq {
+                x.copy_from_slice(&x2);
+                sq = sq2;
+                lam = (lam * 0.25).max(1e-15);
+                ok = true;
+                break;
+            } else {
+                lam *= 5.0;
+                if lam > 1e8 { break; }
+            }
+        }
+        if !ok { break; }
+    }
+    sq.sqrt()
+}
+
+/// `fmm oct-s3-rat [--starts N] [--out DIR]`: hunts sparse rational / dyadic / quadratic points
+/// on the certified 8D S3 rank-24 octonion variety (88 eqs in 108 vars) using full-96-free
+/// projected log-sparsity + rational-grid flow followed by overdetermined LM snapping!
+pub fn s3_rat_main(args: &[String]) -> i32 {
+    if let Err(e) = verify_p3_automorphism() { eprintln!("oct-s3-rat: {e}"); return 2; }
+    let Some((pi2, s2)) = find_s3_involution() else { eprintln!("no P2"); return 2; };
+    let mut starts = 40usize;
+    let mut out_dir: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--starts" => { starts = args[i + 1].parse().unwrap_or(40); i += 2; }
+            "--out" => { out_dir = Some(args[i + 1].clone()); i += 2; }
+            _ => { i += 1; }
+        }
+    }
+    let target = oct_dense();
+    let eqs_f = build_s3_equations(pi2, s2, &target);
+    let eqs_u: Vec<(usize, usize, usize, f64, usize)> = eqs_f.iter().map(|&(a, b, c, t, _)| (a, b, c, t, 1)).collect();
+    let (maps, n_var) = build_s3_maps(pi2, s2, 3, 3);
+    const NEQ: usize = 88;
+    assert_eq!(n_var, 108);
+
+    let mut res = vec![0.0f64; NEQ];
+    let mut jac = vec![0.0f64; NEQ * n_var];
+    let mut g = vec![0.0f64; NEQ * NEQ];
+    let mut y = vec![0.0f64; NEQ];
+
+    let mut found_sols = 0usize;
+    let mut best_zeros = 0usize;
+    let mut best_rat12 = 0usize;
+
+    for s in 0..starts {
+        let seed = 960001u64.wrapping_add((s as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let (l2, _linf, ma, mut x) = solve_generic_maps(n_var, &maps, &eqs_u, &target, seed, 240);
+        if l2 > 1e-11 || ma > 20.0 { continue; }
+        found_sols += 1;
+
+        // Gauge-pin 12 coords (largest entry in u and v of each of the 6 generators -> +1.0)
+        let mut gauge_pinned = vec![false; n_var];
+        let mut gauge_pin = |base: usize, len: usize| {
+            for m in 0..2 {
+                let mut bi = 0; let mut bv = 0.0;
+                for j in 0..len {
+                    let a = x[base + m * len + j].abs();
+                    if a > bv { bv = a; bi = j; }
+                }
+                let sc = x[base + m * len + bi];
+                for j in 0..len { x[base + m * len + j] /= sc; }
+                for j in 0..len { x[base + 2 * len + j] *= sc; }
+                x[base + m * len + bi] = 1.0;
+                gauge_pinned[base + m * len + bi] = true;
+            }
+        };
+        for j in 0..3 { gauge_pin(j * 12, 4); }
+        for k in 0..3 { gauge_pin(36 + k * 24, 8); }
+        let free96: Vec<usize> = (0..n_var).filter(|&c| !gauge_pinned[c]).collect();
+        assert_eq!(free96.len(), 96);
+
+        // Try 3 distinct manifold flows from this S3 solution:
+        //   0: pure log-sparsity flow (eps 0.2 -> 0.002) keeping ALL 96 vars free
+        //   1: dyadic Z[1/2] grid attractor (sin^2(2*pi*x)) + sparsity
+        //   2: Z[1/4] + Z[1/3] grid attractor (sin^2(pi*x) + 0.5*sin^2(2*pi*x)) + sparsity
+        for mode in 0..3 {
+            let mut xm = x.clone();
+            for it in 0..240 {
+                let eps = match it {
+                    0..=59 => 0.15,
+                    60..=119 => 0.04,
+                    120..=179 => 0.01,
+                    _ => 0.002,
+                };
+                eval_z3_res_and_jac(&xm, &maps, &eqs_u, &mut res, Some(&mut jac));
+                for r in 0..NEQ {
+                    let ri = r * n_var;
+                    for c in 0..=r {
+                        let rj = c * n_var;
+                        let mut sum = 0.0;
+                        for &fc in &free96 { sum += jac[ri + fc] * jac[rj + fc]; }
+                        g[r * NEQ + c] = sum;
+                        g[c * NEQ + r] = sum;
+                    }
+                }
+                if !cholesky(&mut g, NEQ) { break; }
+                let mut grad = vec![0.0f64; 96];
+                for (idx, &fc) in free96.iter().enumerate() {
+                    let v = xm[fc];
+                    let g_sparse = -v / (v * v + eps * eps);
+                    grad[idx] = match mode {
+                        0 => g_sparse,
+                        1 => {
+                            let g_grid = -std::f64::consts::PI * (4.0 * std::f64::consts::PI * v).sin();
+                            0.4 * g_sparse + 0.6 * g_grid
+                        }
+                        _ => {
+                            let g_grid = -std::f64::consts::PI * (2.0 * std::f64::consts::PI * v).sin()
+                                - 0.5 * std::f64::consts::PI * (6.0 * std::f64::consts::PI * v).sin();
+                            0.5 * g_sparse + 0.5 * g_grid
+                        }
+                    };
+                }
+                // Project onto ker(J_free96)
+                for r in 0..NEQ {
+                    let ri = r * n_var;
+                    let mut sum = 0.0;
+                    for (idx, &fc) in free96.iter().enumerate() { sum += jac[ri + fc] * grad[idx]; }
+                    y[r] = sum;
+                }
+                cholesky_solve(&g, NEQ, &mut y);
+                let mut max_d = 0.0f64;
+                for (idx, &fc) in free96.iter().enumerate() {
+                    let mut corr = 0.0;
+                    for r in 0..NEQ { corr += jac[r * n_var + fc] * y[r]; }
+                    grad[idx] -= corr;
+                    max_d = max_d.max(grad[idx].abs());
+                }
+                if max_d < 1e-12 { break; }
+                let mut step = (0.06 / max_d).min(0.15);
+                let mut moved = false;
+                for _ in 0..6 {
+                    let mut xt = xm.clone();
+                    for (idx, &fc) in free96.iter().enumerate() { xt[fc] += step * grad[idx]; }
+                    // Retract onto F(x)=0 with 5 Gauss-Newton steps
+                    let mut ok = true;
+                    for _ in 0..5 {
+                        let sq = eval_z3_res_and_jac(&xt, &maps, &eqs_u, &mut res, Some(&mut jac));
+                        if sq < 1e-28 { break; }
+                        for r in 0..NEQ {
+                            let ri = r * n_var;
+                            for c in 0..=r {
+                                let rj = c * n_var;
+                                let mut sum = 0.0;
+                                for &fc in &free96 { sum += jac[ri + fc] * jac[rj + fc]; }
+                                g[r * NEQ + c] = sum;
+                                g[c * NEQ + r] = sum;
+                            }
+                        }
+                        if !cholesky(&mut g, NEQ) { ok = false; break; }
+                        for r in 0..NEQ { y[r] = -res[r]; }
+                        cholesky_solve(&g, NEQ, &mut y);
+                        for &fc in &free96 {
+                            let mut d = 0.0;
+                            for r in 0..NEQ { d += jac[r * n_var + fc] * y[r]; }
+                            xt[fc] += d;
+                        }
+                    }
+                    if ok && eval_z3_res_and_jac(&xt, &maps, &eqs_u, &mut res, None) < 1e-24 {
+                        let ma_t = xt.iter().map(|v| v.abs()).fold(0.0f64, f64::max);
+                        if ma_t < 15.0 {
+                            xm = xt;
+                            moved = true;
+                            break;
+                        }
+                    }
+                    step *= 0.4;
+                }
+                if !moved { break; }
+            }
+
+            // Overdetermined snap: greedily pin coordinates near {0, +-1/4, +-1/3, +-1/2, +-2/3, +-3/4, +-1, +-2},
+            // skipping coordinates that fail instead of aborting the whole loop!
+            let targets: &[f64] = &[0.0, 1.0, -1.0, 0.5, -0.5, 2.0, -2.0, 0.25, -0.25, 0.75, -0.75, 1.0/3.0, -1.0/3.0, 2.0/3.0, -2.0/3.0];
+            let mut pinned = gauge_pinned.clone();
+            let mut blocked = vec![false; n_var];
+            loop {
+                let mut best_cand: Option<(usize, f64, f64)> = None;
+                for c in 0..n_var {
+                    if pinned[c] || blocked[c] { continue; }
+                    for &tv in targets {
+                        let d = (xm[c] - tv).abs();
+                        if d < 5e-2 && best_cand.is_none_or(|b| d < b.2) {
+                            best_cand = Some((c, tv, d));
+                        }
+                    }
+                }
+                let Some((c, tv, _)) = best_cand else { break; };
+                let mut xt = xm.clone();
+                xt[c] = tv;
+                let mut p2 = pinned.clone();
+                p2[c] = true;
+                let fcols: Vec<usize> = (0..n_var).filter(|&k| !p2[k]).collect();
+                let r_l2 = lm_subset_polish(&mut xt, &fcols, &maps, &eqs_u, 50);
+                let ma_t = xt.iter().map(|v| v.abs()).fold(0.0f64, f64::max);
+                if r_l2 < 1e-12 && ma_t < 20.0 {
+                    xm = xt;
+                    pinned = p2;
+                    // Unblock others because moving on the manifold may allow previously blocked coords to snap!
+                    blocked.fill(false);
+                } else {
+                    blocked[c] = true;
+                }
+            }
+
+            let nz = xm.iter().filter(|&&v| v.abs() < 1e-9).count();
+            let nr12 = xm.iter().filter(|&&v| approx_rational(v, 12, 1e-7).is_some()).count();
+            let (fl2, flinf) = eval_z3_full512_linf(&xm, &maps, &target);
+            let n_pin = pinned.iter().filter(|&&b| b).count();
+            if nz > best_zeros || nr12 > best_rat12 || nr12 >= 24 {
+                best_zeros = best_zeros.max(nz);
+                best_rat12 = best_rat12.max(nr12);
+                println!(
+                    "s3_rat sol#{found_sols} m={mode} seed={seed}: pinned={n_pin}/108 zeros={nz} rat12={nr12} res_l2={fl2:.3e} linf={flinf:.3e}"
+                );
+                analyze_and_verify_solution(&format!("s3_sol{found_sols}_m{mode}"), &xm, &maps, false, out_dir.as_deref());
+            }
+        }
+    }
+    println!("s3_rat summary: converged_s3={found_sols}/{starts} best_zeros={best_zeros}/108 best_rat12={best_rat12}/108");
+    0
+}
+
+/// Rebalance generator blocks `(base, len)` in `x` so `||u|| = ||v|| = ||w||` per generator.
+fn rebalance_blocks(x: &mut [f64], blocks: &[(usize, usize)]) -> f64 {
+    let mut max_term = 0.0f64;
+    for &(base, len) in blocks {
+        let mut n = [0.0f64; 3];
+        for m in 0..3 {
+            for j in 0..len {
+                let v = x[base + m * len + j];
+                n[m] += v * v;
+            }
+            n[m] = n[m].sqrt();
+        }
+        let prod = n[0] * n[1] * n[2];
+        if prod > max_term { max_term = prod; }
+        if n[0] > 1e-15 && n[1] > 1e-15 && n[2] > 1e-15 {
+            let s = prod.cbrt();
+            for m in 0..3 {
+                let sc = s / n[m];
+                for j in 0..len { x[base + m * len + j] *= sc; }
+            }
+        }
+    }
+    max_term
+}
+
+fn solve_generic_rebal(
+    n_var: usize,
+    blocks: &[(usize, usize)],
+    maps: &[Z3TermMap],
+    eqs: &[(usize, usize, usize, f64, usize)],
+    target: &[f64; M],
+    seed: u64,
+    lm_steps: usize,
+) -> (f64, f64, f64, f64, Vec<f64>) {
+    let n_eq = eqs.len();
+    let mut rng = Rng::new(seed);
+    let mut x: Vec<f64> = (0..n_var).map(|_| 0.5 * randn(&mut rng)).collect();
+    let mut x2 = vec![0.0f64; n_var];
+    let mut res = vec![0.0f64; n_eq];
+    let mut res2 = vec![0.0f64; n_eq];
+    let mut jac = vec![0.0f64; n_eq * n_var];
+    let mut jjt = vec![0.0f64; n_eq * n_eq];
+    let mut jjt_w = vec![0.0f64; n_eq * n_eq];
+    let mut y = vec![0.0f64; n_eq];
+    let mut sq = eval_z3_res_and_jac(&x, maps, eqs, &mut res, None);
+    let mut lam = 1e-2f64;
+    for _ in 0..lm_steps {
+        if sq < 1e-29 { break; }
+        sq = eval_z3_res_and_jac(&x, maps, eqs, &mut res, Some(&mut jac));
+        for i in 0..n_eq {
+            let ri = i * n_var;
+            for j in 0..=i {
+                let rj = j * n_var;
+                let mut s = 0.0;
+                for k in 0..n_var { s += jac[ri + k] * jac[rj + k]; }
+                jjt[i * n_eq + j] = s;
+                jjt[j * n_eq + i] = s;
+            }
+        }
+        let mut accepted = false;
+        for _ in 0..10 {
+            jjt_w.copy_from_slice(&jjt);
+            for i in 0..n_eq {
+                jjt_w[i * n_eq + i] += lam;
+                y[i] = -res[i];
+            }
+            if !cholesky(&mut jjt_w, n_eq) { lam *= 10.0; continue; }
+            cholesky_solve(&jjt_w, n_eq, &mut y);
+            x2.copy_from_slice(&x);
+            for i in 0..n_eq {
+                let yi = y[i];
+                let ri = i * n_var;
+                for k in 0..n_var { x2[k] += yi * jac[ri + k]; }
+            }
+            let sq2 = eval_z3_res_and_jac(&x2, maps, eqs, &mut res2, None);
+            if sq2 < sq {
+                x.copy_from_slice(&x2);
+                rebalance_blocks(&mut x, blocks);
+                sq = eval_z3_res_and_jac(&x, maps, eqs, &mut res, None);
+                lam = (lam * 0.25).max(1e-15);
+                accepted = true;
+                break;
+            } else {
+                lam *= 5.0;
+                if lam > 1e8 { break; }
+            }
+        }
+        if !accepted { break; }
+    }
+    let max_term = rebalance_blocks(&mut x, blocks);
+    let (l2, linf) = eval_z3_full512_linf(&x, maps, target);
+    let max_abs = x.iter().map(|v| v.abs()).fold(0.0f64, f64::max);
+    (l2, linf, max_abs, max_term, x)
+}
+
+/// `fmm oct-c3m-deep [--starts N] [--steps K] [--out DIR]`: deep rebalanced LM hunt on the
+/// sharp square systems `S3 x C3_mode` (32 eqs / 32 non-gauge vars, 36 total!) and
+/// `Z3 x C3_mode` (64 eqs / 64 non-gauge vars, 72 total!), plus `S3 x <tau*sigma>`,
+/// `Z3 x <P2*sigma>`, and `S3 x C3_mode` rank-25 (+ e0^3).
+pub fn c3m_deep_main(args: &[String]) -> i32 {
+    if let Err(e) = verify_p3_automorphism() { eprintln!("oct-c3m-deep: {e}"); return 2; }
+    let Some((pi2, s2)) = find_s3_involution() else { eprintln!("no P2"); return 2; };
+    let mut starts = 500usize;
+    let mut steps = 1500usize;
+    let mut out_dir: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--starts" => { starts = args[i + 1].parse().unwrap_or(500); i += 2; }
+            "--steps" => { steps = args[i + 1].parse().unwrap_or(1500); i += 2; }
+            "--out" => { out_dir = Some(args[i + 1].clone()); i += 2; }
+            _ => { i += 1; }
+        }
+    }
+    let tt = oct_tilde_dense();
+    let g_p3 = SymElem { pi: PI3, s: S3, mp: [0, 1, 2] };
+    let g_p2 = SymElem { pi: pi2, s: s2, mp: [0, 1, 2] };
+    let g_tau = SymElem { pi: [0, 1, 2, 3, 4, 5, 6, 7], s: [1, -1, 1, -1, 1, -1, 1, -1], mp: [0, 1, 2] };
+    let g_c3m = SymElem { pi: [0, 1, 2, 3, 4, 5, 6, 7], s: [1; D], mp: [1, 2, 0] };
+    let g_sig = SymElem { pi: [0, 1, 2, 3, 4, 5, 6, 7], s: [1; D], mp: [1, 0, 2] };
+    let g_p2_sig = g_p2.mul(&g_sig);
+    let g_tau_sig = g_tau.mul(&g_sig);
+
+    const FIX_OFF: [usize; D] = [0, 1, 2, 3, 2, 3, 2, 3];
+    const FIX_SGN: [f64; D] = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, -1.0];
+    let mk_fix = |base: usize| -> Z3TermMap {
+        let mut var = [[0usize; D]; 3];
+        let mut sgn = [[0.0f64; D]; 3];
+        for m in 0..3 { for a in 0..D { var[m][a] = base + m * 4 + FIX_OFF[a]; sgn[m][a] = FIX_SGN[a]; } }
+        Z3TermMap { var, sgn }
+    };
+    let mk_full = |base: usize| -> Z3TermMap {
+        let mut var = [[0usize; D]; 3];
+        let mut sgn = [[0.0f64; D]; 3];
+        for m in 0..3 { for a in 0..D { var[m][a] = base + m * 8 + a; sgn[m][a] = 1.0; } }
+        Z3TermMap { var, sgn }
+    };
+    let mk_e0 = |base: usize| -> Z3TermMap {
+        let mut var = [[base; D]; 3];
+        let mut sgn = [[0.0f64; D]; 3];
+        for m in 0..3 { var[m][0] = base + m; sgn[m][0] = 1.0; }
+        Z3TermMap { var, sgn }
+    };
+
+    let g_s3_c3m = generate_group(&[g_p3, g_p2, g_c3m]);
+    let g_z3_c3m = generate_group(&[g_p3, g_c3m]);
+    let g_z3_p2sig = generate_group(&[g_p3, g_p2_sig]);
+    let g_z3_p2sig_c3m = generate_group(&[g_p3, g_p2_sig, g_c3m]);
+    let g_s3_tausig = generate_group(&[g_p3, g_p2, g_tau_sig]);
+
+    // Build configs: (label, grp, spec = [(kind, len)])
+    let configs: Vec<(&str, &[SymElem], Vec<(&str, usize)>, usize)> = vec![
+        ("S3xC3m_r24", &g_s3_c3m, vec![("fix", 4), ("full", 8)], starts),
+        ("S3xC3m_r25_e0", &g_s3_c3m, vec![("e0", 1), ("fix", 4), ("full", 8)], starts / 2),
+        ("Z3xP2sig_C3m_r24", &g_z3_p2sig_c3m, vec![("fix", 4), ("full", 8)], starts),
+        ("Z3xP2sig_r24", &g_z3_p2sig, vec![("fix", 4), ("fix", 4), ("fix", 4), ("full", 8), ("full", 8), ("full", 8)], 80),
+        ("S3xTauSig_r24_2full", &g_s3_tausig, vec![("full", 8), ("full", 8)], 120),
+        ("Z3xC3m_r24", &g_z3_c3m, vec![("fix", 4), ("fix", 4), ("full", 8), ("full", 8)], starts / 3),
+    ];
+
+    for (label, grp, spec, n_st) in configs {
+        let eqs = build_group_equations(grp, &tt);
+        let mut maps = Vec::new();
+        let mut blocks = Vec::new();
+        let mut nv = 0usize;
+        for (k, len) in spec {
+            let sm = match k {
+                "fix" => mk_fix(nv),
+                "full" => mk_full(nv),
+                "e0" => mk_e0(nv),
+                _ => unreachable!(),
+            };
+            blocks.push((nv, len));
+            nv += 3 * len;
+            maps.extend(orbit_of_map(grp, &sm));
+        }
+        let rank = maps.len();
+        let mut conv_bnd = 0usize;
+        let mut conv_blow = 0usize;
+        let mut best_l2 = f64::INFINITY;
+        let mut best_ma = 0.0f64;
+        let mut best_mt = 0.0f64;
+        let mut best_x: Option<Vec<f64>> = None;
+        for s in 0..n_st {
+            let seed = 970001u64.wrapping_add((s as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+            let (l2, _linf, ma, mt, x) = solve_generic_rebal(nv, &blocks, &maps, &eqs, &tt, seed, steps);
+            if l2 < 1e-11 {
+                if mt < 50.0 {
+                    conv_bnd += 1;
+                    if best_x.is_none() || mt < best_mt {
+                        best_l2 = l2; best_ma = ma; best_mt = mt; best_x = Some(x);
+                    }
+                } else {
+                    conv_blow += 1;
+                    if best_x.is_none() && l2 < best_l2 { best_l2 = l2; best_ma = ma; best_mt = mt; }
+                }
+            } else if best_x.is_none() && l2 < best_l2 {
+                best_l2 = l2; best_ma = ma; best_mt = mt;
+            }
+        }
+        println!(
+            "{label:<22} |G|={:<2} eqs={:<3} rank={:<2} vars={:<3} conv_bnd={conv_bnd:>3}/{n_st:<3} blow={conv_blow:>3} best_l2={best_l2:.3e} max_abs={best_ma:.3} max_term={best_mt:.3}",
+            grp.len(), eqs.len(), rank, nv
+        );
+        if let Some(mut bx) = best_x {
+            // Gauge-normalize each generator's u and v largest entry -> +1.0 for clean rational/quadratic check!
+            for &(base, len) in &blocks {
+                for m in 0..2 {
+                    let mut bi = 0; let mut bv = 0.0;
+                    for j in 0..len {
+                        let a = bx[base + m * len + j].abs();
+                        if a > bv { bv = a; bi = j; }
+                    }
+                    let sc = bx[base + m * len + bi];
+                    if sc.abs() > 1e-12 {
+                        for j in 0..len { bx[base + m * len + j] /= sc; }
+                        for j in 0..len { bx[base + 2 * len + j] *= sc; }
+                    }
+                }
+            }
+            analyze_and_verify_solution(label, &bx, &maps, true, out_dir.as_deref());
+            // Print actual values if <= 40 vars!
+            if bx.len() <= 40 {
+                let vals: Vec<String> = bx.iter().map(|v| format!("{v:.10}")).collect();
+                println!("  [VALS {label}] {}", vals.join(", "));
+            }
+        }
+    }
+    0
+}
+
+// ================================================================================================
+// Finite-field S3 rank-24 octonion hunter + p-adic S3 Hensel lifter (`fmm oct-s3-fp`):
+//   Searches the exact 88-equation, 108-variable S3-equivariant rank-24 octonion system over F_p
+//   (p in {2, 3, 5, 7, 11, 13}) via incremental WalkSAT / simulated annealing, checks Jacobian rank
+//   over F_p, saves F2/F3 solutions as standard 24-term `oct` schemes, and attempts exact S3
+//   p-adic Hensel lifting + rational reconstruction + 512-entry exact i128 verification!
+// ================================================================================================
+
+fn mod_inv_i64(a: i64, p: i64) -> i64 {
+    let mut t = 0i64;
+    let mut newt = 1i64;
+    let mut r = p;
+    let mut newr = a.rem_euclid(p);
+    while newr != 0 {
+        let q = r / newr;
+        let tmp_t = t - q * newt; t = newt; newt = tmp_t;
+        let tmp_r = r - q * newr; r = newr; newr = tmp_r;
+    }
+    assert_eq!(r, 1, "not invertible mod {p}");
+    t.rem_euclid(p)
+}
+
+/// Exact Gaussian elimination over F_p on an `m x n` matrix (row-major, values in `0..p`).
+/// Returns `(rank, pivot_cols, free_cols)`.
+fn fp_rref_rank(mat_in: &[i64], m: usize, n: usize, p: i64) -> (usize, Vec<usize>, Vec<usize>) {
+    let mut a = mat_in.to_vec();
+    let mut piv_cols = Vec::new();
+    let mut row = 0usize;
+    for col in 0..n {
+        if row >= m { break; }
+        let mut piv = None;
+        for r in row..m {
+            if a[r * n + col] % p != 0 { piv = Some(r); break; }
+        }
+        let Some(pr) = piv else { continue; };
+        if pr != row {
+            for c in col..n { a.swap(row * n + c, pr * n + c); }
+        }
+        let inv = mod_inv_i64(a[row * n + col], p);
+        for c in col..n { a[row * n + c] = (a[row * n + c] * inv).rem_euclid(p); }
+        for r in 0..m {
+            if r == row { continue; }
+            let f = a[r * n + col];
+            if f != 0 {
+                for c in col..n {
+                    a[r * n + c] = (a[r * n + c] - f * a[row * n + c]).rem_euclid(p);
+                }
+            }
+        }
+        piv_cols.push(col);
+        row += 1;
+    }
+    let mut is_piv = vec![false; n];
+    for &c in &piv_cols { is_piv[c] = true; }
+    let free_cols: Vec<usize> = (0..n).filter(|&c| !is_piv[c]).collect();
+    (piv_cols.len(), piv_cols, free_cols)
+}
+
+/// Solve square `n x n` linear system `A x = b (mod p)` given pre-inverted `A_inv` mod p.
+fn fp_invert_square(a_in: &[i64], n: usize, p: i64) -> Option<Vec<i64>> {
+    let mut a = a_in.to_vec();
+    let mut inv = vec![0i64; n * n];
+    for i in 0..n { inv[i * n + i] = 1; }
+    for col in 0..n {
+        let mut piv = None;
+        for r in col..n {
+            if a[r * n + col] % p != 0 { piv = Some(r); break; }
+        }
+        let pr = piv?;
+        if pr != col {
+            for c in 0..n {
+                a.swap(col * n + c, pr * n + c);
+                inv.swap(col * n + c, pr * n + c);
+            }
+        }
+        let d_inv = mod_inv_i64(a[col * n + col], p);
+        for c in 0..n {
+            a[col * n + c] = (a[col * n + c] * d_inv).rem_euclid(p);
+            inv[col * n + c] = (inv[col * n + c] * d_inv).rem_euclid(p);
+        }
+        for r in 0..n {
+            if r == col { continue; }
+            let f = a[r * n + col];
+            if f != 0 {
+                for c in 0..n {
+                    a[r * n + c] = (a[r * n + c] - f * a[col * n + c]).rem_euclid(p);
+                    inv[r * n + c] = (inv[r * n + c] - f * inv[col * n + c]).rem_euclid(p);
+                }
+            }
+        }
+    }
+    Some(inv)
+}
+
+/// Rational reconstruction of `a mod M` (i128): returns `(num, den)` with `|num|, den <= B` if exact.
+fn recon_mod_i128(a: i128, m: i128) -> Option<(i128, i128)> {
+    let a = a.rem_euclid(m);
+    let bound = ((m as f64).sqrt() * 0.45) as i128;
+    let (mut r0, mut r1) = (m, a);
+    let (mut t0, mut t1) = (0i128, 1i128);
+    while r1 > bound {
+        let q = r0 / r1;
+        let nr = r0 - q * r1; r0 = r1; r1 = nr;
+        let nt = t0 - q * t1; t0 = t1; t1 = nt;
+    }
+    if t1 < 0 { r1 = -r1; t1 = -t1; }
+    if t1 == 0 || t1 > bound || r1.abs() > bound { return None; }
+    // Verify r1 == a * t1 (mod m)
+    if (a.checked_mul(t1)?.rem_euclid(m) - r1.rem_euclid(m)).rem_euclid(m) == 0 {
+        Some((r1, t1))
+    } else {
+        None
+    }
+}
+
+/// Exact S3 p-adic Hensel lifter from a smooth F_p solution (rank(J) == 88).
+/// Fixes the 20 free coordinates to small centered integers matching `x_fp mod p`,
+/// lifts via linear p-adic Newton to `p^k`, and checks exact rational reconstruction + 512/512 verify!
+fn s3_padic_hensel_try(
+    p: i64,
+    x_fp: &[i64],
+    maps: &[Z3TermMap],
+    eqs_i: &[(usize, usize, usize, i32)],
+    piv_cols: &[usize],
+    free_cols: &[usize],
+    j_inv_fp: &[i64],
+    rng: &mut Rng,
+    tries: usize,
+    out_dir: Option<&str>,
+) -> bool {
+    const NEQ: usize = 88;
+    let n_var = x_fp.len();
+    let r_terms = maps.len();
+    // Choose k so p^k <= 1e16 (so (p^k)^3 fits cleanly in i128? Wait: we compute F mod p^(step+1),
+    // so only intermediate products mod p^(step+1) need i128 — up to p^k <= 1e18 is completely safe!)
+    let mut steps = 1usize;
+    let mut mod_max: i128 = p as i128;
+    while mod_max <= 1_000_000_000_000_000i128 / (p as i128) && steps < 48 {
+        mod_max *= p as i128;
+        steps += 1;
+    }
+    let p128 = p as i128;
+    let mut sgn_i = vec![[[0i128; D]; 3]; r_terms];
+    for t in 0..r_terms {
+        for m in 0..3 {
+            for a in 0..D {
+                sgn_i[t][m][a] = if maps[t].sgn[m][a] > 0.0 { 1 } else if maps[t].sgn[m][a] < 0.0 { -1 } else { 0 };
+            }
+        }
+    }
+
+    for tr in 0..tries {
+        let mut x = vec![0i128; n_var];
+        for k in 0..n_var {
+            let v = x_fp[k];
+            x[k] = if v > p / 2 { (v - p) as i128 } else { v as i128 };
+        }
+        // Perturb free coords by multiples of p (for tr > 0) to explore small integer lifts
+        if tr > 0 {
+            for &fc in free_cols {
+                let d = ((rng.next_u64() % 3) as i128) - 1; // -1, 0, +1
+                x[fc] += d * p128;
+            }
+        }
+        // Lift step by step: x satisfies F(x) == 0 (mod p^k) -> update pivot coords by delta * p^k
+        let mut pk: i128 = p128;
+        let mut u = vec![[0i128; D]; r_terms];
+        let mut v = vec![[0i128; D]; r_terms];
+        let mut w = vec![[0i128; D]; r_terms];
+        for _step in 1..steps {
+            let pk_next = pk * p128;
+            for t in 0..r_terms {
+                for a in 0..D {
+                    u[t][a] = (sgn_i[t][0][a] * x[maps[t].var[0][a]]).rem_euclid(pk_next);
+                    v[t][a] = (sgn_i[t][1][a] * x[maps[t].var[1][a]]).rem_euclid(pk_next);
+                    w[t][a] = (sgn_i[t][2][a] * x[maps[t].var[2][a]]).rem_euclid(pk_next);
+                }
+            }
+            let mut r_vec = [0i64; NEQ];
+            for (ei, &(a, b, c, tgt)) in eqs_i.iter().enumerate() {
+                let mut acc = (-(tgt as i128)).rem_euclid(pk_next);
+                for t in 0..r_terms {
+                    let uv = (u[t][a] * v[t][b]).rem_euclid(pk_next);
+                    acc = (acc + uv * w[t][c]).rem_euclid(pk_next);
+                }
+                debug_assert_eq!(acc % pk, 0);
+                r_vec[ei] = ((acc / pk) % p128) as i64;
+            }
+            for i in 0..NEQ {
+                let mut sum = 0i64;
+                for j in 0..NEQ {
+                    sum += j_inv_fp[i * NEQ + j] * r_vec[j];
+                }
+                let d = (-sum).rem_euclid(p);
+                if d != 0 {
+                    x[piv_cols[i]] = (x[piv_cols[i]] + (d as i128) * pk).rem_euclid(pk_next);
+                }
+            }
+            // Keep free coords exact mod pk_next
+            for &fc in free_cols { x[fc] = x[fc].rem_euclid(pk_next); }
+            pk = pk_next;
+        }
+        // Rational reconstruction check at modulus `pk`!
+        let mut rats = Vec::with_capacity(n_var);
+        let mut ok_rec = true;
+        for &xv in &x {
+            if let Some(rq) = recon_mod_i128(xv, pk) {
+                rats.push(rq);
+            } else {
+                ok_rec = false;
+                break;
+            }
+        }
+        if ok_rec {
+            // Convert to f64 just for label/check AND run exact i128 verification via analyze_and_verify_solution!
+            let xf: Vec<f64> = rats.iter().map(|&(a, b)| (a as f64) / (b as f64)).collect();
+            let (l2, linf) = eval_z3_full512_linf(&xf, maps, &oct_dense());
+            if linf < 1e-11 {
+                println!("  *** S3 p-ADIC HENSEL RECONSTRUCTION HIT (p={p}, try={tr}, res_l2={l2:.3e})!! ***");
+                analyze_and_verify_solution(&format!("s3_padic_p{p}_t{tr}"), &xf, maps, false, out_dir);
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub fn s3_fp_main(args: &[String]) -> i32 {
+    if let Err(e) = verify_p3_automorphism() { eprintln!("oct-s3-fp: {e}"); return 2; }
+    let Some((pi2, s2)) = find_s3_involution() else { eprintln!("no P2"); return 2; };
+    let mut primes: Vec<i64> = vec![2, 3, 5, 7];
+    let mut secs_per_p = 12.0f64;
+    let mut out_dir: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--primes" => {
+                primes = args[i + 1].split(',').filter_map(|s| s.trim().parse().ok()).collect();
+                i += 2;
+            }
+            "--secs" => { secs_per_p = args[i + 1].parse().unwrap_or(12.0); i += 2; }
+            "--out" => { out_dir = Some(args[i + 1].clone()); i += 2; }
+            _ => { i += 1; }
+        }
+    }
+
+    let target = oct_dense();
+    let eqs_f = build_s3_equations(pi2, s2, &target);
+    let eqs_i: Vec<(usize, usize, usize, i32)> = eqs_f.iter().map(|&(a, b, c, t, _)| (a, b, c, t.round() as i32)).collect();
+    let (maps, n_var) = build_s3_maps(pi2, s2, 3, 3);
+    const NEQ: usize = 88;
+    let r_terms = maps.len();
+    assert_eq!(n_var, 108);
+    assert_eq!(r_terms, 24);
+
+    // Precompute exact integer signs and variable -> occurrences list `(t, m, coord, sgn)`
+    let mut sgn_i = vec![[[0i64; D]; 3]; r_terms];
+    let mut var_occ: Vec<Vec<(usize, usize, usize, i64)>> = vec![Vec::new(); n_var];
+    for t in 0..r_terms {
+        for m in 0..3 {
+            for a in 0..D {
+                let sg: i64 = if maps[t].sgn[m][a] > 0.0 { 1 } else if maps[t].sgn[m][a] < 0.0 { -1 } else { 0 };
+                sgn_i[t][m][a] = sg;
+                if sg != 0 {
+                    var_occ[maps[t].var[m][a]].push((t, m, a, sg));
+                }
+            }
+        }
+    }
+    // Precompute equation index lists for each `(mode, coord)` -> list of `(ei, a, b, c)`
+    let mut eq_by_mc: [[Vec<usize>; D]; 3] = Default::default();
+    for (ei, &(a, b, c, _)) in eqs_i.iter().enumerate() {
+        eq_by_mc[0][a].push(ei);
+        eq_by_mc[1][b].push(ei);
+        eq_by_mc[2][c].push(ei);
+    }
+
+    for p in primes {
+        let t0 = Instant::now();
+        let mut rng = Rng::new(980001u64 ^ ((p as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)));
+        let mut tgt_p = [0i64; NEQ];
+        for (ei, &(_, _, _, tgt)) in eqs_i.iter().enumerate() {
+            tgt_p[ei] = (tgt as i64).rem_euclid(p);
+        }
+
+        let mut best_err = NEQ;
+        let mut solutions = 0usize;
+        let mut smooth_sols = 0usize;
+        let mut restarts = 0usize;
+        let mut total_steps = 0u64;
+
+        let mut x = vec![0i64; n_var];
+        let mut u = vec![[0i64; D]; r_terms];
+        let mut v = vec![[0i64; D]; r_terms];
+        let mut w = vec![[0i64; D]; r_terms];
+        let mut res = [0i64; NEQ];
+        let mut df = [0i64; NEQ];
+        let mut touched_flag = [0u32; NEQ];
+        let mut touched_list = Vec::with_capacity(NEQ);
+        let mut stamp = 1u32;
+
+        while t0.elapsed().as_secs_f64() < secs_per_p && solutions < 5 {
+            restarts += 1;
+            for k in 0..n_var { x[k] = (rng.next_u64() % (p as u64)) as i64; }
+            for t in 0..r_terms {
+                for a in 0..D {
+                    u[t][a] = (sgn_i[t][0][a] * x[maps[t].var[0][a]]).rem_euclid(p);
+                    v[t][a] = (sgn_i[t][1][a] * x[maps[t].var[1][a]]).rem_euclid(p);
+                    w[t][a] = (sgn_i[t][2][a] * x[maps[t].var[2][a]]).rem_euclid(p);
+                }
+            }
+            let mut err = 0usize;
+            for (ei, &(a, b, c, _)) in eqs_i.iter().enumerate() {
+                let mut s = -tgt_p[ei];
+                for t in 0..r_terms { s += u[t][a] * v[t][b] * w[t][c]; }
+                res[ei] = s.rem_euclid(p);
+                if res[ei] != 0 { err += 1; }
+            }
+
+            // Fast simulated annealing / WalkSAT loop (60,000 steps per restart)
+            let n_steps = 60_000usize;
+            for step in 0..n_steps {
+                if err == 0 { break; }
+                total_steps += 1;
+                // Annealing temperature from 1.2 -> 0.08
+                let frac = (step as f64) / (n_steps as f64);
+                let temp = 1.2 * (0.06f64).powf(frac);
+
+                // Pick a variable: 60% from a random unsatisfied equation, 40% uniform random
+                let k = if (rng.next_u64() % 10) < 6 {
+                    // Pick an unsatisfied eq
+                    let mut pick = (rng.next_u64() as usize) % NEQ;
+                    while res[pick] == 0 { pick = (pick + 1) % NEQ; }
+                    let (a, b, c, _) = eqs_i[pick];
+                    let t = (rng.next_u64() as usize) % r_terms;
+                    let m = (rng.next_u64() as usize) % 3;
+                    let coord = match m { 0 => a, 1 => b, _ => c };
+                    maps[t].var[m][coord]
+                } else {
+                    (rng.next_u64() as usize) % n_var
+                };
+
+                // Compute linear derivative df[ei] w.r.t. x[k] (note: each term uses x[k] at most once per mode,
+                // wait: in fix_p3, e2/e4/e6 share the same var in mode m, so each (t, m, coord) only affects
+                // equations with that coord — NEVER quadratic in x[k] since all occurrences of k are in ONE mode m!).
+                stamp = stamp.wrapping_add(1);
+                if stamp == 0 { touched_flag.fill(0); stamp = 1; }
+                touched_list.clear();
+                for &(t, m, coord, sg) in &var_occ[k] {
+                    for &ei in &eq_by_mc[m][coord] {
+                        let (a, b, c, _) = eqs_i[ei];
+                        let other = match m {
+                            0 => v[t][b] * w[t][c],
+                            1 => u[t][a] * w[t][c],
+                            _ => u[t][a] * v[t][b],
+                        };
+                        let d_term = sg * other;
+                        if d_term == 0 { continue; }
+                        if touched_flag[ei] != stamp {
+                            touched_flag[ei] = stamp;
+                            touched_list.push(ei);
+                            df[ei] = d_term;
+                        } else {
+                            df[ei] += d_term;
+                        }
+                    }
+                }
+                if touched_list.is_empty() { continue; }
+
+                // Test all nonzero deltas d in 1..p
+                let mut best_d = 0i64;
+                let mut best_delta_err = i32::MAX;
+                for d in 1..p {
+                    let mut de = 0i32;
+                    for &ei in &touched_list {
+                        let old_nz = (res[ei] != 0) as i32;
+                        let new_v = (res[ei] + d * df[ei]).rem_euclid(p);
+                        let new_nz = (new_v != 0) as i32;
+                        de += new_nz - old_nz;
+                    }
+                    if de < best_delta_err || (de == best_delta_err && (rng.next_u64() & 1) == 0) {
+                        best_delta_err = de;
+                        best_d = d;
+                    }
+                }
+
+                let accept = if best_delta_err <= 0 {
+                    true
+                } else {
+                    let prob = (-(best_delta_err as f64) / temp).exp();
+                    let u01 = ((rng.next_u64() >> 11) as f64) * (1.0 / (1u64 << 53) as f64);
+                    u01 < prob
+                };
+                if accept && best_d != 0 {
+                    x[k] = (x[k] + best_d) % p;
+                    for &ei in &touched_list {
+                        let old_nz = (res[ei] != 0) as i32;
+                        res[ei] = (res[ei] + best_d * df[ei]).rem_euclid(p);
+                        let new_nz = (res[ei] != 0) as i32;
+                        err = (err as i32 + new_nz - old_nz) as usize;
+                    }
+                    for &(t, m, coord, sg) in &var_occ[k] {
+                        let nv = (sg * x[k]).rem_euclid(p);
+                        match m {
+                            0 => u[t][coord] = nv,
+                            1 => v[t][coord] = nv,
+                            _ => w[t][coord] = nv,
+                        }
+                    }
+                    if err < best_err { best_err = err; }
+                }
+            }
+
+            if err == 0 {
+                solutions += 1;
+                // Build exact 88 x 108 Jacobian over F_p and compute its rank!
+                let mut j_fp = vec![0i64; NEQ * n_var];
+                for (ei, &(a, b, c, _)) in eqs_i.iter().enumerate() {
+                    for t in 0..r_terms {
+                        let ua = u[t][a]; let vb = v[t][b]; let wc = w[t][c];
+                        let k0 = maps[t].var[0][a]; let s0 = sgn_i[t][0][a];
+                        let k1 = maps[t].var[1][b]; let s1 = sgn_i[t][1][b];
+                        let k2 = maps[t].var[2][c]; let s2 = sgn_i[t][2][c];
+                        if s0 != 0 { j_fp[ei * n_var + k0] = (j_fp[ei * n_var + k0] + s0 * vb * wc).rem_euclid(p); }
+                        if s1 != 0 { j_fp[ei * n_var + k1] = (j_fp[ei * n_var + k1] + s1 * ua * wc).rem_euclid(p); }
+                        if s2 != 0 { j_fp[ei * n_var + k2] = (j_fp[ei * n_var + k2] + s2 * ua * vb).rem_euclid(p); }
+                    }
+                }
+                let (j_rank, piv_cols, free_cols) = fp_rref_rank(&j_fp, NEQ, n_var, p);
+                println!(
+                    "  [FOUND F_{p} S3 r=24 #{solutions}!] restart={restarts} t={:.2}s jac_rank={j_rank}/88",
+                    t0.elapsed().as_secs_f64()
+                );
+
+                // Save F2 or F3 scheme for independent verification + lift/lift-quad/f3lift!
+                if (p == 2 || p == 3) && out_dir.is_some() {
+                    let dir = out_dir.as_deref().unwrap();
+                    let _ = std::fs::create_dir_all(dir);
+                    let path = format!("{dir}/oct_r24_s3_f{p}_{solutions}.scheme.txt");
+                    let mut out = format!("# S3-equivariant octonion rank-24 over F{p} (jac_rank={j_rank}/88)\nshape=oct\nring=F{p}\n");
+                    let fmt_f = |val: i64| -> String {
+                        if p == 2 { format!("{}", val % 2) }
+                        else { match val.rem_euclid(3) { 0 => "0".into(), 1 => "1".into(), _ => "-1".into() } }
+                    };
+                    for t in 0..r_terms {
+                        let fu = (0..D).map(|a| fmt_f(u[t][a])).collect::<Vec<_>>().join(",");
+                        let fv = (0..D).map(|a| fmt_f(v[t][a])).collect::<Vec<_>>().join(",");
+                        let fw = (0..D).map(|a| fmt_f(w[t][a])).collect::<Vec<_>>().join(",");
+                        out.push_str(&format!("{t}: {fu} | {fv} | {fw}\n"));
+                    }
+                    let _ = std::fs::write(&path, out);
+                    println!("    saved {path}");
+                }
+
+                if j_rank == NEQ {
+                    smooth_sols += 1;
+                    let mut jsq = vec![0i64; NEQ * NEQ];
+                    for r in 0..NEQ {
+                        for (ci, &c) in piv_cols.iter().enumerate() {
+                            jsq[r * NEQ + ci] = j_fp[r * n_var + c];
+                        }
+                    }
+                    if let Some(j_inv) = fp_invert_square(&jsq, NEQ, p) {
+                        s3_padic_hensel_try(p, &x, &maps, &eqs_i, &piv_cols, &free_cols, &j_inv, &mut rng, 16, out_dir.as_deref());
+                    }
+                }
+            }
+        }
+        println!(
+            "F_{p:<2} S3 r=24 summary: best_err={best_err:>2}/88 sols={solutions} smooth={smooth_sols} restarts={restarts} steps={total_steps} t={:.2}s",
+            t0.elapsed().as_secs_f64()
+        );
+    }
+    0
+}
+
+/// Exact integer S3-irrep basis matrix `M[raw][irrep]` for R^8:
+///   c0: e0                (1_+, P2=+1)
+///   c1: e1                (1_+, P2=+1)
+///   c2: e2 + e4 + e6      (1_-, P2=-1)
+///   c3: e3 + e5 - e7      (1_-, P2=-1)
+///   c4: e4 - e6           (2_+, P2=+1)
+///   c5: e5 + e7           (2_+, P2=+1)
+///   c6: 2*e2 - e4 - e6    (2_-, P2=-1)
+///   c7: 2*e3 - e5 + e7    (2_-, P2=-1)
+const IRREP_M: [[f64; D]; D] = [
+    [1.0, 0.0, 0.0, 0.0,  0.0, 0.0,  0.0,  0.0], // e0
+    [0.0, 1.0, 0.0, 0.0,  0.0, 0.0,  0.0,  0.0], // e1
+    [0.0, 0.0, 1.0, 0.0,  0.0, 0.0,  2.0,  0.0], // e2
+    [0.0, 0.0, 0.0, 1.0,  0.0, 0.0,  0.0,  2.0], // e3
+    [0.0, 0.0, 1.0, 0.0,  1.0, 0.0, -1.0,  0.0], // e4
+    [0.0, 0.0, 0.0, 1.0,  0.0, 1.0,  0.0, -1.0], // e5
+    [0.0, 0.0, 1.0, 0.0, -1.0, 0.0, -1.0,  0.0], // e6
+    [0.0, 0.0, 0.0,-1.0,  0.0, 1.0,  0.0,  1.0], // e7
+];
+
+/// Map a 108-var S3-irrep vector `c` (first 36 = fix-pairs unchanged, last 72 = 3*3*8 in IRREP_M)
+/// into raw 108-var S3 coordinates `x`.
+fn irrep_to_raw(c: &[f64]) -> Vec<f64> {
+    let mut x = c.to_vec();
+    for g in 0..3 {
+        for m in 0..3 {
+            let b = 36 + g * 24 + m * 8;
+            for r in 0..D {
+                let mut s = 0.0;
+                for col in 0..D { s += IRREP_M[r][col] * c[b + col]; }
+                x[b + r] = s;
+            }
+        }
+    }
+    x
+}
+
+/// Evaluate residual and Jacobian w.r.t. 108 irrep variables `c` (using chain rule `J_c = J_x * d(raw)/d(irrep)`).
+fn eval_s3_irrep_res_jac(
+    c: &[f64],
+    maps: &[Z3TermMap],
+    eqs: &[(usize, usize, usize, f64, usize)],
+    res: &mut [f64],
+    jac_c: Option<&mut [f64]>,
+) -> f64 {
+    let x = irrep_to_raw(c);
+    let n_var = c.len();
+    let n_eq = eqs.len();
+    if let Some(jc) = jac_c {
+        let mut jx = vec![0.0f64; n_eq * n_var];
+        let sq = eval_z3_res_and_jac(&x, maps, eqs, res, Some(&mut jx));
+        for ei in 0..n_eq {
+            let row = ei * n_var;
+            for k in 0..36 { jc[row + k] = jx[row + k]; }
+            for g in 0..3 {
+                for m in 0..3 {
+                    let b = 36 + g * 24 + m * 8;
+                    for col in 0..D {
+                        let mut s = 0.0;
+                        for r in 0..D { s += jx[row + b + r] * IRREP_M[r][col]; }
+                        jc[row + b + col] = s;
+                    }
+                }
+            }
+        }
+        sq
+    } else {
+        eval_z3_res_and_jac(&x, maps, eqs, res, None)
+    }
+}
+
+/// LM solver on a free subset of the 108 S3-irrep coordinates `c` (pinned coordinates stay 0.0).
+fn solve_s3_irrep_mask(
+    free_mask: &[bool; 108],
+    maps: &[Z3TermMap],
+    eqs: &[(usize, usize, usize, f64, usize)],
+    target: &[f64; M],
+    seed: u64,
+    lm_steps: usize,
+) -> (f64, f64, Vec<f64>) {
+    let n_eq = eqs.len();
+    let free_cols: Vec<usize> = (0..108).filter(|&k| free_mask[k]).collect();
+    let nf = free_cols.len();
+    let mut rng = Rng::new(seed);
+    let mut c = vec![0.0f64; 108];
+    for &k in &free_cols { c[k] = 0.4 * randn(&mut rng); }
+    let mut c2 = c.clone();
+    let mut res = vec![0.0f64; n_eq];
+    let mut res2 = vec![0.0f64; n_eq];
+    let mut jac = vec![0.0f64; n_eq * 108];
+    let mut sq = eval_s3_irrep_res_jac(&c, maps, eqs, &mut res, None);
+    let mut lam = 1e-2f64;
+    let use_dual = nf >= n_eq;
+    let dim = if use_dual { n_eq } else { nf };
+    let mut mat = vec![0.0f64; dim * dim];
+    let mut matw = vec![0.0f64; dim * dim];
+    let mut rhs = vec![0.0f64; dim];
+    for _ in 0..lm_steps {
+        if sq < 1e-29 { break; }
+        sq = eval_s3_irrep_res_jac(&c, maps, eqs, &mut res, Some(&mut jac));
+        if use_dual {
+            for i in 0..n_eq {
+                for j in 0..=i {
+                    let mut s = 0.0;
+                    for &fc in &free_cols { s += jac[i * 108 + fc] * jac[j * 108 + fc]; }
+                    mat[i * n_eq + j] = s; mat[j * n_eq + i] = s;
+                }
+            }
+        } else {
+            for a in 0..nf {
+                let ca = free_cols[a];
+                for b in 0..=a {
+                    let cb = free_cols[b];
+                    let mut s = 0.0;
+                    for i in 0..n_eq { s += jac[i * 108 + ca] * jac[i * 108 + cb]; }
+                    mat[a * nf + b] = s; mat[b * nf + a] = s;
+                }
+            }
+        }
+        let mut ok = false;
+        for _ in 0..10 {
+            matw.copy_from_slice(&mat);
+            if use_dual {
+                for i in 0..n_eq { matw[i * n_eq + i] += lam; rhs[i] = -res[i]; }
+            } else {
+                for a in 0..nf {
+                    matw[a * nf + a] += lam;
+                    let ca = free_cols[a];
+                    let mut s = 0.0;
+                    for i in 0..n_eq { s -= jac[i * 108 + ca] * res[i]; }
+                    rhs[a] = s;
+                }
+            }
+            if !cholesky(&mut matw, dim) { lam *= 10.0; continue; }
+            cholesky_solve(&matw, dim, &mut rhs);
+            c2.copy_from_slice(&c);
+            if use_dual {
+                for &fc in &free_cols {
+                    let mut d = 0.0;
+                    for i in 0..n_eq { d += jac[i * 108 + fc] * rhs[i]; }
+                    c2[fc] += d;
+                }
+            } else {
+                for a in 0..nf { c2[free_cols[a]] += rhs[a]; }
+            }
+            let sq2 = eval_s3_irrep_res_jac(&c2, maps, eqs, &mut res2, None);
+            if sq2 < sq {
+                c.copy_from_slice(&c2);
+                sq = sq2;
+                lam = (lam * 0.25).max(1e-15);
+                ok = true;
+                break;
+            } else {
+                lam *= 5.0;
+                if lam > 1e8 { break; }
+            }
+        }
+        if !ok { break; }
+    }
+    let x = irrep_to_raw(&c);
+    let (l2, _linf) = eval_z3_full512_linf(&x, maps, target);
+    let ma = c.iter().map(|v| v.abs()).fold(0.0f64, f64::max);
+    (l2, ma, c)
+}
+
+/// `fmm oct-s3-irrep [--starts N] [--out DIR]`: probes exact S3-irrep subspace restrictions
+/// (`1_+, 1_-, 2_+, 2_-` basis where P2 is purely diagonal!) for sparse / algebraic / rational
+/// rank-24 octonion solutions!
+pub fn s3_irrep_main(args: &[String]) -> i32 {
+    if let Err(e) = verify_p3_automorphism() { eprintln!("oct-s3-irrep: {e}"); return 2; }
+    let Some((pi2, s2)) = find_s3_involution() else { eprintln!("no P2"); return 2; };
+    let mut starts = 60usize;
+    let mut out_dir: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--starts" => { starts = args[i + 1].parse().unwrap_or(60); i += 2; }
+            "--out" => { out_dir = Some(args[i + 1].clone()); i += 2; }
+            _ => { i += 1; }
+        }
+    }
+    let target = oct_dense();
+    let eqs_f = build_s3_equations(pi2, s2, &target);
+    let eqs_u: Vec<(usize, usize, usize, f64, usize)> = eqs_f.iter().map(|&(a, b, c, t, _)| (a, b, c, t, 1)).collect();
+    let (maps, _) = build_s3_maps(pi2, s2, 3, 3);
+
+    // Build clean irrep-subspace masks on the 108 irrep variables
+    let mk_mask = |f: &dyn Fn(usize) -> bool| -> [bool; 108] {
+        let mut m = [true; 108];
+        for k in 0..108 { m[k] = f(k); }
+        m
+    };
+    let specs: Vec<(&str, [bool; 108])> = vec![
+        // Kill 2_- (c6,c7) on mode 0 (u) of all 3 S3-orbits: -6 vars -> 2D!
+        ("u_no2m", mk_mask(&|k| !(k >= 36 && ((k - 36) % 24) < 8 && ((k - 36) % 8 >= 6)))),
+        // Kill 2_+ (c4,c5) on mode 0 (u) of all 3 S3-orbits: -6 vars -> 2D!
+        ("u_no2p", mk_mask(&|k| !(k >= 36 && ((k - 36) % 24) < 8 && (((k - 36) % 8) == 4 || ((k - 36) % 8) == 5)))),
+        // Kill 2_- on ALL 3 modes of orb 0: -6 vars -> 2D!
+        ("orb0_no2m", mk_mask(&|k| !(k >= 36 && k < 60 && ((k - 36) % 8 >= 6)))),
+        // Kill 2_- on ALL 3 modes of orbs 0 & 1: -12 vars!
+        ("orb01_no2m", mk_mask(&|k| !(k >= 36 && k < 84 && ((k - 36) % 8 >= 6)))),
+        // Kill 2_- on u & v of all 3 orbits: -12 vars!
+        ("uv_no2m", mk_mask(&|k| !(k >= 36 && ((k - 36) % 24) < 16 && ((k - 36) % 8 >= 6)))),
+        // Kill 2_- on ALL 3 modes of ALL 3 orbits: -18 vars!
+        ("all_no2m", mk_mask(&|k| !(k >= 36 && ((k - 36) % 8 >= 6)))),
+        // Kill H (c0..c3) on u,v and H^perp (c4..c7) on w of orb 0: -12 vars!
+        ("orb0_HpHpH", mk_mask(&|k| {
+            if k >= 36 && k < 60 {
+                let off = k - 36;
+                let m = off / 8; let j = off % 8;
+                if m < 2 { j >= 4 } else { j < 4 }
+            } else { true }
+        })),
+        // Kill H on u of orb 0, H on v of orb 1, H on w of orb 2: -12 vars!
+        ("diag_Hp_1mode", mk_mask(&|k| {
+            if k >= 36 {
+                let g = (k - 36) / 24;
+                let m = ((k - 36) % 24) / 8;
+                let j = (k - 36) % 8;
+                !(g == m && j < 4)
+            } else { true }
+        })),
+        // Kill 1_+ (e0,e1) on mode 0 of all 3 fix-pairs (-6 vars -> 2D!)
+        ("fix_u_no1p", mk_mask(&|k| !(k < 36 && (k % 12) < 2))),
+        // Kill 1_- (h2,h3) on mode 0 of all 3 fix-pairs (-6 vars -> 2D!)
+        ("fix_u_no1m", mk_mask(&|k| !(k < 36 && (k % 12) >= 2 && (k % 12) < 4))),
+        // Kill 1_+ on u and 1_- on v of all 3 fix-pairs (-12 vars!)
+        ("fix_u1m_v1p", mk_mask(&|k| !(k < 36 && (((k % 12) < 2) || ((k % 12) >= 6 && (k % 12) < 8))))),
+        // Even/odd tau-splitting on u of all 3 orbits (c1=c3=c5=c7=0): -12 vars!
+        ("orb_u_even_tau", mk_mask(&|k| !(k >= 36 && ((k - 36) % 24) < 8 && ((k - 36) % 2 == 1)))),
+        // Kill c6,c7 on u of all 3 orbits AND c7 on v of orb 0,1 (-8 vars -> 0D SQUARE!!)
+        ("u_no2m_v01_c7", mk_mask(&|k| {
+            if k >= 36 && ((k - 36) % 24) < 8 && ((k - 36) % 8 >= 6) { return false; }
+            if k == 36 + 8 + 7 || k == 60 + 8 + 7 { return false; }
+            true
+        })),
+    ];
+
+    for (label, mask) in &specs {
+        let nf = mask.iter().filter(|&&b| b).count();
+        let mut conv = 0usize;
+        let mut best_l2 = f64::INFINITY;
+        let mut best_ma = 0.0f64;
+        let mut best_c: Option<Vec<f64>> = None;
+        for s in 0..starts {
+            let seed = 990001u64.wrapping_add((s as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+            let (l2, ma, c) = solve_s3_irrep_mask(mask, &maps, &eqs_u, &target, seed, 260);
+            if l2 < 1e-11 && ma < 50.0 {
+                conv += 1;
+                if best_c.is_none() || ma < best_ma {
+                    best_l2 = l2; best_ma = ma; best_c = Some(c);
+                }
+            } else if best_c.is_none() && l2 < best_l2 {
+                best_l2 = l2; best_ma = ma;
+            }
+        }
+        println!(
+            "{label:<18} free={nf:>3}/108 (geom={:>2}) conv={conv:>2}/{starts} best_l2={best_l2:.3e} max_abs={best_ma:.3}",
+            (nf as isize) - 100
+        );
+        if let Some(mut bc) = best_c {
+            // Gauge-normalize each generator's u and v largest irrep entry -> +1.0!
+            for j in 0..3 {
+                let base = j * 12;
+                for m in 0..2 {
+                    let mut bi = 0; let mut bv = 0.0;
+                    for t in 0..4 { if bc[base + m * 4 + t].abs() > bv { bv = bc[base + m * 4 + t].abs(); bi = t; } }
+                    let sc = bc[base + m * 4 + bi];
+                    if sc.abs() > 1e-12 {
+                        for t in 0..4 { bc[base + m * 4 + t] /= sc; }
+                        for t in 0..4 { bc[base + 2 * 4 + t] *= sc; }
+                    }
+                }
+            }
+            for g in 0..3 {
+                let base = 36 + g * 24;
+                for m in 0..2 {
+                    let mut bi = 0; let mut bv = 0.0;
+                    for t in 0..8 { if bc[base + m * 8 + t].abs() > bv { bv = bc[base + m * 8 + t].abs(); bi = t; } }
+                    let sc = bc[base + m * 8 + bi];
+                    if sc.abs() > 1e-12 {
+                        for t in 0..8 { bc[base + m * 8 + t] /= sc; }
+                        for t in 0..8 { bc[base + 2 * 8 + t] *= sc; }
+                    }
+                }
+            }
+            let x_raw = irrep_to_raw(&bc);
+            analyze_and_verify_solution(&format!("irrep_{label}"), &x_raw, &maps, false, out_dir.as_deref());
+        }
+    }
+    0
+}

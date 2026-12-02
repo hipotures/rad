@@ -561,6 +561,11 @@ fn main() {
         "oct-cert-s3" => std::process::exit(octlm::cert_s3_main(&args[2..])),
         "oct-verify-cert" => std::process::exit(octlm::verify_cert_s3_main(&args[2..])),
         "oct-s3-probe" => std::process::exit(octlm::s3_probe_main(&args[2..])),
+        "oct-sym-probe" => std::process::exit(octlm::sym_probe_main(&args[2..])),
+        "oct-s3-rat" => std::process::exit(octlm::s3_rat_main(&args[2..])),
+        "oct-c3m-deep" => std::process::exit(octlm::c3m_deep_main(&args[2..])),
+        "oct-s3-fp" => std::process::exit(octlm::s3_fp_main(&args[2..])),
+        "oct-s3-irrep" => std::process::exit(octlm::s3_irrep_main(&args[2..])),
         "orbit-walk" => std::process::exit(orbit::main(&args[2..])),
         "lift-quad" => {
             let (mut out_dir, mut support, mut max_free, mut steps, mut tries, mut seed, mut files) =
