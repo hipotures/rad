@@ -192,9 +192,115 @@ The Lean module and the certificate are unchanged. `analysis.py polish reps bloc
 jacobian tangent` runs in 17 s and leaves `data/oct_r24_xstar.txt` unchanged. The pdflatex log
 has no warnings except microtype's font-expansion note.
 
-**Open attribution question.** The "Use of AI tools" paragraph does not yet credit the source
-of the triality interpretation, which came with the user's request. It awaits the user's
-decision.
+**Attribution (resolved).** The user said the triality interpretation came from a Gemini 4 Neon
+Deep Research analysis: the PDF "Racjonalizacja Rozkładu Oktonionów Rangi 24", 34 pages, Polish,
+not in Git, sha256 `f03041d9f930297b7033192b67185365784b0661e79159ac687b43eb810dc171`. That document already contains the S3 split 12+3+5 and
+the Z3 split 24+10+6. The paper's AI paragraph credits these counts to it. Claude's additions are
+the S3-isotypic decomposition of the kernel and the argument that the local dimension is
+exactly 82.
+
+## Review of the Deep Research document (2026-12-02)
+
+The document proposes strategies for passing from the certified real point to an explicit
+rank-24 scheme over ℚ or ℚ(√d). Its methods are:
+- homotopy and monodromy in the space of signatures;
+- Galois descent on isotropy orbits;
+- augmented-Lagrangian equality pinning;
+- W-mode elimination with SAT/CP over F_p;
+- bilinear Gröbner bases;
+- orbit and characteristic-0 flip graphs;
+- non-peelable subscheme rewriting.
+
+**Checked here.** These claims agree with the independent computations:
+- the 30/28/14 stabilizer;
+- the centralizer of S3 (3) and of Z3 (10);
+- the splits 12+3+5 and 24+10+6;
+- signature rank 5;
+- the statistics of the 88 equations: 20 inhomogeneous and 68 homogeneous, with 1416
+  monomials distributed {6:8, 12:24, 18:32, 21:24}, and 36 parameters per factor.
+
+**Not checked.** These claims were not checked:
+- the rational half-angle velocities of the torus generators;
+- the overdetermination of u_no2m;
+- the homotopy runs to rational signatures;
+- every claim about the r25 scheme (rank 505 of the 512×600 Jacobian, the 4-flip cluster);
+- the literature items other than the one below. The references were not verified, and some
+  are unreviewed blog posts or preprints.
+
+**Primary source checked.** A. R. Pullagurla, "Tensor rank of the seven-dimensional cross product
+and of the split octonions", preprint dated 25 November 2026, 3 pages,
+https://decomposition.ai/assets/papers/g2-cross-product-octonions-paper.pdf (fetched
+2026-12-02, sha256 `8c2000d87a5e0de2e1213627f87274dab3b8afff5939e8932209be7ac6799849`). It states:
+- Theorem 2: the split octonions have a 21-term decomposition over ℤ[1/2], so R_ℂ(O⊗ℂ) ≤ 21.
+- Proposition 3: the integer rank of the octonions is ≤ 29.
+
+The decompositions themselves were not checked here. Consequences for Paper 8:
+- Since O⊗K is split whenever the norm form is isotropic over K, R_ℂ(T_O) ≤ 21 and
+  R_{ℚ(i)}(T_O) ≤ 21, assuming the preprint is correct.
+- The draft's "and for F = ℂ" in Theorem 1.1 was true but weaker than this. The draft's open
+  question ("rank 24 over a number field of small degree") was answered trivially by ℚ(i).
+
+Both are fixed on `paper8-draft` (commits `799e17c`, `2e6bc3d`) with these changes:
+- Theorem 1.1 is restricted to real fields, followed by a remark on the split case.
+- The question now asks for a real number field.
+- The introduction cites the integer bound 29.
+- The AI credit is corrected.
+
+Commit `799e17c` was pushed with only a rebuilt PDF, because an ssh quoting error prevented the
+source upload. Commit `2e6bc3d` carries the edits and says so.
+
+## External review, part 1 (2026-12-02)
+
+The user pasted the first part of an external review of the draft. It was produced with the
+reviewer's own Python recomputation; the user did not say which tool. The second part did not
+arrive. The user will send the updated version for a fresh analysis.
+
+**The reviewer's recomputations agree with ours.** Among them:
+- the Baez isomorphism and the S3 relations;
+- the 512 → 88 reduction (32 anti-invariant orbits of size 3; 8·1 + 24·3 + 56·6 = 416) and the
+  pinned index sets;
+- the three integers of Theorem 4.3, the exponent 2^4, and ω = 2.987755·10⁻² for the merged
+  bound;
+- ‖x* − x0‖∞ = 7.429·10⁻⁹;
+- the 30 = 2 + 28 stabilizer, the centralizers 3 and 10, and the kernel 82 = 48 + 28 + 6 with
+  20·1₊ ⊕ 20·1₋ ⊕ 21·2, of which the symmetries are 15·1₊ ⊕ 19·1₋ ⊕ 21·2;
+- the signatures and their rank 6 on the kernel;
+- the 32 even-coefficient equations of Section 6.4.
+
+The reviewer found no error in Theorems 1.1 or 1.2.
+
+**Points raised, all accepted and fixed in conjectures commit `d42d3df`:**
+- Section 3 omitted the constant term −(T_O)_abc. B_abc = D(z)_abc − (T_O)_abc, where D is a
+  homogeneous cubic with squarefree monomials.
+- Lemma 4.2:
+  - the notation x/z/x0 collided; the centre is now ξ = x0, identified with its extension to
+    ℝ^108;
+  - "one summand per term" was ambiguous; the sum now runs over unmerged monomials and over the
+    free parameters of each;
+  - the coefficient c and the final triangle-inequality step were missing.
+- Theorem 1.2 now says it concerns the 88 equations in all 108 parameters, before any are fixed.
+- The Baez indexing is now f0 = 1 and f_i f_{i+1} = f_{i+3} for i ∈ {1,…,7}.
+- Section 5 now names J' = 2^52 J(x0), as it does Y'.
+- Section 6.3:
+  - The pivots belong to the 512×216 Jacobian of Φ restricted to the P3-invariant space.
+  - The step from tangent spaces to a manifold is now written out in a new paragraph, "The local
+    structure". It strengthens the reviewer's suggestion slightly. G (dimension 76) acting on
+    M_P3 (dimension 40), along a 42-dimensional complement of the P3 stabilizer, gives an
+    82-dimensional manifold M82 ⊆ Φ⁻¹(T_O). Since 494 Brent equations have independent
+    differentials, they cut out an 82-dimensional manifold W ⊇ Φ⁻¹(T_O). So near x* the solution
+    set equals W and is a smooth 82-manifold.
+  - The argument uses ranks only as lower bounds, so it is open to interval verification. It is
+    still numerical, and the paper says so.
+- Form:
+  - Table 1 is now referenced and its caption sits above it, with added row spacing.
+  - The Lean-data row names `emit_lean_data.py --check`.
+  - Section 8 gives the repository URL and replaces "steps 1–7" with a reference to Table 1.
+  - The S3 characters are written 1₊/1₋ throughout.
+  - The Lean build time is 48 s everywhere, including both READMEs.
+
+The PDF now has 10 pages. pdflatex reports no warnings, and `check_forbidden.py` passes.
+GitHub CI passed on `d2c578b`, `799e17c`, `2e6bc3d` and `d42d3df`
+(runs 46879042028, 46879642588, 46879707262, 46881228043).
 
 ## Stage 4: paper package (draft)
 
@@ -202,7 +308,7 @@ The paper package is on branch `paper8-draft` of hipotures/conjectures, commit `
 has not been merged. There is no tag and no Zenodo release. The branch contains:
 
 - `results/octonion-multiplication-rank-24/`:
-  - `paper.tex` and `paper.pdf` (9 pages after the follow-up, category B);
+  - `paper.tex` and `paper.pdf` (10 pages after the review fixes, category B);
   - `README.md` with the "What is checked, and by what" table;
   - `data/`: the certificate (sha256 `3eeea66b…`) and x* to 60 digits;
   - `verify.py`, with step 7 checking that the Lean module holds this certificate;
