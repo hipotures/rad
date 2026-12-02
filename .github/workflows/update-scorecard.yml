@@ -5,7 +5,7 @@ on:
     branches:
       - main
     paths:
-      - "matrix-multiplication-flip-graph/runs/**/results/*.scheme.txt"
+      - "matrix-multiplication-flip-graph/runs/**"
       - "matrix-multiplication-flip-graph/code/build_scorecard.py"
   workflow_dispatch:
 
@@ -84,8 +84,11 @@ jobs:
             echo "rebuild=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          changed=$(git diff-tree --no-commit-id --name-only -r "${{ github.sha }}")
-          if grep -qx "matrix-multiplication-flip-graph/SCORECARD.md" <<<"$changed" \
+          changed=$(git diff --name-only "${{ github.event.before }}" "${{ github.sha }}")
+          if ! grep -qE '^matrix-multiplication-flip-graph/(runs/.+\.(scheme\.txt|txt)|code/build_scorecard\.py)$' <<<"$changed"; then
+            echo "No scheme files or scorecard builder changed in this push; skipping rebuild."
+            echo "rebuild=false" >> "$GITHUB_OUTPUT"
+          elif grep -qx "matrix-multiplication-flip-graph/SCORECARD.md" <<<"$changed" \
              && grep -qx "matrix-multiplication-flip-graph/rank-catalog.json" <<<"$changed"; then
             echo "Scorecard and rank-catalog.json were already updated in this commit; skipping bot commit."
             echo "rebuild=false" >> "$GITHUB_OUTPUT"
