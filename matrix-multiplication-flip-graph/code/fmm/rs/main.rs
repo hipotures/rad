@@ -190,7 +190,7 @@ impl Harvester {
                             let (gen4, r, hj) = if ternary_only {
                                 let r = fmm::lift::ternary_lift(&s2, budget, fp);
                                 let hj = if r.mod4_consistent && r.lifted.is_none() && s2.rank() <= hensel_rank {
-                                    let h = hensel_json(&s2, Some(&dir.join("lifted")), &name2, true);
+                                    let h = hensel_json(&s2, Some(&dir.join("lifted")), &name2, true, 1);
                                     if h.starts_with("\"lifted") {
                                         eprintln!("[{t:9.3}s] RATIONAL LIFT (support): {name2} {h}");
                                     }
@@ -205,7 +205,7 @@ impl Harvester {
                                 // elsewhere), so failing the general mod-4 test rules it out as well.
                                 let r = if gen4 { fmm::lift::ternary_lift(&s2, budget, fp) } else { fmm::lift::LiftReport::default() };
                                 let hj = if gen4 && s2.rank() <= hensel_rank {
-                                    let h = hensel_json(&s2, Some(&dir.join("lifted")), &name2, false);
+                                    let h = hensel_json(&s2, Some(&dir.join("lifted")), &name2, false, 1);
                                     if h.starts_with("\"lifted") {
                                         eprintln!("[{t:9.3}s] RATIONAL LIFT: {name2} {h}");
                                     }
@@ -304,14 +304,14 @@ impl Harvester {
 }
 
 /// Hensel outcome as a JSON value; a rational lift is also written to `dir/name_q.txt` if given.
-fn hensel_json(s: &Scheme, dir: Option<&std::path::Path>, name: &str, support_only: bool) -> String {
+fn hensel_json(s: &Scheme, dir: Option<&std::path::Path>, name: &str, support_only: bool, attempts: u32) -> String {
     use fmm::lift::HenselOutcome::*;
     let out = if support_only {
-        fmm::lift::hensel_support_rational(s, 1, s.fingerprint())
+        fmm::lift::hensel_support_rational(s, attempts, s.fingerprint())
     } else {
-        match fmm::lift::hensel_support_rational(s, 1, s.fingerprint()) {
+        match fmm::lift::hensel_support_rational(s, attempts, s.fingerprint()) {
             ok @ Lifted { .. } => ok,
-            _ => fmm::lift::hensel_rational(s, 1, s.fingerprint()),
+            _ => fmm::lift::hensel_rational(s, attempts, s.fingerprint()),
         }
     };
     match out {
@@ -666,7 +666,7 @@ fn main() {
             std::process::exit(if bad > 0 { 1 } else { 0 });
         }
         "lift" => {
-            let (mut budget, mut out, mut files, mut hensel, mut ternary_only) = (1u64 << 22, None::<String>, Vec::new(), false, false);
+            let (mut budget, mut out, mut files, mut hensel, mut ternary_only, mut attempts) = (1u64 << 22, None::<String>, Vec::new(), false, false, 1u32);
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
@@ -674,6 +674,8 @@ fn main() {
                     "--out" => { out = Some(args[i + 1].clone()); i += 1; }
                     "--hensel" => hensel = true,
                     "--ternary-only" => ternary_only = true,
+                    // --attempts N: Hensel attempts per scheme (attempt > 0 randomizes the first-step free variables)
+                    "--attempts" => { attempts = args[i + 1].parse().unwrap_or_else(|e| die(format!("--attempts: {e}"))); i += 1; }
                     f => files.push(f.to_string()),
                 }
                 i += 1;
@@ -699,7 +701,7 @@ fn main() {
                 }
                 let hj = if hensel && g {
                     if let Some(dir) = &out { std::fs::create_dir_all(dir).unwrap_or_else(|e| die(format!("{dir}: {e}"))); }
-                    hensel_json(&s, out.as_deref().map(std::path::Path::new), &format!("{}_r{}_{:016x}", s.fmt, s.rank(), s.fingerprint()), ternary_only)
+                    hensel_json(&s, out.as_deref().map(std::path::Path::new), &format!("{}_r{}_{:016x}", s.fmt, s.rank(), s.fingerprint()), ternary_only, attempts)
                 } else { "null".into() };
                 println!(
                     "{{\"file\":\"{f}\",\"format\":\"{}\",\"rank\":{},\"general_mod4\":{g},\"hensel\":{hj},\"ternary_mod4\":{},\"vars\":{},\"equations\":{},\"dim\":{},\"hard_positions\":{},\"best_violations\":{},\"exhaustive\":{},\"lifted\":{},\"seconds\":{:.3}}}",
