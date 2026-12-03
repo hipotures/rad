@@ -14,9 +14,11 @@ echo "[$(ts)] === CYCLE 60/v61 (15x120s): F3 basin switch on 2-adic walls (sk8 x
 # CPU side-lane
 QL="$DIR/requad"; mkdir -p "$QL"
 for j in 01_ul8_169ss7_s6 15_ul8_169ss6_s10; do
-  grep -E '"rank":169,"general_mod4":true,"hensel":"no_reconstruction"' "$V59/jobs/$j/lift.jsonl" | head -n 2 \
-    | grep -oE '"fingerprint":"[0-9a-f]+' | cut -d'"' -f4 | while read -r fp; do ls "$V59/jobs/$j/mod4/"ul8_r169_${fp}*.scheme.txt; done
-done | head -n 3 > "$QL/list.txt"
+  for fp in $(grep -m 2 -E '"rank":169,"general_mod4":true,"hensel":"no_reconstruction"' "$V59/jobs/$j/lift.jsonl" | grep -oE '"fingerprint":"[0-9a-f]+' | cut -d'"' -f4); do
+    ls "$V59/jobs/$j/mod4/"ul8_r169_${fp}*.scheme.txt
+  done
+done > "$QL/list.all"
+sed -n '1,3p' "$QL/list.all" > "$QL/list.txt"
 ( xargs -P 3 -I{} sh -c 'timeout 1700 nice -n 19 "$0" lift-quad --out "$1" "{}" > "$1/$(basename {}).log" 2>&1' "$FMM" "$QL" < "$QL/list.txt" || true ) &
 QPID=$!
 
