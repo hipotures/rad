@@ -156,11 +156,14 @@ def prepare_starts(fmm_bin: Path, starts_dir: Path) -> dict[str, Path]:
 
     f2_specs = [
         ("ug7_r165_f2",  "ug7",  RES_N6 / "ug7_r165_zt.scheme.txt"),
+        ("ug8_r222_f2",  "ug8",  RES_N6 / "ug8_r222_zt.scheme.txt"),
         ("ul8_r170_f2",  "ul8",  RES_N6 / "ul8_r170_zt.scheme.txt"),
         ("ul6_r78_f2",   "ul6",  RES_N6 / "ul6_r78_zt.scheme.txt"),
         ("kk7_r163_f2",  "kk7",  RES_N6 / "kk7_r163_zt.scheme.txt"),
+        ("uu8_r103_f2",  "uu8",  RES_N6 / "uu8_r103_q.scheme.txt"),
         ("ut9_r143_f2",  "ut9",  RES_N6 / "ut9_r143_q.scheme.txt"),
         ("uu10_r189_f2", "uu10", RES_N6 / "uu10_r189_q.scheme.txt"),
+        ("ww8_r267_f2",  "ww8",  RES_N6 / "ww8_r267_zt.scheme.txt"),
         ("sk6_r89_f2",   "sk6",  RES_N6 / "sk6_r89_q.scheme.txt"),
     ]
     for key, shape, src in f2_specs:
@@ -238,14 +241,14 @@ def build_playlist(mode: str, worker: int, job_sec: int, lift_threads: int) -> l
         }
 
     if worker == 1:
-        # Fresh n=7 & n=8 F3 world-record hunters (complementary to 4090 direct Z_T lane)
+        # High-ROI F2 kBigBurst (68719, slack 8) double-prize + ww8 hunt (zero overlap with 4090 kt lane)
         return [
-            f3_job("w1_ug8_222_f3_s6", "ug8_r222_f3", 221, slack=6, plateau=100000),
-            f3_job("w1_sw8_266_f3_s6", "sw8_r266_f3", 265, slack=6, plateau=100000),
-            f3_job("w1_sk7_158_f3_s6", "sk7_r158_f3", 157, slack=6, plateau=100000),
-            f3_job("w1_ww7_181_f3_s6", "ww7_r181_f3", 180, slack=6, plateau=100000),
-            f3_job("w1_kk8_238_f3_s6", "kk8_r238_f3", 237, slack=6, plateau=100000),
-            f3_job("w1_ww8_267_f3_s6", "ww8_r267_f3", 266, slack=6, plateau=100000),
+            f2_job("w1_uu10_189_f2_bb", "uu10_r189_f2", 188, 188, flags=68719, slack=8),
+            f2_job("w1_ut9_143_f2_bb",  "ut9_r143_f2",  142, 142, flags=68719, slack=8),
+            f2_job("w1_uu8_103_f2_bb",  "uu8_r103_f2",  102, 102, flags=68719, slack=8),
+            f2_job("w1_ug8_222_f2_bb",  "ug8_r222_f2",  221, 221, flags=68719, slack=8),
+            f2_job("w1_ug7_165_f2_bb",  "ug7_r165_f2",  164, 164, flags=68719, slack=8),
+            f2_job("w1_ww8_267_f2_bb",  "ww8_r267_f2",  266, 266, flags=68719, slack=8),
         ]
     elif worker == 2:
         # Hard n=6 F3 full-Jacobian wall
