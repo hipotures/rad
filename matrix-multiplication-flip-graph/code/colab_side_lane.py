@@ -12,6 +12,7 @@ Usage:
 Exit codes: 0 job ran, 3 budget guard, 1 other error.
 """
 
+import time
 import argparse
 from pathlib import Path
 import subprocess
@@ -66,9 +67,21 @@ def main():
         # continuously until a genuine L4 is assigned).
         allocated = True
         acquire_l4(a.session, a.config, retry_sec=a.retry_sec)
-        run_local(colab_cmd(["upload", "-s", a.session, a.fmm, "/content/fmm"], a.config), timeout=300.0)
-        run_local(colab_cmd(["upload", "-s", a.session, a.start, "/content/start.txt"], a.config), timeout=120.0)
-        colab_exec_py(a.session, "import os; os.chmod('/content/fmm', 0o755); print('ok')", a.config, timeout=30.0)
+        # Setup steps can hit transient `colab exec` client-side timeouts right after assignment
+        # (Cycle 79: one timeout aborted the job); retry each step a few times before giving up.
+        def retry(step, fn, attempts=4):
+            for k in range(1, attempts + 1):
+                try:
+                    return fn()
+                except Exception as exc:  # noqa: BLE001
+                    if k == attempts:
+                        raise
+                    log(f"setup step {step} failed ({k}/{attempts}): {exc!r}; retrying in 15 s")
+                    time.sleep(15)
+
+        retry("upload fmm", lambda: run_local(colab_cmd(["upload", "-s", a.session, a.fmm, "/content/fmm"], a.config), timeout=300.0))
+        retry("upload start", lambda: run_local(colab_cmd(["upload", "-s", a.session, a.start, "/content/start.txt"], a.config), timeout=120.0))
+        retry("chmod", lambda: colab_exec_py(a.session, "import os; os.chmod('/content/fmm', 0o755); print('ok')", a.config, timeout=30.0))
         rc = run_remote_job(a.session, a.config, a.job, ["gpu", "--start", "/content/start.txt"] + fmm_args, a.seed, out)
         log(f"job {a.job} done rc={rc}")
         return 0
