@@ -20,7 +20,6 @@ printf "job_id\tfmt\trank\tring\tmaxden\tnnz\tfile\n" > "$WINNERS"
 
 ts() { date -u +"%Y-%m-%dT%H:%M:%SZ"; }
 
-echo "[$(ts)] === CYCLE 54/v55 (30 min = 15x120s = 1800s, cargo-v16): sk8=222 (3x Chain) + uw8=197 (Relay2 + F2 + uw7=133 Border) + kk8=228 (Relay3 + 2x F2) + FIRST-EVER block-rev ul8=174/175 (3x) + sw6=110 (Z_T + F3) + sw8 Border (from sw7=172) ==="
 
 q_to_f2() {
   local src="$1" dst="$2" fmt="$3" name="$4"
@@ -337,4 +336,37 @@ run_zt_relay() {
   echo "[$(ts)] DONE  $jid best=$cur_rank hops=$hops fps=$last_fps winners=$wins"
   LAST_RELAY_FILE="$cur_file"
   LAST_RELAY_RANK="$cur_rank"
+}
+
+# q_to_f3 src dst fmt name: reduce a Q ('|'-separated, denominators coprime to 3) or Z_T scheme mod 3
+# into the fmm F3 text format (one +/-/0 string per factor).
+q_to_f3() {
+  local src="$1" dst="$2" fmt="$3" name="$4"
+  python3 - "$src" "$dst" "$fmt" "$name" <<'PY'
+import sys, re
+from fractions import Fraction
+src, dst, fmt, name = sys.argv[1:5]
+terms = [l.strip() for l in open(src, encoding="utf-8").read().splitlines() if re.match(r"^\d+:\s+", l.strip())]
+ch = {0: "0", 1: "+", 2: "-"}
+out = [f"# name={name}", f"# rank={len(terms)}", "# field=F3", f"shape={fmt}"]
+for idx, tl in enumerate(terms):
+    body = tl.split(":", 1)[1].strip()
+    if "|" not in body:
+        out.append(f"{idx}: {body}")
+        continue
+    parts = []
+    for part in body.split("|"):
+        s = ""
+        for tok in part.strip().split(","):
+            tok = tok.strip()
+            if not tok:
+                continue
+            fr = Fraction(tok)
+            if fr.denominator % 3 == 0:
+                raise SystemExit(f"denominator divisible by 3 in {src} term {idx}")
+            s += ch[(fr.numerator * pow(fr.denominator, -1, 3)) % 3]
+        parts.append(s)
+    out.append(f"{idx}: " + " ".join(parts))
+open(dst, "w", encoding="utf-8").write("\n".join(out) + "\n")
+PY
 }
