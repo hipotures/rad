@@ -17,12 +17,13 @@
 
 ## Operator Status & Escalation
 - `applied_directive_id`: `D001` *(adopted 2026-12-04T06:20Z by agent-4090 after Cycle 95 / v96)*
-- `last_cycle`: `98` (`v99`, `2026-12-04T08:05Z`)
-- `active_run`: `v100` (uk6 79 `Z_T` image `at-r-drop` x8 (3183/68719, slack 4/6/8) -> 78; D001 `at-r-drop` kk8, uu10, ss8, uk8, uk7, kt8, sk8 with the flag/slack variant not yet tried) + Colab c99 (uk6 79 frontier bb4, seed 99018; ~9k lifts at 79, finishing)
-- `cycles_since_rank_drop`: `0` *(Cycle 98: ring upgrade **`uk6` 79 `Q` -> `Z_T`** (`nnz=802`) via stage 2 from a stuck rank-79 `gen4`; Cycle 97 strict drop uk6 80 -> 79)*
+- `last_cycle`: `99` (`v100`, `2026-12-04T08:20Z`)
+- `active_run`: none (paused for a user-requested Claude Code restart; next: v101 = Cycle 100, the last cycle under `fallback_policy` unless D002 arrives)
+- `cycles_since_rank_drop`: `1` *(last strict `rank ↓`: Cycle 97 `uk6` 80 -> 79; Cycle 98 ring upgrade uk6 79 `Q` -> `Z_T`)*
 - `escalation`: `open` *(D002 still pending)*
 - `top_walls`:
-  1. `uk6=79`: stage 2 / images at 79: ~300k `gen4`, ~1.4k lifts, all at 79; 79 `Q` image harvest 78: 0 `gen4` below 79 (the Z_T image is being tried in v100).
-  2. D001 targets (v98 `68719 s4`, v99 `3183 s4`): sk8 215, uu9 143, uu10 188, ss8 229, ul8 170, uk7 127, uk8 192: `gen4` only at R (or 191 for uk8) with 0 lifts below; kt8 / kk8 walks reach 126 / 224 but `gen4` stays at 127 / 225.
-  3. `ug8=222`: ~12.5k `gen4` at 220/221, 0 lifts.
-- `handoff_note`: per `fallback_policy` the Operator stops after Cycle 100 (v101) unless D002 arrives. The uk6 descent (81 -> 79 in 3 cycles) is the only live lead.
+  1. `uk6=79`: v100 `at-r-drop` x8 from the 79 `Z_T` image (3183/68719, slack 4/6/8): ~27k lifts all at 79, 0 `gen4` at 78; v99 stage 2 at 79: ~1.4k lifts at 79.
+  2. `kt8=127`: v100 `68719 s8` produced the first 2 `gen4` at 126 (both `stuck_step_2`) -> stage-2 candidate for v101.
+  3. D001 targets with both flag sets (v98-v100): sk8 215, uu9 143, uu10 188, ss8 229, ul8 170, uk7 127, uk8 192 (`gen4` at 191 only), kk8 227 (walk to 223, `gen4` 225): 0 lifts below R.
+- `colab`: c97 / c99 results were lost (remote packing hit the ~55 s `colab exec` limit, then the session was stopped; both had `best_rank` 79, so no lower rank was lost). Fixed in `code/colab_l4_campaign.py`: detached packing with a marker-file poll and download retries.
+- `handoff_note`: Operator runs `cycle_ops.py` summary / promote / launch only; no README edits, no nnz-only promotions while `mode: rank_hunt`.

@@ -500,22 +500,48 @@ print(f"DONE={{int(done)}} RC={{rc}} LIFTED={{lifted}} TAIL={{tail}}")
             break
         log(f"  [{job_id} {elapsed}s] {status}")
 
-    # Pack remote job directory and download locally
+    # Pack remote job directory and download locally. Packing runs detached on the VM and is polled via a marker
+    # file: a synchronous `colab exec` has a ~55 s client-side limit, and big jobs (>100k mod4 files, >10k lifts;
+    # side-lane c97 / c99 on 2026-12-04) failed here, so the results were lost when the session was stopped.
     tar_remote = f"/content/jobs/{job_id}.tar.gz"
+    marker = f"/content/jobs/{job_id}.packed"
+    pack_code = (
+        "import tarfile, pathlib\n"
+        f"with tarfile.open({tar_remote!r}, 'w:gz') as tf:\n"
+        f"    tf.add({remote_dir!r}, arcname={job_id!r})\n"
+        f"pathlib.Path({marker!r}).write_text('ok')\n"
+    )
     colab_exec_py(
         session,
-        f"""
-import tarfile
-with tarfile.open({tar_remote!r}, 'w:gz') as tf:
-    tf.add({remote_dir!r}, arcname={job_id!r})
-print('PACKED')
-""",
+        "import subprocess, sys\n"
+        f"subprocess.Popen([sys.executable, '-c', {pack_code!r}], start_new_session=True,\n"
+        "                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+        "print('PACKING')\n",
         config,
-        timeout=60.0,
+        timeout=30.0,
     )
+    for k in range(80):  # up to ~20 min
+        time.sleep(15)
+        try:
+            st = colab_exec_py(session, f"import os; print('PACKED' if os.path.exists({marker!r}) else 'WAIT')", config, timeout=30.0)
+        except Exception as exc:  # noqa: BLE001
+            log(f"  [{job_id}] pack poll error ({k + 1}): {exc}")
+            continue
+        if "PACKED" in st:
+            break
+    else:
+        raise RuntimeError(f"packing {remote_dir} did not finish within ~20 min")
     local_out_dir.mkdir(parents=True, exist_ok=True)
     local_tar = local_out_dir / f"{job_id}.tar.gz"
-    run_local(colab_cmd(["download", "-s", session, tar_remote, str(local_tar)], config))
+    for k in range(1, 5):
+        try:
+            run_local(colab_cmd(["download", "-s", session, tar_remote, str(local_tar)], config), timeout=900.0)
+            break
+        except Exception as exc:  # noqa: BLE001
+            if k == 4:
+                raise
+            log(f"  [{job_id}] download failed ({k}/4): {exc!r}; retrying in 15 s")
+            time.sleep(15)
     with tarfile.open(local_tar, "r:gz") as tf:
         tf.extractall(local_out_dir)
     local_tar.unlink(missing_ok=True)
