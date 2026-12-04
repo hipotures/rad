@@ -2,7 +2,7 @@
 
 Auto-generated catalog of all independently verified characteristic-0 bilinear decompositions archived in [`hipotures/rad`](https://github.com/hipotures/rad/tree/main/matrix-multiplication-flip-graph).
 
-- **Updated (UTC):** `2026-12-04T04:09:00Z` (base commit [`8f99d9887`](https://github.com/hipotures/rad/commit/8f99d988793cf29433d55552c58a033834190e05))
+- **Updated (UTC):** `2026-12-04T04:39:33Z` (base commit [`4e17a3669`](https://github.com/hipotures/rad/commit/4e17a3669007b52d2ac13235b4465f12dcd6ee31))
 - **Coverage:** all **19** ISSAC '26 structured matrix families across **77** `(type, n)` pairs (`n = 4..10`), backed by **449** archived verified characteristic-0 `.scheme.txt` files (**49** best overall achieved in pure ternary `Z_T`, **28** strictly better over `Z[1/2]` / `Z[1/3]` / `Q`).
 - **Comparison baseline:** the published ISSAC '26 catalog ([`khoruzhii/flip-cpd`](https://github.com/khoruzhii/flip-cpd), arXiv:2511.10786) covers **`n = 2..5`** only (no `n >= 6` scheme files exist in it). Every `n = 6, 7, 8, 9, 10` entry below extends beyond the catalog.
 - **Interactive live catalog:** [`https://hipotures.github.io/machina-visualis/bilinear/live-catalog.html`](https://hipotures.github.io/machina-visualis/bilinear/live-catalog.html)
@@ -122,7 +122,7 @@ Matrix classes: `g` = general, `u` = upper triangular, `l` = lower triangular, `
 
 | `n` | Naive | Best Overall | Ring | `nnz` | vs Naive | Best `Z_T` | Progression (chronological) |
 | ---: | ---: | :--- | :--- | ---: | ---: | :--- | :--- |
-| **6** | 126 | [**86**](runs/20261129T1003Z-structured-formats-n6/results/us6_r86_zt.scheme.txt) | `Z_T` | 1028 | `-40` (31.7%) | [`86`](runs/20261129T1003Z-structured-formats-n6/results/us6_r86_zt.scheme.txt) (`nnz=1028`) | [87 `Z_T`](runs/20261129T1003Z-structured-formats-n6/results/us6_r87_zt.scheme.txt) → [86 `Z_T`](runs/20261129T1003Z-structured-formats-n6/results/us6_r86_zt.scheme.txt) |
+| **6** | 126 | [**86**](runs/20261129T1003Z-structured-formats-n6/results/us6_r86_zt.scheme.txt) | `Z_T` | 1001 | `-40` (31.7%) | [`86`](runs/20261129T1003Z-structured-formats-n6/results/us6_r86_zt.scheme.txt) (`nnz=1001`) | [87 `Z_T`](runs/20261129T1003Z-structured-formats-n6/results/us6_r87_zt.scheme.txt) → [86 `Z_T`](runs/20261129T1003Z-structured-formats-n6/results/us6_r86_zt.scheme.txt) |
 | **7** | 196 | [**135**](runs/20261129T1003Z-structured-formats-n6/results/us7_r135_zt.scheme.txt) | `Z_T` | 1770 | `-61` (31.1%) | [`135`](runs/20261129T1003Z-structured-formats-n6/results/us7_r135_zt.scheme.txt) (`nnz=1770`) | [135 `Z_T`](runs/20261129T1003Z-structured-formats-n6/results/us7_r135_zt.scheme.txt) |
 | **8** | 288 | [**197**](runs/20261129T1003Z-structured-formats-n6/results/us8_r197_zt.scheme.txt) | `Z_T` | 2808 | `-91` (31.6%) | [`197`](runs/20261129T1003Z-structured-formats-n6/results/us8_r197_zt.scheme.txt) (`nnz=2808`) | [200 `Z_T`](runs/20261129T1003Z-structured-formats-n6/results/us8_r200_zt.scheme.txt) → [199 `Z_T`](runs/20261129T1003Z-structured-formats-n6/results/us8_r199_zt.scheme.txt) → [197 `Z_T`](runs/20261129T1003Z-structured-formats-n6/results/us8_r197_zt.scheme.txt) |
 
