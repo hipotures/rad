@@ -18,11 +18,20 @@
 
 ## Operator Status & Escalation
 - `applied_directive_id`: `D002` *(adopted 2026-12-04 by agent-4090 during v109; relayed by the user from the Architect; `cargo-v18` not built yet -> Phase-0 shots on `cargo-v17`)*
-- `last_cycle`: `121` (`v120`, `2026-12-04T19:00Z`: 0 drops; ss7 151, ss6 97 and ss8 220 walls)
-- `active_run`: `v121` (`cargo-v18.1`, restriction cascade, 16 jobs, with the Architect corrections: uu9 only (no ut9 twin), sw relay/F3 only):
-  - F2 `at-r-drop` pd4 from the new kt7 86 record (x2) and from the restriction seeds kt6 55 (x2), uk6 80, kt9 182, kk7 137, uu9 153 and us6 86;
-  - sw7 170: F3 4075 and `Z_T` relay 1597/3645; `Z_T` relays on sw6 111, uk6 80, kt9 182 and `border(sw7_r170_zt)` = sw8 332.
-- `cycles_since_rank_drop`: `0` *(C120 = restriction cascade (offline, Architect plan): 568 index restrictions n -> n-1 of all records, all valid. **kt7 88 -> 86 `Z[1/3]`** (kt8_r126_q, index 7) and **sw7 172 -> 170 `Z_T`** (sw8_r244_zt, index 5). Second level: kt7 86 -> kt6 55 (record 54), sw7 170 -> sw6 111 (record 110). Results are in `work/raw/v121-restrict/scan.txt`. C119: ss7 152 -> 151 `Z[1/3]`.)*
+- `last_cycle`: `122` (`v121`, `2026-12-04T19:50Z`)
+- `active_run`: `v122` (`cargo-v18.1`, cascade follow-up, 18 jobs):
+  - kt7 84: `at-r-drop` x2 and stage 2 for 83 x3;
+  - kt6 52: `at-r-drop` x2 and from the restriction seed kt7_r84 -> kt6 54;
+  - uu9 142: `at-r-drop` x2 and stage 2 for 141 x3;
+  - `Z_T` relays: sw7 167 x2, sw6 107, sw6 seed 109 (from sw7_r167), and `border(sw7_r167)` = sw8 329.
+- `cycles_since_rank_drop`: `0` *(C122 (v121, restriction cascade on `cargo-v18.1`): **6 strict drops in one cycle**:*
+  - ***kt6 54 -> 52 `Z`**, from the restriction seed kt7_r86 -> kt6 55;*
+  - ***kt7 86 -> 84 `Z[1/3]`**, `at-r-drop` on the restriction record;*
+  - ***sw7 170 -> 167 `Z_T`** and **sw6 110 -> 107 `Z_T`**, 300 s `Z_T` relays from restriction seeds;*
+  - ***uu9 143 -> 142 `Z[1/3*5]`**, from the restriction seed uu10_r188 -> uu9 153;*
+  - ***ut9 143 -> 142**, the twin of uu9 (factor order 2,1,0).*
+  - *Walls: uk6 79, us6 86, kk7 (walks reach 133, 60k mod-4 fails); the sw8 border 332 relay ends at 248 (record 244).*
+  - *C120: kt7 86 and sw7 170 came directly from restriction.)*
 - `operator_note`: restriction (`code/restrict_index_xy.py`) of each new record seeds the n-1 format. After each ss8 cycle, re-lift `no_reconstruction` offline. Targets accept a 7th field `pdN`.
 - `d003_evidence`: after v114 (pd4) and v118 (pd0/pd32), uu9, uu10, sk8, ul8, sg6, kg6, sg7 and the F3 n=8 runs (kk8, uk8, ww8, sw8) are 0-hop walls under the fixed `kAdaptiveOverlap`.
 - `operator_note`: after each ss8 cycle, re-lift `no_reconstruction` with `--attempts 32` offline (about 4 s/file, 8 workers). `cycle_ops` targets accept a 7th field `pdN` (per-job `PLUS_DENOM`) for the v118 A/B of pd 0/4/16/32.
