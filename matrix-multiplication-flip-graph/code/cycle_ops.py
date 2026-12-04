@@ -32,7 +32,7 @@ ROOT = Path(__file__).resolve().parent.parent
 CATALOG_PATH = ROOT / "rank-catalog.json"
 RESULTS_DIR = ROOT / "runs/20261129T1003Z-structured-formats-n6/results"
 CYCLES_JSONL = ROOT / "collab/cycles.jsonl"
-DEFAULT_FMM = ROOT / "work/builds/cargo-v18/release/fmm"
+DEFAULT_FMM = ROOT / "work/builds/cargo-v18.1/release/fmm"
 
 RING_PRIO = {"Z_T": 0, "Z": 1, "Z[1/2]": 2, "Z[1/3]": 3}
 

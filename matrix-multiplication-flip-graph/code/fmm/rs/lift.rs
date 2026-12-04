@@ -650,6 +650,19 @@ fn build_sparse_echelon(
     (pivots, pivot_order, free, check_rows, ops)
 }
 
+/// v18.1: the 2R scaling gauge is off in the Hensel lift. It leaves the solution set unchanged, but it
+/// forces a different free-variable section. On singular (rank-deficient) points the step-k verdict depends
+/// on that section: on ul8 the gauged path turned 12/12 v17 `no_reconstruction` files into
+/// `stuck_step_2` and rescued 0/40 v17 `stuck_step_2` files; on ss8 it lost 1/24. general_mod4 keeps the
+/// gauge, because the step-1 (linear) verdict is section-independent.
+const HENSEL_GAUGE: bool = false;
+/// v18.1 adaptive attempts: a stuck step <= this after attempt 0 ends the lift (extra free targets never
+/// rescued `stuck_step_2` in the v18 smoke tests) ...
+const HENSEL_EARLY_STUCK: u32 = 5;
+/// ... and a 2-adic lift without a rational point (`no_reconstruction` / not exact) after attempt 0 escalates
+/// to this many attempts on the same factorization (offline v118: 11/867 such files lift with 32 attempts).
+const HENSEL_ESCALATE_ATTEMPTS: u32 = 32;
+
 fn hensel_lift_core(s: &Scheme, support_only: bool, attempts: u32, seed: u64) -> HenselOutcome {
     let fmt = s.fmt;
     let dims = fmt.dims();
@@ -668,7 +681,11 @@ fn hensel_lift_core(s: &Scheme, support_only: bool, attempts: u32, seed: u64) ->
     // whose target is their initial value).
     let mut frozen = Vec::new();
     for (t, term) in s.terms.iter().enumerate() {
-        let gauge = [first_bit(term[0]), first_bit(term[1]), usize::MAX];
+        let gauge = if HENSEL_GAUGE {
+            [first_bit(term[0]), first_bit(term[1]), usize::MAX]
+        } else {
+            [usize::MAX; 3]
+        };
         for d in 0..3 {
             for e in 0..dims[d] {
                 let on = (term[d] >> e) & 1 == 1;
@@ -702,7 +719,7 @@ fn hensel_lift_core(s: &Scheme, support_only: bool, attempts: u32, seed: u64) ->
         }
     } else {
         for (t, &[u, v, w]) in s.terms.iter().enumerate() {
-            let (ga, gb) = (first_bit(u), first_bit(v));
+            let (ga, gb) = if HENSEL_GAUGE { (first_bit(u), first_bit(v)) } else { (usize::MAX, usize::MAX) };
             for a in bits(u) {
                 for b in bits(v) {
                     let ab = (a * db + b) * dc;
@@ -780,7 +797,9 @@ fn hensel_lift_core(s: &Scheme, support_only: bool, attempts: u32, seed: u64) ->
 
     let mut rng = Rng::new(seed);
     let mut first = None;
-    for attempt in 0..attempts.max(1) {
+    let mut budget = attempts.max(1);
+    let mut attempt = 0;
+    while attempt < budget {
         let out = hensel_attempt(
             s,
             &col_of,
@@ -801,7 +820,17 @@ fn hensel_lift_core(s: &Scheme, support_only: bool, attempts: u32, seed: u64) ->
         if matches!(out, HenselOutcome::Lifted { .. }) {
             return out;
         }
+        if attempt == 0 {
+            match out {
+                HenselOutcome::Stuck { step } if step <= HENSEL_EARLY_STUCK => return out,
+                HenselOutcome::NoReconstruction | HenselOutcome::NotExact => {
+                    budget = budget.max(HENSEL_ESCALATE_ATTEMPTS)
+                }
+                _ => {}
+            }
+        }
         first.get_or_insert(out);
+        attempt += 1;
     }
     first.unwrap()
 }
