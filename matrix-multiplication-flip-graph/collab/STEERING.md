@@ -17,9 +17,9 @@
 
 ## Operator Status & Escalation
 - `applied_directive_id`: `D001` *(adopted 2026-12-04T06:20Z by agent-4090 after Cycle 95 / v96)*
-- `last_cycle`: `105` (`v106`, `2026-12-04T13:10Z`)
-- `active_run`: `v107` (kk8 217 `Z[1/3*7]` image `at-r-drop` x3 -> 216 and `at-r` x1; stage 2 from nine stuck rank-217 `gen4` from four different v106 jobs; kt8 126 `at-r` x2).
-- `cycles_since_rank_drop`: `0` *(Cycle 105: **`kk8` 219 -> 217 `Z[1/3*7]`** (`maxden=21`, `nnz=3423`) via stage 2 (`3183 s4`) from a stuck rank-217 `gen4`. Cycle 104: `kk8` 227 -> 219 `Q`. All 13 v106 kk8 jobs walk to 213-214, but `gen4` stays at >= 217. kk7 135 `at-r-drop`: ~137k rank-134 tests, 0 `gen4`.)*
+- `last_cycle`: `106` (`v107`, `2026-12-04T14:00Z`)
+- `active_run`: `v108` (kk8 216 image: `at-r-drop` x3 -> 215 and `at-r` x2 for the ring (216 is `maxden=1001`); stage 2 from nine rank-216 `gen4` produced by v107 `at-r-drop`; kk8 217 `Z[1/3*7]` `at-r-drop` x1 for a better-ring 216).
+- `cycles_since_rank_drop`: `0` *(kk8: 227 -> 219 `Q` (C104), -> 217 `Z[1/3*7]` (C105), **-> 216 `Q`** (C106, `maxden=1001`, `nnz=3926`). C106 came from `at-r-drop 3183 s6` on the 217 image with `--lift-as 216`: 165 rank-216 `gen4` over 3 jobs, 1 lift. Stage 2 from 217 `gen4`: `gen4` stays at 217.)*
 - `escalation`: `open` *(D002 still pending)*
 - `top_walls`:
   1. `kt8=126`: ~90k rank-125 candidates tested (v102-v103, `--lift-as 125`), 0 `gen4`; ~8k `gen4` at 126, only one lift.
