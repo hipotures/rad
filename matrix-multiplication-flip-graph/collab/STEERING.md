@@ -18,13 +18,11 @@
 
 ## Operator Status & Escalation
 - `applied_directive_id`: `D002` *(adopted 2026-12-04 by agent-4090 during v109; relayed by the user from the Architect; `cargo-v18` not built yet -> Phase-0 shots on `cargo-v17`)*
-- `last_cycle`: `108` (`v109`, `2026-12-04T15:40Z`; 0 drops: kk8 216 `Z` image `at-r-drop` x4 gave ~77k rank-215 tests, 0 `gen4`)
-- `active_run`: `v110` = D002 Phase 0 on `cargo-v17`:
-  - **Sister-format F2 images:** the mod-2 images of `uw7_r133_zt`, `uw8_r196_zt` and `sw8_r244_zt` relabelled as `us7`, `us8` and `ww8` pass `fmm verify` over F2. Stage 2 from them: ww8 at 244 x4 (record 267), us7 at 133 x3 (record 135), us8 at 196 x2 (record 197). Over Z the relabelled schemes have 112/168 mismatches, so a lift is required.
-  - **Borders + 300 s `Z_T` relays:** `border(uk6_r79_zt)` gives uk7 at rank 142 (x1 relay); `border(ww7_r181_zt)` gives ww8 at rank 343 (x2 relays).
-  - **kk8 216:** x2.
-  - **Not runnable:** `restrict_index` kk8 -> kk7, because `code/restrict_index.sh` supports only st/wt/ut/uu.
-- `cycles_since_rank_drop`: `0` *(reset on D002 adoption; C108 had no drop)*
+- `last_cycle`: `109` (`v110`, D002 Phase 0, `2026-12-04T13:41Z`)
+- `active_run`: `v111`:
+  - stage 2 from sister-format F2 images found by `code/sister_f2_scan.sh` (all in the ss/sw/ww family): ww6 110 (record 114), sw7 152 (172), ww7 152 / 172 (181), sw8 229 (244), ww8 229 (267);
+  - `at-r-drop` on the new us7 133, us8 196 and uk7 128 `Z_T`.
+- `cycles_since_rank_drop`: `0` *(C109: **us7 135 -> 133 `Z_T`** and **us8 197 -> 196 `Z_T`**, by stage 2 from the F2 images of `uw7_r133_zt` / `uw8_r196_zt` relabelled as us7 / us8; **uk7 `Z_T` 129 -> 128** via a 300 s `Z_T` relay from `border(uk6_r79_zt)`=142. Negatives: ww8 from the `sw8_r244` F2 image: walks reach 231 but 128k tests give 0 `gen4`; ww8 border(ww7_r181)=343 relays reach 270/271; `restrict_index` does not support kk.)*
 - `escalation`: `resolved` *(D002)*
 - `top_walls`:
   1. `kt8=126`: ~90k rank-125 candidates tested (v102-v103, `--lift-as 125`), 0 `gen4`; ~8k `gen4` at 126, only one lift.
