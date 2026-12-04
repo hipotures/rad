@@ -10,6 +10,7 @@
 //! 4. Multi-precision rational reconstruction via the Euclidean algorithm (`3^24..3^16`) and
 //!    term-first exact Q verification of the Brent equations in `i128`.
 
+use crate::rng::Rng;
 use crate::scheme::{Ring, Scheme, zt};
 
 #[derive(Clone, Debug, Default)]
@@ -186,12 +187,18 @@ pub fn verify_rational(s: &Scheme, q: &[[Vec<(i64, i64)>; 3]]) -> bool {
 /// full-Jacobian 3-adic Hensel (`support_only = false`) whenever support-preserving fails or does
 /// not reconstruct (recovering schemes containing factor-of-3 entries like `+-3` or `+-3/2`).
 pub fn f3_support_lift(s: &Scheme) -> F3LiftResult {
-    let mut best = f3_lift_core(s, [2, 0, 1], true);
+    f3_support_lift_attempts(s, 1)
+}
+
+/// v18: [`f3_support_lift`] with `attempts` 3-adic Hensel tries per factorization (attempt 0 keeps the
+/// free variables at their F3 values, later attempts give free support entries a random small target).
+pub fn f3_support_lift_attempts(s: &Scheme, attempts: u32) -> F3LiftResult {
+    let mut best = f3_lift_core(s, [2, 0, 1], true, attempts);
     if best.rational.is_some() {
         return best;
     }
     if best.supp_mod9 && (best.recon_fails > 0 || best.verify_failed) {
-        let alt = f3_lift_core(s, [0, 1, 2], true);
+        let alt = f3_lift_core(s, [0, 1, 2], true, attempts);
         if alt.rational.is_some() {
             return alt;
         }
@@ -202,8 +209,9 @@ pub fn f3_support_lift(s: &Scheme) -> F3LiftResult {
     // Full-Jacobian fallback: bounded by variable count so large n=9..10 schemes stay light on RAM.
     let [da, db, dc] = s.fmt.dims();
     let full_vars = s.rank() * (da + db + dc);
-    if full_vars <= 20_000 {
-        let full = f3_lift_core(s, [2, 0, 1], false);
+    // v18: 20_000 -> 45_000 so the full-Jacobian fallback also covers n = 8 (24k-34k unknowns).
+    if full_vars <= 45_000 {
+        let full = f3_lift_core(s, [2, 0, 1], false, attempts);
         if full.rational.is_some() {
             return full;
         }
@@ -216,7 +224,7 @@ pub fn f3_support_lift(s: &Scheme) -> F3LiftResult {
             }
             // Also try A-first ordering on full Jacobian if C-first reached mod 3^24 without recon.
             if full.recon_fails > 0 || full.verify_failed {
-                let full_alt = f3_lift_core(s, [0, 1, 2], false);
+                let full_alt = f3_lift_core(s, [0, 1, 2], false, attempts);
                 if full_alt.rational.is_some() {
                     return full_alt;
                 }
@@ -228,11 +236,16 @@ pub fn f3_support_lift(s: &Scheme) -> F3LiftResult {
 
 /// Explicit full-Jacobian 3-adic Hensel lift (public entry point for tests / offline tools).
 pub fn f3_full_lift(s: &Scheme) -> F3LiftResult {
-    let r = f3_lift_core(s, [2, 0, 1], false);
+    f3_full_lift_attempts(s, 1)
+}
+
+/// v18: [`f3_full_lift`] with `attempts` Hensel tries per factorization.
+pub fn f3_full_lift_attempts(s: &Scheme, attempts: u32) -> F3LiftResult {
+    let r = f3_lift_core(s, [2, 0, 1], false, attempts);
     if r.rational.is_some() || !r.full_mod9 {
         return r;
     }
-    let alt = f3_lift_core(s, [0, 1, 2], false);
+    let alt = f3_lift_core(s, [0, 1, 2], false, attempts);
     if alt.rational.is_some() { alt } else { r }
 }
 
@@ -297,7 +310,7 @@ fn sub_mod3(x: u8, y: u8) -> u8 {
     if x >= y { x - y } else { x + 3 - y }
 }
 
-fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool) -> F3LiftResult {
+fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32) -> F3LiftResult {
     debug_assert_eq!(s.ring, Ring::F3);
     let mut out = F3LiftResult::default();
     if s.residual_z() == 0 {
@@ -652,131 +665,176 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool) -> F3LiftResu
         out.full_mod9 = true;
     }
 
-    // Hensel lift mod 3 -> 3^24 using sparse forward tape + back-substitution.
-    let mut modulus: i128 = 3;
-    let max_steps: u32 = 23; // 3^24 = 282_429_536_481 (balanced |v| <= 1.41e11, safe in i128)
-    let mut rhs = vec![0u8; nrows];
-    let mut dv = vec![0u8; n];
+    // v18 multi-attempt: the factorization above is reused; every attempt restarts from the F3 values.
+    // Attempt 0 keeps the free variables at their F3 values (digit 0 at every step). Attempt >= 1 gives
+    // each free support entry a random small target congruent mod 3 (1 <-> -2, -1 <-> 2), entered as
+    // its step-1 digit; free entries off the support stay 0.
+    let free_cols: Vec<usize> = {
+        let mut is_piv = vec![false; n];
+        for &(pc, _) in &pivot_order {
+            is_piv[pc] = true;
+        }
+        (0..n).filter(|&c| !is_piv[c]).collect()
+    };
+    let (a_init, b_init, c_init, sum_init) = (a.clone(), b.clone(), c.clone(), sum.clone());
+    let mut rng = Rng::new(s.fingerprint() ^ 0xf3f3_0000);
+    let mut best_recon_fails = usize::MAX;
+    'att: for attempt in 0..attempts.max(1) {
+        if attempt > 0 {
+            a.copy_from_slice(&a_init);
+            b.copy_from_slice(&b_init);
+            c.copy_from_slice(&c_init);
+            sum.copy_from_slice(&sum_init);
+        }
+        let free_digit: Vec<u8> = free_cols
+            .iter()
+            .map(|&f| {
+                if attempt == 0 || !rng.coin() {
+                    return 0u8;
+                }
+                let (mode, entry, tt) = vars[f];
+                let v0 = match mode {
+                    0 => a_init[entry * r + tt],
+                    1 => b_init[entry * r + tt],
+                    _ => c_init[entry * r + tt],
+                };
+                // v0 = 1 -> target -2 (digit -1, encoded 2); v0 = -1 -> target 2 (digit +1); v0 = 0 -> 0
+                match v0.rem_euclid(3) {
+                    1 => 2u8,
+                    2 => 1u8,
+                    _ => 0u8,
+                }
+            })
+            .collect();
+        // Hensel lift mod 3 -> 3^24 using sparse forward tape + back-substitution.
+        let mut modulus: i128 = 3;
+        let max_steps: u32 = 23; // 3^24 = 282_429_536_481 (balanced |v| <= 1.41e11, safe in i128)
+        let mut rhs = vec![0u8; nrows];
+        let mut dv = vec![0u8; n];
 
-    for step in 1..=max_steps {
-        if step > 1 {
-            compute_residual_term_first(r, da, db, dc, &a, &b, &c, &targets, &mut sum, &mut ia, &mut ib, &mut ic);
-        }
-        // Early stop if exact Z already reached!
-        if sum.iter().all(|&v| v == 0) {
-            out.lifted_steps = max_steps;
-            break;
-        }
-        for &pos in &zero_pos {
-            if (-(sum[pos] / modulus)).rem_euclid(3) != 0 {
-                return out;
+        for step in 1..=max_steps {
+            if step > 1 {
+                compute_residual_term_first(r, da, db, dc, &a, &b, &c, &targets, &mut sum, &mut ia, &mut ib, &mut ic);
             }
-        }
-        for (row_id, &pos) in active_pos.iter().enumerate() {
-            rhs[row_id] = (-(sum[pos] / modulus)).rem_euclid(3) as u8;
-        }
-        for &op in &ops {
-            let tag = op >> 62;
-            let dst = ((op >> 31) & 0x7fff_ffff) as usize;
-            let src = (op & 0x7fff_ffff) as usize;
-            match tag {
-                0 => {
-                    let v = rhs[dst];
-                    if v != 0 { rhs[dst] = 3 - v; }
-                }
-                1 => {
-                    let v = rhs[src];
-                    if v != 0 { rhs[dst] = sub_mod3(rhs[dst], v); }
-                }
-                _ => {
-                    let v = rhs[src];
-                    if v != 0 { rhs[dst] = add_mod3(rhs[dst], v); }
-                }
+            // Early stop if exact Z already reached!
+            if sum.iter().all(|&v| v == 0) {
+                out.lifted_steps = max_steps;
+                break;
             }
-        }
-        if check_rows.iter().any(|&id| rhs[id] != 0) {
-            return out;
-        }
-        dv.fill(0);
-        for &(pcol, row_id) in pivot_order.iter().rev() {
-            let mut v = rhs[row_id];
-            if let Some((_, tail)) = &pivots[pcol] {
-                for &(c_idx, pv) in tail {
-                    let dc_ = dv[c_idx];
-                    if dc_ != 0 {
-                        // v -= pv * dc_ (mod 3)
-                        let prod = if pv == dc_ { 1u8 } else { 2u8 };
-                        v = sub_mod3(v, prod);
+            if zero_pos.iter().any(|&pos| (-(sum[pos] / modulus)).rem_euclid(3) != 0) {
+                continue 'att;
+            }
+            for (row_id, &pos) in active_pos.iter().enumerate() {
+                rhs[row_id] = (-(sum[pos] / modulus)).rem_euclid(3) as u8;
+            }
+            for &op in &ops {
+                let tag = op >> 62;
+                let dst = ((op >> 31) & 0x7fff_ffff) as usize;
+                let src = (op & 0x7fff_ffff) as usize;
+                match tag {
+                    0 => {
+                        let v = rhs[dst];
+                        if v != 0 { rhs[dst] = 3 - v; }
+                    }
+                    1 => {
+                        let v = rhs[src];
+                        if v != 0 { rhs[dst] = sub_mod3(rhs[dst], v); }
+                    }
+                    _ => {
+                        let v = rhs[src];
+                        if v != 0 { rhs[dst] = add_mod3(rhs[dst], v); }
                     }
                 }
             }
-            dv[pcol] = v;
-        }
-        let next_mod = modulus * 3;
-        for &(pcol, _) in &pivot_order {
-            let d = match dv[pcol] {
-                0 => continue,
-                1 => 1i128,
-                _ => -1i128,
-            };
-            let (mode, entry, t) = vars[pcol];
-            match mode {
-                0 => a[entry * r + t] = balanced(a[entry * r + t] + modulus * d, next_mod),
-                1 => b[entry * r + t] = balanced(b[entry * r + t] + modulus * d, next_mod),
-                _ => c[entry * r + t] = balanced(c[entry * r + t] + modulus * d, next_mod),
+            if check_rows.iter().any(|&id| rhs[id] != 0) {
+                continue 'att;
             }
+            dv.fill(0);
+            if step == 1 {
+                for (&f, &dg) in free_cols.iter().zip(&free_digit) {
+                    dv[f] = dg;
+                }
+            }
+            for &(pcol, row_id) in pivot_order.iter().rev() {
+                let mut v = rhs[row_id];
+                if let Some((_, tail)) = &pivots[pcol] {
+                    for &(c_idx, pv) in tail {
+                        let dc_ = dv[c_idx];
+                        if dc_ != 0 {
+                            // v -= pv * dc_ (mod 3)
+                            let prod = if pv == dc_ { 1u8 } else { 2u8 };
+                            v = sub_mod3(v, prod);
+                        }
+                    }
+                }
+                dv[pcol] = v;
+            }
+            let next_mod = modulus * 3;
+            for pcol in pivot_order.iter().map(|&(pc, _)| pc).chain(if step == 1 { free_cols.clone() } else { Vec::new() }) {
+                let d = match dv[pcol] {
+                    0 => continue,
+                    1 => 1i128,
+                    _ => -1i128,
+                };
+                let (mode, entry, t) = vars[pcol];
+                match mode {
+                    0 => a[entry * r + t] = balanced(a[entry * r + t] + modulus * d, next_mod),
+                    1 => b[entry * r + t] = balanced(b[entry * r + t] + modulus * d, next_mod),
+                    _ => c[entry * r + t] = balanced(c[entry * r + t] + modulus * d, next_mod),
+                }
+            }
+            modulus = next_mod;
+            out.lifted_steps = out.lifted_steps.max(step);
         }
-        modulus = next_mod;
-        out.lifted_steps = step;
-    }
 
-    // Multi-precision rational reconstruction (`modulus`, `modulus/9`, `modulus/81`, ...) so
-    // top-digit boundary perturbations never hide an exact rational solution.
-    let mut recon_mod = modulus;
-    let mut best_recon_fails = usize::MAX;
-    for _attempt in 0..5 {
-        if recon_mod < 3i128.pow(12) {
-            break;
-        }
-        let mut q_terms = Vec::with_capacity(r);
-        let mut max_den = 1i64;
-        let mut recon_fails = 0usize;
-        for t in 0..r {
-            let mut va = Vec::with_capacity(da);
-            let mut vb = Vec::with_capacity(db);
-            let mut vc = Vec::with_capacity(dc);
-            for i in 0..da {
-                match rat_recon(a[i * r + t], recon_mod) {
-                    Some((p, q)) => { max_den = max_den.max(q); va.push((p, q)); }
-                    None => { recon_fails += 1; va.push((0, 1)); }
+        // Multi-precision rational reconstruction (`modulus`, `modulus/9`, `modulus/81`, ...) so
+        // top-digit boundary perturbations never hide an exact rational solution.
+        let mut recon_mod = modulus;
+        for _attempt in 0..5 {
+            if recon_mod < 3i128.pow(12) {
+                break;
+            }
+            let mut q_terms = Vec::with_capacity(r);
+            let mut max_den = 1i64;
+            let mut recon_fails = 0usize;
+            for t in 0..r {
+                let mut va = Vec::with_capacity(da);
+                let mut vb = Vec::with_capacity(db);
+                let mut vc = Vec::with_capacity(dc);
+                for i in 0..da {
+                    match rat_recon(a[i * r + t], recon_mod) {
+                        Some((p, q)) => { max_den = max_den.max(q); va.push((p, q)); }
+                        None => { recon_fails += 1; va.push((0, 1)); }
+                    }
+                }
+                for j in 0..db {
+                    match rat_recon(b[j * r + t], recon_mod) {
+                        Some((p, q)) => { max_den = max_den.max(q); vb.push((p, q)); }
+                        None => { recon_fails += 1; vb.push((0, 1)); }
+                    }
+                }
+                for k in 0..dc {
+                    match rat_recon(c[k * r + t], recon_mod) {
+                        Some((p, q)) => { max_den = max_den.max(q); vc.push((p, q)); }
+                        None => { recon_fails += 1; vc.push((0, 1)); }
+                    }
+                }
+                q_terms.push([va, vb, vc]);
+            }
+            best_recon_fails = best_recon_fails.min(recon_fails);
+            let _ = attempt;
+            if recon_fails == 0 {
+                if verify_rational(s, &q_terms) {
+                    out.recon_fails = 0;
+                    out.max_den = max_den;
+                    out.rational = Some(q_terms);
+                    return out;
+                } else {
+                    out.verify_failed = true;
                 }
             }
-            for j in 0..db {
-                match rat_recon(b[j * r + t], recon_mod) {
-                    Some((p, q)) => { max_den = max_den.max(q); vb.push((p, q)); }
-                    None => { recon_fails += 1; vb.push((0, 1)); }
-                }
-            }
-            for k in 0..dc {
-                match rat_recon(c[k * r + t], recon_mod) {
-                    Some((p, q)) => { max_den = max_den.max(q); vc.push((p, q)); }
-                    None => { recon_fails += 1; vc.push((0, 1)); }
-                }
-            }
-            q_terms.push([va, vb, vc]);
+            recon_mod /= 9;
         }
-        best_recon_fails = best_recon_fails.min(recon_fails);
-        if recon_fails == 0 {
-            if verify_rational(s, &q_terms) {
-                out.recon_fails = 0;
-                out.max_den = max_den;
-                out.rational = Some(q_terms);
-                return out;
-            } else {
-                out.verify_failed = true;
-            }
-        }
-        recon_mod /= 9;
     }
     out.recon_fails = best_recon_fails;
     out

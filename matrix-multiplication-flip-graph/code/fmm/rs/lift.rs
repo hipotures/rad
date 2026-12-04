@@ -435,6 +435,9 @@ pub fn general_mod4(s: &Scheme) -> bool {
     let mut count = vec![0i32; positions];
     let mut row_vars: Vec<Vec<usize>> = vec![Vec::new(); positions];
     for (t, &[u, v, w]) in s.terms.iter().enumerate() {
+        // v18 2R scaling gauge: (a, b, c) -> (la, mb, c / (lm)) with 2-adic units l, m normalizes the
+        // first nonzero A and B entry of every term to 1, so those unknowns are frozen (no columns).
+        let (ga, gb) = (first_bit(u), first_bit(v));
         for a in bits(u) {
             for b in bits(v) {
                 let ab = (a * db + b) * dc;
@@ -447,14 +450,18 @@ pub fn general_mod4(s: &Scheme) -> bool {
             }
             for c in bits(w) {
                 for b in 0..db {
-                    row_vars[(a * db + b) * dc + c].push(col(t, 1, b));
+                    if b != gb {
+                        row_vars[(a * db + b) * dc + c].push(col(t, 1, b));
+                    }
                 }
             }
         }
         for b in bits(v) {
             for c in bits(w) {
                 for a in 0..da {
-                    row_vars[(a * db + b) * dc + c].push(col(t, 0, a));
+                    if a != ga {
+                        row_vars[(a * db + b) * dc + c].push(col(t, 0, a));
+                    }
                 }
             }
         }
@@ -505,6 +512,15 @@ pub fn hensel_rational(s: &Scheme, attempts: u32, seed: u64) -> HenselOutcome {
 /// lift on the exact same support.
 pub fn hensel_support_rational(s: &Scheme, attempts: u32, seed: u64) -> HenselOutcome {
     hensel_lift_core(s, true, attempts, seed)
+}
+
+/// v18 single pass: one gauged full-Jacobian factorization gives both the general mod-4 verdict (the
+/// step-1 system of the Hensel lift is exactly the mod-4 test) and `attempts` Hensel lifts on it.
+/// Returns `(general_mod4, outcome)`.
+pub fn general_mod4_and_hensel(s: &Scheme, attempts: u32, seed: u64) -> (bool, HenselOutcome) {
+    let out = hensel_lift_core(s, false, attempts, seed);
+    let gen4 = !matches!(out, HenselOutcome::Stuck { step: 1 });
+    (gen4, out)
 }
 
 enum PivotMask {
@@ -647,13 +663,19 @@ fn hensel_lift_core(s: &Scheme, support_only: bool, attempts: u32, seed: u64) ->
     let mut col_of = vec![usize::MAX; r * width];
     let mut n = 0usize;
     let mut init_one = Vec::new();
+    // v18 2R scaling gauge (full system only): the first nonzero A and B entry of every term is frozen
+    // at 1. Frozen columns keep their value (they never enter a Jacobian row, so they are free columns
+    // whose target is their initial value).
+    let mut frozen = Vec::new();
     for (t, term) in s.terms.iter().enumerate() {
+        let gauge = [first_bit(term[0]), first_bit(term[1]), usize::MAX];
         for d in 0..3 {
             for e in 0..dims[d] {
                 let on = (term[d] >> e) & 1 == 1;
                 if !support_only || on {
                     col_of[t * width + off[d] + e] = n;
                     init_one.push(on);
+                    frozen.push(!support_only && e == gauge[d]);
                     n += 1;
                 }
             }
@@ -680,6 +702,7 @@ fn hensel_lift_core(s: &Scheme, support_only: bool, attempts: u32, seed: u64) ->
         }
     } else {
         for (t, &[u, v, w]) in s.terms.iter().enumerate() {
+            let (ga, gb) = (first_bit(u), first_bit(v));
             for a in bits(u) {
                 for b in bits(v) {
                     let ab = (a * db + b) * dc;
@@ -689,14 +712,18 @@ fn hensel_lift_core(s: &Scheme, support_only: bool, attempts: u32, seed: u64) ->
                 }
                 for c in bits(w) {
                     for b in 0..db {
-                        row_vars[(a * db + b) * dc + c].push(col_of[t * width + off[1] + b]);
+                        if b != gb {
+                            row_vars[(a * db + b) * dc + c].push(col_of[t * width + off[1] + b]);
+                        }
                     }
                 }
             }
             for b in bits(v) {
                 for c in bits(w) {
                     for a in 0..da {
-                        row_vars[(a * db + b) * dc + c].push(col_of[t * width + off[0] + a]);
+                        if a != ga {
+                            row_vars[(a * db + b) * dc + c].push(col_of[t * width + off[0] + a]);
+                        }
                     }
                 }
             }
@@ -758,6 +785,7 @@ fn hensel_lift_core(s: &Scheme, support_only: bool, attempts: u32, seed: u64) ->
             s,
             &col_of,
             &init_one,
+            &frozen,
             &active_pos,
             &zero_pos,
             &targets,
@@ -767,7 +795,7 @@ fn hensel_lift_core(s: &Scheme, support_only: bool, attempts: u32, seed: u64) ->
             &check_rows,
             &ops,
             nrows,
-            attempt > 0,
+            attempt,
             &mut rng,
         );
         if matches!(out, HenselOutcome::Lifted { .. }) {
@@ -783,6 +811,7 @@ fn hensel_attempt(
     s: &Scheme,
     col_of: &[usize],
     init_one: &[bool],
+    frozen: &[bool],
     active_pos: &[usize],
     zero_pos: &[usize],
     targets: &[i32],
@@ -792,7 +821,7 @@ fn hensel_attempt(
     check_rows: &[usize],
     ops: &[(u32, u32)],
     nrows: usize,
-    randomize_first_step: bool,
+    attempt: u32,
     rng: &mut Rng,
 ) -> HenselOutcome {
     let fmt = s.fmt;
@@ -806,6 +835,17 @@ fn hensel_attempt(
     let positions = da * db * dc;
 
     let mut x: Vec<u64> = init_one.iter().map(|&on| if on { 1u64 } else { 0u64 }).collect();
+    // v18 small-integer targets for the free variables (2-adic values, x[f] is driven to them bit by bit):
+    // attempt 0 keeps the F2 values (0/1), attempt 1 puts -1 on every free support entry, attempt >= 2
+    // random -1/+1 on the free support; 0 off the support; frozen gauge entries stay 1.
+    let mut free_target: Vec<u64> = x.clone();
+    if attempt >= 1 {
+        for &f in free {
+            if init_one[f] && !frozen[f] {
+                free_target[f] = if attempt == 1 || rng.coin() { u64::MAX } else { 1 };
+            }
+        }
+    }
     let mut sum = vec![0u64; positions];
     let mut ia: Vec<(usize, u64)> = Vec::with_capacity(da);
     let mut ib: Vec<(usize, u64)> = Vec::with_capacity(db);
@@ -884,12 +924,10 @@ fn hensel_attempt(
         }
         d.fill(false);
         d_bits.fill(0);
-        if randomize_first_step && k == 1 {
-            for &f in free {
-                if rng.coin() {
-                    d[f] = true;
-                    d_bits[f >> 6] |= 1u64 << (f & 63);
-                }
+        for &f in free {
+            if (free_target[f].wrapping_sub(x[f]) >> k) & 1 == 1 {
+                d[f] = true;
+                d_bits[f >> 6] |= 1u64 << (f & 63);
             }
         }
         for &(col, row_idx) in pivot_order.iter().rev() {
@@ -1852,6 +1890,11 @@ pub fn hensel_quad_lift(
         }
     }
     (best_outcome.unwrap_or(HenselOutcome::Stuck { step: 1 }), diag)
+}
+
+/// Index of the lowest set bit (usize::MAX for 0): the frozen entry of the 2R scaling gauge.
+fn first_bit(m: u64) -> usize {
+    if m == 0 { usize::MAX } else { m.trailing_zeros() as usize }
 }
 
 fn bits(mut m: u64) -> impl Iterator<Item = usize> {

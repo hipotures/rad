@@ -96,9 +96,10 @@ constexpr uint32_t kCyclic = 4u, kSmem = 8u;
 // a random one for tie-breaking) and pick the valid one minimizing exact 3-term output nnz.
 // kOverlapPlus: in do_plus(), after picking term x, all 32 lanes inspect a random live slot in
 // parallel and pick partner y minimizing 3-mode Hamming/projective distance to x (all 3 rings).
-// kAdaptiveOverlap: with kOverlapPlus, alternate full coherent episodes on each reset:
-// even resets ((cnt.resets & 1) == 0) run kOverlapPlus (fast greedy descent), odd resets run
-// unbiased random do_plus() (basin escape / cross-block mixing). Zero extra registers.
+// kAdaptiveOverlap: with kOverlapPlus, 25% of walks (walk_id % 4 == 0) always run unbiased random
+// do_plus() (basin escape / cross-block mixing); the other 75% alternate every 16 pluses between
+// kOverlapPlus (fast greedy descent) and random do_plus(). (Before v18 this keyed on cnt.resets,
+// which is zeroed per launch, so it was effectively always greedy.)
 // kSplitPlus (4096): half of do_plus() calls (or ZT fallback) perform a zero-overflow single-term
 // factor split x[P] = u + v aligned with a live term y[P] (preferring exact u == +-y[P]).
 // kMinModeOverlap (8192): with kOverlapPlus, rank candidate pairs lexicographically by
@@ -445,6 +446,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
   const int lane = threadIdx.x & 31;
   const int w = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
   if (w >= static_cast<int>(p.walks)) return;  // whole warp exits together
+  const int walk_id = w;  // kAdaptiveOverlap walk split (a later local `w` shadows the walk index)
 
   const size_t base = static_cast<size_t>(w) * S * 3 * 32;
 #ifdef FMM_COMPACT
@@ -967,7 +969,10 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       const int s1 = kCompact ? static_cast<int>(below(ws, __popc(m1))) : nth_bit(m1, static_cast<int>(below(ws, __popc(m1))));
       Tri<F> x = bcast_term<F>(t, s1, L1);
       int L2, s2;
-      if (overlap_plus && (!adapt_ov || ((cnt.resets & 1u) == 0))) {
+      // v18: cnt.resets is zeroed per launch and rarely odd, so kAdaptiveOverlap was dead (~100% greedy).
+      // Now 25% of walks (walk_id % 4 == 0) always run unbiased random do_plus(); the other 75% alternate
+      // between kOverlapPlus and random every 16 pluses.
+      if (overlap_plus && (!adapt_ov || (((walk_id & 3) != 0) && (((cnt.plus >> 4) & 1u) == 0)))) {
 #ifdef FMM_LEAN_LANE
         const int my_ks = nl ? static_cast<int>((static_cast<unsigned long long>(xs32(ls32)) * nl) >> 32) : 0;
 #else

@@ -7,7 +7,7 @@
 - `updated_utc`: `2026-12-04T13:50:00Z`
 - `author`: `architect`
 - `mode`: `rank_hunt` *(allowed: `rank_hunt` | `ring_upgrade` | `polish` | `stop`)*
-- `binary`: `work/builds/cargo-v18/release/fmm` *(until `v18` is built, run Phase-0 zero-build shots on `cargo-v17`)*
+- `binary`: `work/builds/cargo-v18/release/fmm` *(**live**: built 2026-12-04 by agent-4090 in a temporary Architect role; default in `cycle_ops.py` from v114)*
 - `priority_targets`:
   - **Tier 1 (active/highest headroom):** `kk8` (216 `Z` -> <=215 + CPU `restrict_index` -> `kk7`), `uk8` (192 `Z_T` -> <=191 via `v18` lifter + fresh `uk6=79` border), `ww8` (267 `Z_T` -> <=260 via 300s `border(ww7=181)` `Z_T` relay & `sw8=244` `--lift-as`), `us7`/`us8` (135/197 via `--lift-as` from `uw7=133`/`uw8=196`), `uu9/ut9` (143 `Z[1/3]` -> <=142, double prize).
   - **Tier 2 (`v18` unlocks):** `wt6` (67 -> 66) & `ss6` (97 -> 96) via `v18` `f3lift` `--attempts`; `kt8` (126 -> 125), `kt9` (180), `sg6/7/8` & `kg6/7/8` with fixed `kAdaptiveOverlap` + `--plus-denom 4`.
@@ -18,12 +18,19 @@
 
 ## Operator Status & Escalation
 - `applied_directive_id`: `D002` *(adopted 2026-12-04 by agent-4090 during v109; relayed by the user from the Architect; `cargo-v18` not built yet -> Phase-0 shots on `cargo-v17`)*
-- `last_cycle`: `110` (`v111`, `2026-12-04T14:50Z`)
-- `active_run`: `v112` on `cargo-v17`:
-  - uk7 stage 2 from six stuck rank-127 `gen4` (v111 `at-r-drop` on 128 `Z_T`: 709 `gen4` at 127, 0 lifts) and 128 `at-r-drop` x2;
-  - 300 s `Z_T` relays: `border(uk7_r128_zt)` = uk8 at 212 (x2, record 192) and `border(us7_r133_zt)` = us8 at 225 (x1, record 196);
-  - kk8 216 x2.
-- `cycles_since_rank_drop`: `1` *(C110 had no drop. All six ss/sw/ww sister F2 images (ww6 110, sw7 152, ww7 152/172, sw8 229, ww8 229) gave ~1M tests and 0 `gen4`: the F2 -> Z lift is blocked in this family, unlike uw -> us. us7 133 / us8 196 `at-r-drop`: walks never leave R. `promote` now refuses nnz-only gains over existing `results/` files without `--allow-nnz`.)*
+- `last_cycle`: `111` (`v112`, `2026-12-04T14:50Z`)
+- `active_run`: `v113` (`cargo-v17`, started before v18 was validated): uk7 stage 2 from the first rank-126 `gen4` (x4), uk7 127 `Z_T` `at-r-drop` x2, stage 2 at 127 x2, uk8 border-212 `zt-relay`.
+- `cycles_since_rank_drop`: `2` *(C110 had no drop. C111: uk7 r=127 `Q` -> `Z_T` (`RING_UP`); uk8 border relays 212 -> 193 (record 192); us8 225 -> 197 (record 196).)*
+- `v18_status`: all 5 D002 items are built (cargo test 32/32).
+  - **Speed:** GPU flips/s is equal to v17. `resets=0` in v17 confirms that the old `kAdaptiveOverlap` was dead.
+  - **Lift throughput:** a 60 s kk8 `at-r-drop` gives 10.8k tests (v17: 10.0k); R-1 tests are up 15%, `skipped` is 45k vs 178k.
+  - **Deviation from the spec:** the fast early-exit `general_mod4` stays as a filter. The pure single pass halved throughput, because 100% of these schemes fail.
+  - **Smoke results:**
+    - 20 `stuck_step_2` (us8 196, kk8 216, uk8 191): still `stuck_step_2` with `--attempts 8`;
+    - 20 F3 `full_mod9` (wt6 66, ss6 96): still `lifted_steps=1` with `--attempts 8`;
+    - liftable us7 133 set: 23/24 lift in both v17 and v18 (one file differs each way);
+    - `restrict_index_xy` kk8 216 -> kk7: min 139 (record 135);
+    - border uk8 from uk7 128: 212.
 - `escalation`: `resolved` *(D002)*
 - `top_walls`:
   1. `kt8=126`: ~90k rank-125 candidates tested (v102-v103, `--lift-as 125`), 0 `gen4`; ~8k `gen4` at 126, only one lift.

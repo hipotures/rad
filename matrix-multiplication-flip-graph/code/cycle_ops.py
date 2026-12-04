@@ -32,7 +32,7 @@ ROOT = Path(__file__).resolve().parent.parent
 CATALOG_PATH = ROOT / "rank-catalog.json"
 RESULTS_DIR = ROOT / "runs/20261129T1003Z-structured-formats-n6/results"
 CYCLES_JSONL = ROOT / "collab/cycles.jsonl"
-DEFAULT_FMM = ROOT / "work/builds/cargo-v16/release/fmm"
+DEFAULT_FMM = ROOT / "work/builds/cargo-v18/release/fmm"
 
 RING_PRIO = {"Z_T": 0, "Z": 1, "Z[1/2]": 2, "Z[1/3]": 3}
 
@@ -418,7 +418,7 @@ def _parse_target_spec(
     mode = parts[3] if len(parts) >= 4 and parts[3] else default_mode
     flags = int(parts[4]) if len(parts) >= 5 and parts[4] else default_flags
     slack = int(parts[5]) if len(parts) >= 6 and parts[5] else default_slack
-    if mode not in ("sub1", "at-r", "at-r-drop", "stage2"):
+    if mode not in ("sub1", "at-r", "at-r-drop", "stage2", "zt-relay", "f3"):
         raise ValueError(f"Unsupported mode {mode!r} in {raw}")
     if mode == "stage2" and not start_override:
         raise ValueError(f"stage2 target requires :@<frontier_file>: {raw}")
@@ -433,6 +433,27 @@ def _parse_target_spec(
         "slack": slack,
         "start_override": start_override,
     }
+
+
+def _auto_walks(r: int, slack: int) -> int:
+    """v18 wave-matched walk count for an RTX 4090. Slots per lane follow fg_slots_for:
+    ceil((rank + slack + 1) / 32). 2048 walks fill only 0.57-0.80 of a wave at <= 6 slots."""
+    slots = -(-(r + slack + 1) // 32)
+    if slots <= 4:
+        return 3584
+    if slots <= 6:
+        return 3072
+    return 2048
+
+
+def _zt_record(fmt: str, fallback: int) -> int:
+    """Best Z_T rank of fmt from rank-catalog.json (fallback: best overall, then the given rank)."""
+    try:
+        op, n = parse_fmt(fmt)
+        e = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))["formats"][op][str(n)]
+        return int((e.get("best_zt") or e.get("best_overall") or {}).get("rank", fallback))
+    except Exception:  # noqa: BLE001
+        return fallback
 
 
 def cmd_launch(args: argparse.Namespace) -> int:
@@ -455,11 +476,23 @@ def cmd_launch(args: argparse.Namespace) -> int:
     for sp in specs:
         if sp["start_override"]:
             continue
-        key = (sp["fmt"], sp["r"])
+        if sp["mode"] == "zt-relay":
+            continue
+        key = (sp["fmt"], sp["r"], sp["mode"] == "f3")
         if key in seen_starts:
             continue
         seen_starts.add(key)
         f, r = sp["fmt"], sp["r"]
+        if sp["mode"] == "f3":
+            # F3 image of the record (a denominator divisible by 3 has no F3 image: the job is then skipped)
+            start_lines.append(
+                f'src="$RES/{f}_r{r}_zt.scheme.txt"; '
+                f'[[ -e "$src" ]] || src="$RES/{f}_r{r}_z.scheme.txt"; '
+                f'[[ -e "$src" ]] || src="$RES/{f}_r{r}_q.scheme.txt"; '
+                f'[[ -e "$DIR/starts/{f}_r{r}.f3.txt" ]] || q_to_f3 "$src" "$DIR/starts/{f}_r{r}.f3.txt" "{f}" "{f}_r{r}_f3" '
+                f'|| echo "[$(ts)] SKIP F3 start {f}_r{r} (no F3 image)"'
+            )
+            continue
         start_lines.append(
             f'src="$RES/{f}_r{r}_zt.scheme.txt"; '
             f'[[ -e "$src" ]] || src="$RES/{f}_r{r}_z.scheme.txt"; '
@@ -472,7 +505,33 @@ def cmd_launch(args: argparse.Namespace) -> int:
         op, f, n, r = sp["op"], sp["fmt"], sp["n"], sp["r"]
         mode, fl, sl = sp["mode"], sp["flags"], sp["slack"]
         seed = args.seed + idx
-        hmin = max(1, r - args.hmin_delta)
+        walks = args.walks or _auto_walks(r, sl)
+        # v18: at-r-drop only lifts R-1 (--lift-as), so ranks below R-2 are not harvested by default
+        hmin = max(1, r - (args.hmin_delta_drop if mode == "at-r-drop" else args.hmin_delta))
+        if mode == "zt-relay":
+            # fmt:n:r:zt-relay:flags:slack[:@start]; without @start the Z_T record file of rank r is used
+            sfile = sp["start_override"] or f"$RES/{f}_r{r}_zt.scheme.txt"
+            if not sfile.startswith(("/", "$")):
+                sfile = f"$ROOT/{sfile}"
+            win = _zt_record(f, r) - 1
+            jid = f"{idx:02d}_{f}_{r}_ztrelay_{fl}s{sl}"
+            job_lines.append(
+                f'run_zt_relay "{jid}" "{op}" "{n}" "{f}" "{sfile}" "{r}" "{fl}" "{walks}" "{sl}" 50000 '
+                f'"{args.relay_secs}" "{seed}" "{win}"'
+            )
+            continue
+        if mode == "f3":
+            # F3 search from the record image, harvesting R-1 (3-adic Hensel lift, F3 harvester)
+            sfile = sp["start_override"] or f"$DIR/starts/{f}_r{r}.f3.txt"
+            if not sfile.startswith(("/", "$")):
+                sfile = f"$ROOT/{sfile}"
+            jid = f"{idx:02d}_{f}_{r}_f3_{fl}s{sl}"
+            job_lines.append(
+                f'if [[ -e "{sfile}" ]]; then run_seeded_f3 "{jid}" "{op}" "{n}" "{f}" "{sfile}" "{r}" "{r - 1}" '
+                f'"{hmin}" "{fl}" "{walks}" "{sl}" "{args.secs}" "{seed}" "{args.threads}" "{r - 1}"; '
+                f'else echo "[$(ts)] SKIP {jid} (no F3 start)"; fi'
+            )
+            continue
         if mode == "sub1":
             harvest, hrank, win_thresh = r - 1, r - 1, r - 1
             mtag = "sub1"
@@ -499,7 +558,7 @@ def cmd_launch(args: argparse.Namespace) -> int:
         jid = f"{idx:02d}_{f}_{r}_{mtag}_{fl}s{sl}"
         job_lines.append(
             f'run_seeded_f2 "{jid}" "{op}" "{n}" "{f}" "{sfile}" '
-            f'"{r}" "{harvest}" "{hmin}" "{hrank}" "{fl}" "{args.walks}" '
+            f'"{r}" "{harvest}" "{hmin}" "{hrank}" "{fl}" "{walks}" '
             f'"{sl}" "{args.secs}" "{seed}" "{args.threads}" "{win_thresh}" "{extra}"'
         )
 
@@ -530,7 +589,10 @@ echo "[$(ts)] === CYCLE {args.cycle}/v{args.version} COMPLETE ==="
         os.chmod(script_path, 0o755)
         print(f"CREATED: {script_path.relative_to(ROOT)} ({len(specs)} targets, dir={run_dir_rel})")
 
-    timeout_s = args.timeout or max(1200, len(specs) * (args.secs + 75) + 900)
+    n_relay = sum(1 for sp in specs if sp["mode"] == "zt-relay")
+    timeout_s = args.timeout or max(
+        1200, (len(specs) - n_relay) * (args.secs + 75) + n_relay * (args.relay_secs + 30) + 900
+    )
     print(
         f"CMD: mkdir -p {run_dir_rel} && timeout {timeout_s} bash {script_path.relative_to(ROOT)} "
         f"> {run_dir_rel}/run.log 2>&1; python3 code/cycle_ops.py summary {run_dir_rel}"
@@ -572,12 +634,15 @@ def main() -> int:
     pl.add_argument(
         "--targets",
         required=True,
-        help="Comma-separated fmt:n:r[:mode[:flags[:slack[:@frontier_file]]]]",
+        help="Comma-separated fmt:n:r[:mode[:flags[:slack[:@frontier_file]]]]; modes: at-r, at-r-drop, sub1, "
+        "stage2 (needs @file), zt-relay (Z_T relay from the record or @file of rank r), f3 (F3 search, harvest R-1)",
     )
     pl.add_argument("--name", default="rank-hunt", help="Short run tag")
     pl.add_argument("--fmm", default=str(DEFAULT_FMM))
     pl.add_argument("--hmin-delta", type=int, default=13)
-    pl.add_argument("--walks", type=int, default=2048)
+    pl.add_argument("--hmin-delta-drop", type=int, default=2, help="hmin = R - this for at-r-drop (v18)")
+    pl.add_argument("--walks", type=int, default=0, help="0 = auto by slots (3584 / 3072 / 2048)")
+    pl.add_argument("--relay-secs", type=int, default=300, help="seconds per zt-relay job")
     pl.add_argument("--threads", type=int, default=12)
     pl.add_argument("--dry-run", action="store_true")
     pl.set_defaults(func=cmd_launch)

@@ -217,10 +217,14 @@ run_seeded_f2() {
   mkdir -p "$jdir"
   echo "[$(ts)] START $jid (seeded-f2 fmt=$fmt start=$start_rank harvest=$harvest hmin=$hmin hrank=$hrank flags=$flags walks=$walks slack=$slack secs=$secs seed=$seed thr=$thr extra=$extra)"
   local jline
+  # v18: cap the ternary lift budget for n >= 7 (one large-dim tern4 hit froze lift workers for +60-121 s
+  # after the GPU stopped in v108-v110); override with LIFT_BUDGET. PLUS_DENOM overrides --plus-denom 0.
+  local -a lb_args=()
+  if (( n >= 7 )); then lb_args=(--lift-budget "${LIFT_BUDGET:-65536}"); fi
   jline=$("$FMM" gpu \
     --ring f2 --start "$start_file" \
-    --harvest "$harvest" --harvest-min "$hmin" --hensel-rank "$hrank" $extra \
-    --lift-threads "$thr" --pool-delta 0 --plateau 100000 --plus-denom 0 \
+    --harvest "$harvest" --harvest-min "$hmin" --hensel-rank "$hrank" $extra "${lb_args[@]}" \
+    --lift-threads "$thr" --pool-delta 0 --plateau 100000 --plus-denom "${PLUS_DENOM:-0}" \
     --flags "$flags" --walks "$walks" --slack "$slack" \
     --seconds "$secs" --seed "$seed" --out "$jdir" \
     2> "$jdir/stderr.log" | tail -n 1 || true)

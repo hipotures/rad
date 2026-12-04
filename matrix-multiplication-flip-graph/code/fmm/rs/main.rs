@@ -28,6 +28,11 @@
 //!   workers (budget --lift-budget); one JSON line per scheme in OUT/lift.jsonl, lifts in OUT/lifted/.
 //!   --hensel-rank H: schemes of rank <= H that pass the general mod-4 test also get a full Hensel
 //!   lift with rational reconstruction (exact rational lifts written as OUT/lifted/*_q.txt).
+//!   v18: one gauged factorization serves the mod-4 test and the Hensel lift; --hensel-attempts N
+//!   (default 4) Hensel tries per factorization with free targets 0/1, -1, random -1/+1 (2-adic) and
+//!   the same count of 3-adic tries for F3 harvests. With --lift-as the harvest cap is the largest
+//!   lift-as rank (not --harvest), and the lift scheduler serves the highest non-empty rank on 50%
+//!   of picks. `fmm lift-f3 [--attempts N] [--out DIR] FILE...` (v18: --attempts).
 //!   --trace FILE: search-history JSONL for visualisation. One "start" line, then after every
 //!   launch a "d" line per walk whose best rank dropped (t, launch l, walk w, from, r, nnz of its
 //!   best scheme), a "c" line per pool copy (walk w restarted from walk src at rank r) and, for the
@@ -72,7 +77,8 @@ struct HarvestQueue {
 impl Harvester {
     const PER_RANK: usize = 4000;
 
-    fn new(dir: std::path::PathBuf, threads: usize, budget: u64, hensel_rank: usize, ternary_only: bool, lift_targets: Vec<(Format, usize)>) -> Self {
+    #[allow(clippy::too_many_arguments)]
+    fn new(dir: std::path::PathBuf, threads: usize, budget: u64, hensel_rank: usize, hensel_attempts: u32, ternary_only: bool, lift_targets: Vec<(Format, usize)>) -> Self {
         std::fs::create_dir_all(dir.join("lifted")).unwrap_or_else(|e| die(e.to_string()));
         std::fs::create_dir_all(dir.join("mod4")).unwrap_or_else(|e| die(e.to_string()));
         let log = Arc::new(Mutex::new(
@@ -99,13 +105,17 @@ impl Harvester {
                                     }
                                 }
                                 if let Some(min_r) = lowest_rank {
-                                    // Anti-starvation scheduler:
-                                    // - When draining on close or on even ticks (50%), always test the lowest rank.
+                                    // Anti-starvation scheduler (v18):
+                                    // - When draining on close, test the lowest rank (keep_rank semantics).
+                                    // - On even ticks (50%), test the highest non-empty bucket: with --lift-as R-1 this is the
+                                    //   R-1 frontier, which unliftable deep R-2..R-13 piles used to starve.
                                     // - On odd ticks (50%), round-robin across non-empty rank buckets, prioritizing
                                     //   buckets with empirical mod-4 passes (or still untested) so an unliftable
                                     //   bottom-rank F2 pile cannot starve liftable frontier ranks.
-                                    let chosen_rank = if q.closed || (q.pop_tick & 1) == 0 || q.buckets.len() == 1 {
+                                    let chosen_rank = if q.closed || q.buckets.len() == 1 {
                                         min_r
+                                    } else if (q.pop_tick & 1) == 0 {
+                                        *q.buckets.keys().next_back().unwrap()
                                     } else {
                                         let ranks: Vec<usize> = q.buckets.keys().copied().collect();
                                         let br = by_rank.lock().unwrap();
@@ -142,7 +152,7 @@ impl Harvester {
                         let fp = s.fingerprint();
                         let name = format!("{}_r{}_{fp:016x}", s.fmt, s.rank());
                         if s.ring == Ring::F3 {
-                            let r = fmm::f3lift::f3_support_lift(&s);
+                            let r = fmm::f3lift::f3_support_lift_attempts(&s, hensel_attempts);
                             let any_mod9 = r.supp_mod9 || r.full_mod9;
                             if any_mod9 {
                                 std::fs::write(dir.join("mod4").join(format!("{name}.scheme.txt")), s.to_text(&name, "fmm gpu f3 harvest"))
@@ -190,7 +200,7 @@ impl Harvester {
                             let (gen4, r, hj) = if ternary_only {
                                 let r = fmm::lift::ternary_lift(&s2, budget, fp);
                                 let hj = if r.mod4_consistent && r.lifted.is_none() && s2.rank() <= hensel_rank {
-                                    let h = hensel_json(&s2, Some(&dir.join("lifted")), &name2, true, 1);
+                                    let h = hensel_json(&s2, Some(&dir.join("lifted")), &name2, true, hensel_attempts);
                                     if h.starts_with("\"lifted") {
                                         eprintln!("[{t:9.3}s] RATIONAL LIFT (support): {name2} {h}");
                                     }
@@ -200,18 +210,39 @@ impl Harvester {
                                 };
                                 (r.mod4_consistent, r, hj)
                             } else {
-                                let gen4 = fmm::lift::general_mod4(&s2);
+                                // v18: the fast early-exit general mod-4 test (2R-gauged) filters first: almost all
+                                // harvested schemes fail it, and a full factorization per failure halved the lift
+                                // throughput in the smoke test (4.4k vs 10k tests / 60 s). Passing schemes of rank <=
+                                // hensel_rank get one gauged factorization with `hensel_attempts` Hensel lifts.
+                                let gen4_fast = fmm::lift::general_mod4(&s2);
+                                let (gen4, full) = if gen4_fast && s2.rank() <= hensel_rank {
+                                    let (g, h) = fmm::lift::general_mod4_and_hensel(&s2, hensel_attempts, fp);
+                                    (g, Some(h))
+                                } else {
+                                    (gen4_fast, None)
+                                };
                                 // A ternary lift is a special 2-adic lift (d = sign bits on the support, 0
                                 // elsewhere), so failing the general mod-4 test rules it out as well.
                                 let r = if gen4 { fmm::lift::ternary_lift(&s2, budget, fp) } else { fmm::lift::LiftReport::default() };
-                                let hj = if gen4 && s2.rank() <= hensel_rank {
-                                    let h = hensel_json(&s2, Some(&dir.join("lifted")), &name2, false, 1);
-                                    if h.starts_with("\"lifted") {
-                                        eprintln!("[{t:9.3}s] RATIONAL LIFT: {name2} {h}");
+                                let hj = match full {
+                                    Some(h) if gen4 => {
+                                        // The support-preserving lift (small denominators) is only tried when the
+                                        // support mod-4 test passed; otherwise the full-Jacobian outcome stands.
+                                        let h = if !matches!(h, fmm::lift::HenselOutcome::Lifted { .. }) && r.mod4_consistent {
+                                            match fmm::lift::hensel_support_rational(&s2, hensel_attempts, fp) {
+                                                ok @ fmm::lift::HenselOutcome::Lifted { .. } => ok,
+                                                _ => h,
+                                            }
+                                        } else {
+                                            h
+                                        };
+                                        let h = hensel_outcome_json(&s2, h, Some(&dir.join("lifted")), &name2);
+                                        if h.starts_with("\"lifted") {
+                                            eprintln!("[{t:9.3}s] RATIONAL LIFT: {name2} {h}");
+                                        }
+                                        h
                                     }
-                                    h
-                                } else {
-                                    "null".into()
+                                    _ => "null".into(),
                                 };
                                 (gen4, r, hj)
                             };
@@ -314,6 +345,12 @@ fn hensel_json(s: &Scheme, dir: Option<&std::path::Path>, name: &str, support_on
             _ => fmm::lift::hensel_rational(s, attempts, s.fingerprint()),
         }
     };
+    hensel_outcome_json(s, out, dir, name)
+}
+
+/// JSON label for a Hensel outcome; an exact lift is also written as DIR/NAME_q.txt.
+fn hensel_outcome_json(s: &Scheme, out: fmm::lift::HenselOutcome, dir: Option<&std::path::Path>, name: &str) -> String {
+    use fmm::lift::HenselOutcome::*;
     match out {
         Stuck { step } => format!("\"stuck_step_{step}\""),
         NoReconstruction => "\"no_reconstruction\"".into(),
@@ -363,6 +400,7 @@ struct Opts {
     lift_threads: usize,
     lift_budget: u64,
     hensel_rank: usize,
+    hensel_attempts: u32,
     ternary_only: bool,
     lift_as: Vec<(Format, Option<usize>)>,
     trace: Option<std::path::PathBuf>,
@@ -396,6 +434,7 @@ fn parse_opts(args: &[String]) -> Opts {
         lift_threads: 4,
         lift_budget: 1 << 20,
         hensel_rank: 0,
+        hensel_attempts: 4,
         ternary_only: false,
         lift_as: Vec::new(),
         trace: None,
@@ -433,6 +472,7 @@ fn parse_opts(args: &[String]) -> Opts {
             "--lift-threads" => o.lift_threads = num(val()).max(1) as usize,
             "--lift-budget" => o.lift_budget = num(val()),
             "--hensel-rank" => o.hensel_rank = num(val()) as usize,
+            "--hensel-attempts" => o.hensel_attempts = num(val()).max(1) as u32,
             "--ternary-only" => o.ternary_only = true,
             "--lift-as" => {
                 o.lift_as = val()
@@ -616,9 +656,14 @@ fn main() {
         }
         "lift-f3" => {
             let (mut out_dir, mut files) = (None::<String>, Vec::new());
+            let mut attempts = 1u32;
             let mut i = 2;
             while i < args.len() {
                 if args[i] == "--out" { out_dir = Some(args[i + 1].clone()); i += 2; }
+                else if args[i] == "--attempts" {
+                    attempts = args[i + 1].parse().unwrap_or_else(|e| die(format!("--attempts: {e}")));
+                    i += 2;
+                }
                 else { files.push(args[i].clone()); i += 1; }
             }
             for f in &files {
@@ -626,7 +671,7 @@ fn main() {
                 let s = Scheme::parse(&text).and_then(|s| s.verify().map(|_| s)).unwrap_or_else(|e| die(format!("{f}: {e}")));
                 if s.ring != Ring::F3 { die(format!("{f}: lift-f3 needs an F3 scheme")); }
                 let t0 = Instant::now();
-                let res = fmm::f3lift::f3_support_lift(&s);
+                let res = fmm::f3lift::f3_support_lift_attempts(&s, attempts);
                 if let (Some(q), Some(dir)) = (&res.rational, &out_dir) {
                     std::fs::create_dir_all(dir).unwrap_or_else(|e| die(format!("{dir}: {e}")));
                     let name = format!("{}_r{}_{:016x}_q", s.fmt, s.rank(), s.fingerprint());
@@ -953,13 +998,19 @@ fn gpu_main(args: &[String]) {
             })
             .collect()
     };
-    let harvest_cap = lift_targets.iter().map(|&(_, r)| r).max().unwrap_or(o.harvest).max(o.harvest);
+    // v18: with --lift-as the cap is the largest lift-as rank only (at-r-drop runs --harvest R with
+    // --lift-as fmt:R-1; the old .max(o.harvest) queued ~500k rank-R schemes the workers then skipped).
+    let harvest_cap = if o.lift_as.is_empty() {
+        o.harvest
+    } else {
+        lift_targets.iter().map(|&(_, r)| r).max().unwrap_or(0)
+    };
     let harvester = (harvest_cap > 0).then(|| {
         if start.ring == Ring::ZT {
             die("--harvest needs an F2 or F3 search");
         }
         let dir = o.out.clone().unwrap_or_else(|| die("--harvest needs --out DIR"));
-        Harvester::new(dir, o.lift_threads, o.lift_budget, o.hensel_rank, o.ternary_only, lift_targets)
+        Harvester::new(dir, o.lift_threads, o.lift_budget, o.hensel_rank, o.hensel_attempts, o.ternary_only, lift_targets)
     });
     let mut seen = std::collections::HashSet::new();
     let mut stopped = false;
