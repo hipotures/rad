@@ -22,19 +22,17 @@
 
 ## Operator Status & Escalation
 - `applied_directive_id`: `D002` *(adopted 2026-12-04 by agent-4090 during v109; relayed by the user from the Architect; `cargo-v18` not built yet -> Phase-0 shots on `cargo-v17`)*
-- `last_cycle`: `127` (`v126`, `2026-12-05T00:00Z`)
-- `active_run`: `v127` (`cargo-v18.1`, 8 jobs):
-  - ug6 106 `Z_T` `at-r-drop` (hmin 100, lift-as 105) x3 (pd4 and one pd0), plus `at-r` 106 for Track 2;
-  - gt6 106 `Z_T` `at-r-drop` x2;
-  - sk8 227 `Z_T` relays x2.
-- `cycles_since_rank_drop`: `3` *(C127 (v126):*
-  - ***ug6 106 `Q` (d<=4096) -> `Z_T` ring-up**, by `stage2` from a stuck rank-106 `gen4` of the Track 2 at-r line (108 -> 107 -> 106 `Z_T`);*
-  - ***gt6 106 `Q` -> `Z_T`**, its exact isotwin (`code/iso_twin.sh`);*
-  - ***sk8 `Z_T` 228 -> 227** (relay).*
-  - *kt8 123 basin: 0 `gen4` in 139k tests, so kt8 F2 is paused; the kt8 128 `Z_T` relay made 0 hops.*
-  - *Restriction seeds us7/uk7: 0 hops.*
-  - *Track 2: ug6 106 `Z_T` costs 437 additions after CSE with G 362 (106 `Q`: 627 / 35,978); see `pareto/front.md`.*
-  - *Since D002: -44 ranks over 13 formats; C126: sk8 `Z_T` 232 -> 228, ug6 `Z_T` 108 -> 107.)*
+- `last_cycle`: `128` (`v127`, `2026-12-05T00:20Z`)
+- `active_run`: `v128` (`cargo-v18.1`, 8 jobs, pd0 by default on ug/uu/ul/uw per Architect):
+  - ug7 < 164 `Z_T` relays from `border(ug6_r106_zt)` = 176 (ug7 x2, plus the gt7 isotwin), and an F2 `at-r-drop` from the same border;
+  - sk8 226 `Z_T` relays x2;
+  - ug6 106 -> 105 (68719 s8 pd0), and ug6 106 `at-r` for Track 2.
+- `cycles_since_rank_drop`: `4` *(C128 (v127):*
+  - ***sk8 `Z_T` 227 -> 226** (relay);*
+  - *ug6/gt6 106 `Z_T` `at-r-drop` to 105: 0 hops (pd0 = pd4); ug6 106 `at-r` adds 1,296 rank-106 lifts.*
+  - *Track 2: ug6 106 `Z_T` front 425-446 additions with G 222-314 (`pareto/front.md`).*
+  - *`code/alt_basis.py` (step 2A) cuts core additions by 15-27% (uu6 160 -> 117, ug6 106 440 -> 360), but core plus basis is worse at a single level; see `pareto/alt_basis.md`.*
+  - *Since D002: -44 ranks over 13 formats; C127: ug6/gt6 106 `Q` -> `Z_T`, sk8 `Z_T` 228 -> 227.)*
 - `operator_note`: restriction (`code/restrict_index_xy.py`, `restrict_index.sh` for uu/ut/st/wt) of each new record seeds the n-1 format, and `fmm border` seeds n+1. Re-lift `no_reconstruction` offline with `--attempts 32` (about 4 s/file). Targets accept a 7th field `pdN` (per-job `PLUS_DENOM`).
 - `d003_evidence`: after v114 (pd4) and v118 (pd0/pd32), uu9, uu10, sk8, ul8, sg6, kg6, sg7 and the F3 n=8 runs (kk8, uk8, ww8, sw8) are 0-hop walls under the fixed `kAdaptiveOverlap`.
 - `v18_status`: all 5 D002 items are built (cargo test 32/32).

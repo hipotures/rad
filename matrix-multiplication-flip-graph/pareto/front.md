@@ -13,7 +13,7 @@ They live only in `pareto/`. The one exception is `ug6_r107_zt` (C126), which is
 | fmt | R | pool | baseline adds CSE / G | front: adds CSE / G (all `Z_T` or `Z`, d=1) |
 |---|---|---|---|---|
 | ug4 | 34 | 433k files (v33, v125 Track 2 job 15): 3,000 lowest-nnz of 245k unique audited | 128 / 193.0 | 103 / 167; 104 / 145; 105 / 110; 109 / 108; 111 / 93; 115 / 83 |
-| ug6 | 106 | 897 lifts (v126 stage2 + at-r, first `Z_T` 106): all 635 unique | 627 / 35977.6 (106 `Q`, d<=4096) | 437 / 362; 440 / 304; 444 / 272; 447 / 266; 459 / 252 |
+| ug6 | 106 | 4,529 files (v126-v127): 2,000 lowest-nnz of 2,851 unique | 627 / 35977.6 (106 `Q`, d<=4096) | 425 / 314; 430 / 310; 431 / 300; 433 / 270; 434 / 260; 435 / 238; 438 / 228; 446 / 222 |
 | ug6 | 107 | 30,230 lifts (v125-v126): 2,000 of 17,785 unique | - (new rank) | 384 / 200; 386 / 138; 399 / 136; 403 / 135 |
 | ug6 | 108 | 18,020 lifts (v125 Track 2 jobs 13-14): 2,000 of 11,760 unique | 411 / 220.0 | 386 / 130; 401 / 118 |
 | uu6 | 49 | 216k files (v92, v96): 3,000 of 165k unique | 170 / 157.0 | 158 / 171; 162 / 152; 169 / 144 |
