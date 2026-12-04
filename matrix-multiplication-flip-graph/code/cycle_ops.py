@@ -1,0 +1,431 @@
+#!/usr/bin/env python3
+"""Token-efficient cycle operations for structured MM flip-graph campaigns.
+
+Subcommands:
+  summary <run_dir>
+      Print a compact (<= 25 lines) summary of SUMMARY.tsv, WINNERS.tsv vs
+      rank-catalog.json, and lift.jsonl wall statistics.
+  promote <run_dir> --cycle N [--allow-nnz] [--fmm PATH] [--dry-run]
+      Verify winning schemes with `fmm verify-struct`, copy strictly better
+      schemes into results/ without printing matrix rows, and append 1 line
+      to collab/cycles.jsonl.
+  launch --cycle N --version V --flags F --slack S --secs T --seed SEED
+         --targets fmt:n:r,... [--name TAG] [--fmm PATH] [--dry-run]
+      Generate code/cycles-4090/v<V>.sh from template and print the background
+      launch command.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import os
+import re
+import subprocess
+import sys
+from collections import Counter
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+CATALOG_PATH = ROOT / "rank-catalog.json"
+RESULTS_DIR = ROOT / "runs/20261129T1003Z-structured-formats-n6/results"
+CYCLES_JSONL = ROOT / "collab/cycles.jsonl"
+DEFAULT_FMM = ROOT / "work/builds/cargo-v16/release/fmm"
+
+RING_PRIO = {"Z_T": 0, "Z": 1, "Z[1/2]": 2, "Z[1/3]": 3}
+
+
+def ring_prio(ring: str) -> int:
+    return RING_PRIO.get(ring, 4)
+
+
+def parse_fmt(fmt: str) -> tuple[str, int]:
+    m = re.match(r"^([a-z]+)(\d+)$", fmt)
+    if not m:
+        raise ValueError(f"Unrecognized format: {fmt}")
+    return m.group(1), int(m.group(2))
+
+
+def load_current_best() -> dict[str, dict]:
+    """Return {fmt: {best_rank, best_ring, best_nnz, zt_rank, zt_nnz}}."""
+    if not CATALOG_PATH.exists():
+        return {}
+    cat = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
+    best: dict[str, dict] = {}
+    for op, sizes in cat.get("formats", {}).items():
+        if not isinstance(sizes, dict):
+            continue
+        for n_str, entry in sizes.items():
+            fmt = f"{op}{n_str}"
+            ov = entry.get("best_overall") or {}
+            zt = entry.get("best_zt") or {}
+            best[fmt] = {
+                "best_rank": ov.get("rank"),
+                "best_ring": ov.get("ring"),
+                "best_nnz": ov.get("nnz"),
+                "zt_rank": zt.get("rank"),
+                "zt_nnz": zt.get("nnz"),
+            }
+    return best
+
+
+def classify_winner(fmt: str, rank: int, ring: str, nnz: int, cur: dict | None) -> tuple[str, str]:
+    """Classify a candidate winner against current catalog best.
+
+    Returns (status, detail) where status is one of:
+      RANK_DROP, RING_UP, ZT_DROP, NNZ_ONLY, NO_GAIN
+    """
+    if not cur or cur.get("best_rank") is None:
+        return "RANK_DROP", f"init->{rank} {ring} nnz={nnz}"
+
+    br, brg, bnnz = cur["best_rank"], cur["best_ring"] or "Q", cur["best_nnz"] or 10**9
+    zr, znnz = cur.get("zt_rank"), cur.get("zt_nnz") or 10**9
+
+    if rank < br:
+        return "RANK_DROP", f"{br}->{rank} ({rank - br:+d}) {ring} nnz={nnz}"
+    if rank == br and ring_prio(ring) < ring_prio(brg):
+        return "RING_UP", f"r={rank} {brg}->{ring} nnz={nnz}"
+    if ring == "Z_T" and (zr is None or rank < zr):
+        return "ZT_DROP", f"Z_T {zr}->{rank} nnz={nnz}"
+    if rank == br and ring == brg and nnz < bnnz:
+        return "NNZ_ONLY", f"r={rank} {ring} nnz {bnnz}->{nnz} ({nnz - bnnz:+d})"
+    if ring == "Z_T" and zr is not None and rank == zr and nnz < znnz:
+        return "NNZ_ONLY", f"r={rank} Z_T nnz {znnz}->{nnz} ({nnz - znnz:+d})"
+    return "NO_GAIN", f"r={rank} {ring} nnz={nnz} (best={br} {brg} nnz={bnnz})"
+
+
+def read_tsv(path: Path) -> list[dict[str, str]]:
+    if not path.exists():
+        return []
+    with path.open(encoding="utf-8", newline="") as f:
+        return list(csv.DictReader(f, delimiter="\t"))
+
+
+def best_winners_by_fmt(run_dir: Path) -> dict[str, dict]:
+    """Deduplicate WINNERS.tsv to the single best candidate per (fmt, ring_bucket)."""
+    rows = read_tsv(run_dir / "WINNERS.tsv")
+    best: dict[tuple[str, bool], dict] = {}
+    for r in rows:
+        try:
+            rank = int(r["rank"])
+            nnz = int(r["nnz"])
+            maxden = int(r.get("maxden", "1"))
+        except (KeyError, ValueError):
+            continue
+        fmt = r["fmt"]
+        ring = r["ring"]
+        is_zt = ring == "Z_T"
+        key = (fmt, is_zt)
+        cand = {
+            "job_id": r["job_id"],
+            "fmt": fmt,
+            "rank": rank,
+            "ring": ring,
+            "maxden": maxden,
+            "nnz": nnz,
+            "file": r["file"],
+        }
+        prev = best.get(key)
+        if prev is None or (rank, ring_prio(ring), nnz) < (
+            prev["rank"],
+            ring_prio(prev["ring"]),
+            prev["nnz"],
+        ):
+            best[key] = cand
+    return {f"{k[0]}|{'zt' if k[1] else 'ov'}": v for k, v in best.items()}
+
+
+def lift_wall_summary(run_dir: Path) -> dict[str, str]:
+    """Compact per-job failure breakdown from jobs/*/lift.jsonl."""
+    out: dict[str, str] = {}
+    jobs_dir = run_dir / "jobs"
+    if not jobs_dir.is_dir():
+        return out
+    for jdir in sorted(jobs_dir.iterdir()):
+        jl = jdir / "lift.jsonl"
+        if not jl.exists():
+            continue
+        hensel = Counter()
+        min_r = None
+        lifted = 0
+        with jl.open(encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                try:
+                    obj = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                rk = obj.get("rank")
+                if isinstance(rk, int) and (min_r is None or rk < min_r):
+                    min_r = rk
+                if obj.get("lifted"):
+                    lifted += 1
+                else:
+                    h = obj.get("hensel") or "fail"
+                    hensel[h] += 1
+        top_fail = ",".join(f"{k}:{v}" for k, v in hensel.most_common(2))
+        out[jdir.name] = f"min_r={min_r} lifted={lifted} walls=[{top_fail}]"
+    return out
+
+
+def cmd_summary(args: argparse.Namespace) -> int:
+    run_dir = Path(args.run_dir)
+    if not run_dir.is_absolute():
+        run_dir = ROOT / run_dir
+    if not run_dir.exists():
+        print(f"ERROR: run_dir not found: {run_dir}", file=sys.stderr)
+        return 2
+
+    cur_best = load_current_best()
+    summary_rows = read_tsv(run_dir / "SUMMARY.tsv")
+    winners = best_winners_by_fmt(run_dir)
+    walls = lift_wall_summary(run_dir)
+
+    print(f"RUN: {run_dir.name} | jobs={len(summary_rows)} | winner_buckets={len(winners)}")
+
+    # 1. Classify winners (show strictly improved first)
+    hits: list[tuple[str, str, str, dict]] = []
+    for cand in winners.values():
+        status, detail = classify_winner(
+            cand["fmt"], cand["rank"], cand["ring"], cand["nnz"], cur_best.get(cand["fmt"])
+        )
+        if status != "NO_GAIN":
+            hits.append((status, cand["fmt"], detail, cand))
+
+    prio = {"RANK_DROP": 0, "RING_UP": 1, "ZT_DROP": 2, "NNZ_ONLY": 3}
+    hits.sort(key=lambda x: (prio.get(x[0], 9), x[1]))
+
+    if hits:
+        print("IMPROVEMENTS:")
+        for status, fmt, detail, cand in hits[:15]:
+            print(f"  [{status:9s}] {fmt:5s} {detail} ({cand['job_id']})")
+    else:
+        print("IMPROVEMENTS: none")
+
+    # 2. Compact job/wall table (max 12 non-trivial lines)
+    if summary_rows:
+        print("JOBS (fmt start->search | mod4/tern4/lifted | walls):")
+        for r in summary_rows[:16]:
+            jid = r.get("job_id", "?")
+            fmt = r.get("fmt", "?")
+            sr = r.get("start_rank", "?")
+            br = r.get("best_search_rank", "?")
+            m4, t4, lf = r.get("mod4", "0"), r.get("tern4", "0"), r.get("lifted", "0")
+            w = walls.get(jid, "")
+            print(f"  {jid:22s} {fmt:4s} {sr}->{br} | {m4}/{t4}/{lf} | {w}")
+    return 0
+
+
+def target_filename(fmt: str, rank: int, ring: str) -> str:
+    if ring == "Z_T":
+        suf = "zt"
+    elif ring == "Z":
+        suf = "z"
+    else:
+        suf = "q"
+    return f"{fmt}_r{rank}_{suf}.scheme.txt"
+
+
+def verify_scheme(fmm: Path, op: str, n: int, path: Path) -> tuple[bool, str]:
+    proc = subprocess.run(
+        [str(fmm), "verify-struct", op, str(n), str(path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    out = (proc.stdout + " " + proc.stderr).strip()
+    ok = proc.returncode == 0 and "mismatches=0" in out
+    return ok, out
+
+
+def copy_with_source(src: Path, dst: Path, source_note: str) -> None:
+    lines = src.read_text(encoding="utf-8").splitlines()
+    out_lines: list[str] = []
+    inserted = False
+    for line in lines:
+        if line.startswith("# source="):
+            if not inserted:
+                out_lines.append(f"# source={source_note}")
+                inserted = True
+            continue
+        out_lines.append(line)
+        if not inserted and line.startswith("# name="):
+            out_lines.append(f"# source={source_note}")
+            inserted = True
+    if not inserted:
+        out_lines.insert(0, f"# source={source_note}")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+
+
+def cmd_promote(args: argparse.Namespace) -> int:
+    run_dir = Path(args.run_dir)
+    if not run_dir.is_absolute():
+        run_dir = ROOT / run_dir
+    fmm = Path(args.fmm)
+    if not fmm.is_absolute():
+        fmm = ROOT / fmm
+
+    cur_best = load_current_best()
+    winners = best_winners_by_fmt(run_dir)
+    allowed = {"RANK_DROP", "RING_UP", "ZT_DROP"}
+    if args.allow_nnz:
+        allowed.add("NNZ_ONLY")
+
+    promoted = []
+    skipped = 0
+    for cand in winners.values():
+        fmt = cand["fmt"]
+        status, detail = classify_winner(
+            fmt, cand["rank"], cand["ring"], cand["nnz"], cur_best.get(fmt)
+        )
+        if status not in allowed:
+            skipped += 1
+            continue
+        src = Path(cand["file"])
+        if not src.exists():
+            print(f"WARN: missing winner file {src}", file=sys.stderr)
+            continue
+        op, n = parse_fmt(fmt)
+        ok, vout = verify_scheme(fmm, op, n, src)
+        if not ok:
+            print(f"REJECT: {fmt} r={cand['rank']} failed verify-struct: {vout}", file=sys.stderr)
+            continue
+        dst = RESULTS_DIR / target_filename(fmt, cand["rank"], cand["ring"])
+        source_note = (
+            f"Agent Cycle {args.cycle} {run_dir.name}/{cand['job_id']} "
+            f"({status} {detail})"
+        )
+        if not args.dry_run:
+            copy_with_source(src, dst, source_note)
+        promoted.append({
+            "status": status,
+            "fmt": fmt,
+            "rank": cand["rank"],
+            "ring": cand["ring"],
+            "nnz": cand["nnz"],
+            "detail": detail,
+            "dst": str(dst.relative_to(ROOT)),
+        })
+
+    record = {
+        "utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "cycle": args.cycle,
+        "run_dir": run_dir.name,
+        "allow_nnz": bool(args.allow_nnz),
+        "promoted": promoted,
+        "skipped": skipped,
+        "note": args.note or "",
+    }
+    if not args.dry_run:
+        CYCLES_JSONL.parent.mkdir(parents=True, exist_ok=True)
+        with CYCLES_JSONL.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(record, separators=(",", ":")) + "\n")
+
+    tag = "DRY-RUN PROMOTE" if args.dry_run else "PROMOTED"
+    if promoted:
+        summary = "; ".join(f"{p['fmt']} [{p['status']}] {p['detail']}" for p in promoted)
+        print(f"{tag} ({len(promoted)}): {summary}")
+        for p in promoted:
+            print(f"  -> {p['dst']}")
+    else:
+        print(f"{tag} (0): no eligible improvements (skipped={skipped}, allow_nnz={args.allow_nnz})")
+    return 0
+
+
+def cmd_launch(args: argparse.Namespace) -> int:
+    targets = [t.strip() for t in args.targets.split(",") if t.strip()]
+    if not targets:
+        print("ERROR: --targets must be non-empty (e.g. sk8:8:215,kt8:8:127)", file=sys.stderr)
+        return 2
+
+    tag = re.sub(r"[^a-zA-Z0-9_-]+", "-", args.name)
+    script_path = ROOT / "code/cycles-4090" / f"v{args.version}.sh"
+    run_dir_rel = f"work/raw/rtx4090-screen-v{args.version}-{tag}"
+    t_str = " ".join(targets)
+
+    script = f"""#!/usr/bin/env bash
+# Auto-generated by code/cycle_ops.py launch — Cycle {args.cycle} (v{args.version})
+set -euo pipefail
+ROOT="{ROOT}"
+cd "$ROOT"
+FMM="{args.fmm}"
+RES="$ROOT/runs/20261129T1003Z-structured-formats-n6/results"
+DIR="$ROOT/{run_dir_rel}"
+source "$ROOT/code/gpu_cycle_lib.sh"
+echo "[$(ts)] === CYCLE {args.cycle}/v{args.version} ({len(targets)}x{args.secs}s): flags={args.flags} slack={args.slack} ==="
+T="{t_str}"
+for t in $T; do
+  IFS=: read -r f n r <<< "$t"
+  src="$RES/${{f}}_r${{r}}_zt.scheme.txt"
+  [[ -e "$src" ]] || src="$RES/${{f}}_r${{r}}_z.scheme.txt"
+  [[ -e "$src" ]] || src="$RES/${{f}}_r${{r}}_q.scheme.txt"
+  [[ -e "$DIR/starts/${{f}}_r${{r}}.f2.txt" ]] || q_to_f2 "$src" "$DIR/starts/${{f}}_r${{r}}.f2.txt" "$f" "${{f}}_r${{r}}"
+done
+verify_starts
+echo "[$(ts)] Verified all starts"
+k=0
+for t in $T; do
+  IFS=: read -r f n r <<< "$t"
+  k=$((k + 1))
+  op="${{f%%[0-9]*}}"
+  run_seeded_f2 "$(printf %02d $k)_${{f}}_${{r}}_{tag}" "$op" "$n" "$f" "$DIR/starts/${{f}}_r${{r}}.f2.txt" "$r" "$((r - 1))" "$((r - {args.hmin_delta}))" "$r" {args.flags} {args.walks} {args.slack} {args.secs} $(({args.seed} + k)) {args.threads} "$((r - 1))"
+done
+echo "[$(ts)] === CYCLE {args.cycle}/v{args.version} COMPLETE ==="
+"""
+    if args.dry_run:
+        print(f"DRY-RUN: would write {script_path.relative_to(ROOT)} ({len(targets)} targets)")
+    else:
+        script_path.parent.mkdir(parents=True, exist_ok=True)
+        script_path.write_text(script, encoding="utf-8")
+        os.chmod(script_path, 0o755)
+        print(f"CREATED: {script_path.relative_to(ROOT)} ({len(targets)} targets, dir={run_dir_rel})")
+
+    timeout_s = max(600, len(targets) * args.secs + 600)
+    print(
+        f"CMD: mkdir -p {run_dir_rel} && timeout {timeout_s} bash {script_path.relative_to(ROOT)} "
+        f"> {run_dir_rel}/run.log 2>&1; python3 code/cycle_ops.py summary {run_dir_rel}"
+    )
+    return 0
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description="Token-efficient cycle operations")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    ps = sub.add_parser("summary", help="Compact summary of a completed cycle directory")
+    ps.add_argument("run_dir", help="Path to work/raw/... cycle directory")
+    ps.set_defaults(func=cmd_summary)
+
+    pp = sub.add_parser("promote", help="Verify and promote strictly better winners")
+    pp.add_argument("run_dir", help="Path to work/raw/... cycle directory")
+    pp.add_argument("--cycle", type=int, required=True, help="Cycle number")
+    pp.add_argument("--allow-nnz", action="store_true", help="Also promote nnz-only improvements")
+    pp.add_argument("--fmm", default=str(DEFAULT_FMM), help="Path to fmm binary")
+    pp.add_argument("--note", default="", help="Optional short note for cycles.jsonl")
+    pp.add_argument("--dry-run", action="store_true", help="Verify only, do not write files")
+    pp.set_defaults(func=cmd_promote)
+
+    pl = sub.add_parser("launch", help="Generate cycle script from template")
+    pl.add_argument("--cycle", type=int, required=True)
+    pl.add_argument("--version", type=int, required=True)
+    pl.add_argument("--flags", type=int, default=68719)
+    pl.add_argument("--slack", type=int, default=6)
+    pl.add_argument("--secs", type=int, default=120)
+    pl.add_argument("--seed", type=int, required=True)
+    pl.add_argument("--targets", required=True, help="Comma-separated fmt:n:r list")
+    pl.add_argument("--name", default="rank-hunt", help="Short run tag")
+    pl.add_argument("--fmm", default=str(DEFAULT_FMM))
+    pl.add_argument("--hmin-delta", type=int, default=13)
+    pl.add_argument("--walks", type=int, default=2048)
+    pl.add_argument("--threads", type=int, default=12)
+    pl.add_argument("--dry-run", action="store_true")
+    pl.set_defaults(func=cmd_launch)
+
+    args = p.parse_args()
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

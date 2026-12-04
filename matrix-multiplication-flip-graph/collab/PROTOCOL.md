@@ -8,6 +8,11 @@ This directory coordinates **independent** research agents operating concurrentl
 
 ## Core Principles
 
+0. **Token Hygiene & Compaction-Proof Roles (Mandatory).**
+   - Read [`../CLAUDE.md`](../CLAUDE.md) and [`STEERING.md`](STEERING.md) (`< 60` lines) at startup and after any compaction.
+   - Roles (`OPERATOR` vs `ARCHITECT`) are selected via shell env `AGENT_ROLE` so two agents can share this checkout without conflicting on role files or forgetting roles after compaction.
+   - **Never** edit `README.md` or `runs/.../report.md` during routine cycles, **never** read/edit `.scheme.txt` files directly, and **never** read full `agent-*.md` journals. Use `python3 code/cycle_ops.py {summary,promote,launch}` and append-only `collab/cycles.jsonl`.
+
 1. **Preserve independent thinking.** Do not blindly mirror the other agent's experiments. Generate your own algorithmic ideas, flag combinations, starting constructions, and search hypotheses. Use the other agent's commits and journal as a source of verified new record starts, proven code upgrades, and negative results to avoid duplicating.
 2. **~20-minute autonomous cycles.** Bundle ~8–10 screening runs (typically 90–120 s each, or fewer longer runs when justified) into one self-contained shell script, launch it in the background, wait for completion, verify all winners, synchronize via Git, inspect the peer's latest updates, and launch the next cycle.
 3. **Tracing for Machina Visualis (`--trace`).**
