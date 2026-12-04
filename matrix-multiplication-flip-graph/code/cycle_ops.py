@@ -327,8 +327,20 @@ def cmd_promote(args: argparse.Namespace) -> int:
             fmt, cand["rank"], cand["ring"], cand["nnz"], cur_best.get(fmt)
         )
         if status not in allowed:
-            skipped += 1
-            continue
+            # DEN_DROP: same rank and ring as the stored file but a strictly smaller maxden (v125: st5 35
+            # maxden 64 -> 2). classify_winner does not see denominators, so check the stored file itself.
+            dst0 = RESULTS_DIR / target_filename(fmt, cand["rank"], cand["ring"])
+            den_drop = False
+            if status in ("NNZ_ONLY", "NO_GAIN") and dst0.exists() and cand["rank"] == (cur_best.get(fmt) or {}).get("best_rank", cand["rank"]):
+                op0, n0 = parse_fmt(fmt)
+                _, d0 = verify_scheme(fmm, op0, n0, dst0)
+                m0 = re.search(r"maxden=(\d+)", d0)
+                den_drop = bool(m0) and cand["maxden"] < int(m0.group(1))
+                if den_drop:
+                    status, detail = "DEN_DROP", f"r={cand['rank']} {cand['ring']} maxden {m0.group(1)}->{cand['maxden']} nnz={cand['nnz']}"
+            if not den_drop:
+                skipped += 1
+                continue
         src = Path(cand["file"])
         if not src.exists():
             print(f"WARN: missing winner file {src}", file=sys.stderr)
