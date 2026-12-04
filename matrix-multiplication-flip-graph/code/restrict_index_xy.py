@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Restrict a scheme of a product format XY (X, Y in g, u, l, s, w, k; C = X*Y is a general n x n
-matrix) to size N-1 by deleting index M, like code/restrict_index.sh does for st/wt/ut/uu.
+matrix) or Xt (C = X*X^T: A and B both packed as X, C symmetric) to size N-1 by deleting index M,
+like code/restrict_index.sh does for st/wt/ut/uu.
 
 usage: code/restrict_index_xy.py OP N M SCHEME > OUT.scheme.txt
        fmm verify-struct OP $((N-1)) OUT.scheme.txt
@@ -46,13 +47,16 @@ def main() -> int:
         print(__doc__, file=sys.stderr)
         return 2
     op, n, m, path = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
-    if len(op) != 2 or op[0] not in "gulswk" or op[1] not in "gulswk" or op == "uu":
-        print("OP must be XY with X, Y in g, u, l, s, w, k (use restrict_index.sh for st/wt/ut/uu)", file=sys.stderr)
+    if len(op) != 2 or op[0] not in "gulswk" or op[1] not in "gulswkt" or op == "uu":
+        print("OP must be XY or Xt with X, Y in g, u, l, s, w, k (use restrict_index.sh for uu)", file=sys.stderr)
         return 2
     if not (n >= 2 and 0 <= m < n):
         print("need N >= 2 and 0 <= M < N", file=sys.stderr)
         return 2
-    maps = [remap(op[0], n, m), remap(op[1], n, m), remap("g", n, m)]
+    if op[1] == "t":  # structcheck.rs: A = pol(X, i, j), B = pol(X, k, j), C = sym(i, k)
+        maps = [remap(op[0], n, m), remap(op[0], n, m), remap("s", n, m)]
+    else:
+        maps = [remap(op[0], n, m), remap(op[1], n, m), remap("g", n, m)]
     src = path.rsplit("/", 1)[-1]
     out_terms = []
     header = []

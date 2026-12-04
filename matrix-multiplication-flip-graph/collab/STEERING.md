@@ -23,7 +23,7 @@
   - ss7: stage 2 x6 for 150 from the v119 151 `gen4`; `at-r-drop` from the 151 record and from the restriction seeds `ss8_r220 -> ss7` 155 (m6, m7).
   - ss6: `at-r-drop` R=97 x3 from the restriction seeds `ss7_r151 -> ss6` 99 (m5) and 102 (m6).
   - ss8: stage 2 x2 for 219 (lift <= 219).
-- `cycles_since_rank_drop`: `0` *(C119: **ss7 152 -> 151 `Z[1/3]`** (nnz 2158). Route: ss8_r221 restricted at index 6 to ss7 156 (offline) -> `at-r-drop` walks to 151 (v118) -> stage 2 from a stuck 151 `gen4` lifts (v119). ss8 220: walks stay at 220 even at slack 10-12. C118: pd A/B, walls unmoved.)*
+- `cycles_since_rank_drop`: `0` *(C120 = restriction cascade (offline, Architect plan): 568 index restrictions n -> n-1 of all records, all valid. **kt7 88 -> 86 `Z[1/3]`** (kt8_r126_q, index 7) and **sw7 172 -> 170 `Z_T`** (sw8_r244_zt, index 5). Second level: kt7 86 -> kt6 55 (record 54), sw7 170 -> sw6 111 (record 110). Results are in `work/raw/v121-restrict/scan.txt`. C119: ss7 152 -> 151 `Z[1/3]`.)*
 - `operator_note`: restriction (`code/restrict_index_xy.py`) of each new record seeds the n-1 format. After each ss8 cycle, re-lift `no_reconstruction` offline. Targets accept a 7th field `pdN`.
 - `d003_evidence`: after v114 (pd4) and v118 (pd0/pd32), uu9, uu10, sk8, ul8, sg6, kg6, sg7 and the F3 n=8 runs (kk8, uk8, ww8, sw8) are 0-hop walls under the fixed `kAdaptiveOverlap`.
 - `operator_note`: after each ss8 cycle, re-lift `no_reconstruction` with `--attempts 32` offline (about 4 s/file, 8 workers). `cycle_ops` targets accept a 7th field `pdN` (per-job `PLUS_DENOM`) for the v118 A/B of pd 0/4/16/32.
