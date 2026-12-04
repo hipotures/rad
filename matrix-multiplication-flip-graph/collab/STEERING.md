@@ -18,19 +18,19 @@
 
 ## Operator Status & Escalation
 - `applied_directive_id`: `D002` *(adopted 2026-12-04 by agent-4090 during v109; relayed by the user from the Architect; `cargo-v18` not built yet -> Phase-0 shots on `cargo-v17`)*
-- `last_cycle`: `123` (`v122`, `2026-12-04T20:40Z`)
-- `active_run`: `v123` (`cargo-v18.1`, 16 jobs):
-  - **kt8 126**: F2 `at-r-drop` x4 from `fmm border kt 8 f2 kt7_r82_z` = rank 152 (the `zt` border fails on a -3 entry);
-  - kt7 82: `at-r-drop` x2 and stage 2 for 81 x2;
-  - kt6 51: `at-r-drop` x2 and the restriction seed kt7_r82 -> kt6 53;
-  - `Z_T` relays: sw7 166 x2, sw8 240, `border(sw7_r166)` = sw8 328, and sw6 from seed 110.
-- `cycles_since_rank_drop`: `0` *(C123 (v122):*
-  - ***kt7 84 -> 82 `Z`** and **kt6 52 -> 51 `Z`**, both by `at-r-drop` pd4 (~155 lifts at 51 per job);*
-  - ***sw7 167 -> 166 `Z_T`**, by `Z_T` relay;*
-  - ***sw8 244 -> 240 `Z_T`**, by a 300 s `Z_T` relay from `border(sw7_r167_zt)` = 329 (89 hops);*
-  - *uu9 142: walks never leave 142.*
-  - *Offline (`work/raw/v123-offline.log`): kt6_r51 restricted -> kt5 30 `Z`, which ties the published kt5 (not a catalog format). Other restrictions: kt7 -> kt6 53, sw8 -> sw7 168, sw7 -> sw6 110, sw6 -> sw5 65, uu9 -> uu8 117.*
-  - *Since D002: -42 ranks over 13 formats.)*
+- `last_cycle`: `124` (`v123`, `2026-12-04T21:30Z`)
+- `active_run`: `v124` (`cargo-v18.1`, 15 jobs):
+  - kt8 126 `at-r-drop` from the v123 walk endpoints 132/135 and from `border(kt7_r81)` f2 = 151;
+  - kt7 81, and kt6 51 from the restriction kt7_r81 -> kt6 51 (ties the record, new basin);
+  - uk7 and uk8 from the W -> K projection seeds 132 and 196;
+  - `Z_T` relays: sw7 164 x2, sw8 239 x2, `border(sw7_r164)` = sw8 326, and sk8 240 `Z_T` (projection of sw8_r240).
+- `cycles_since_rank_drop`: `0` *(C124 (v123):*
+  - ***kt7 82 -> 81 `Z`**;*
+  - ***sw7 166 -> 164 `Z_T`** and **sw8 240 -> 239 `Z_T`**, by relays;*
+  - *kt8 from `border(kt7_r82)` = 152: walks reach 132-135 in 120 s (record 126);*
+  - *kt6 51: 0 hops.*
+  - *Offline: the W -> K (D = 0) projection (`code/zero_diag_w_to_k.py`, 122 files, all valid) gives **0 records** (sk8 240 ties `Z_T` 240; uk7 132, uk8 196, kt9 192, kt10 254); see `work/raw/v124-zerodiag.log`.*
+  - *Since D002: -48 ranks over 13 formats.)*
 - `operator_note`: restriction (`code/restrict_index_xy.py`) of each new record seeds the n-1 format. After each ss8 cycle, re-lift `no_reconstruction` offline. Targets accept a 7th field `pdN`.
 - `d003_evidence`: after v114 (pd4) and v118 (pd0/pd32), uu9, uu10, sk8, ul8, sg6, kg6, sg7 and the F3 n=8 runs (kk8, uk8, ww8, sw8) are 0-hop walls under the fixed `kAdaptiveOverlap`.
 - `operator_note`: after each ss8 cycle, re-lift `no_reconstruction` with `--attempts 32` offline (about 4 s/file, 8 workers). `cycle_ops` targets accept a 7th field `pdN` (per-job `PLUS_DENOM`) for the v118 A/B of pd 0/4/16/32.
