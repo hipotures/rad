@@ -76,8 +76,11 @@ if [[ "$ONCE" != "1" ]]; then
   trap cleanup EXIT INT TERM
 fi
 
-# Resolve target pane_id and agent_status from `herdr pane list` JSON.
-# Outputs: "<pane_id>\t<agent_status>\t<agent_kind>" or empty if not found.
+# Resolve target pane_id, agent_status, and agent_kind from `herdr pane list` JSON.
+# Outputs: "<pane_id>\t<agent_status>\t<agent_kind>\t<ready>" where <ready> is
+# "1" ONLY if a recognized coding agent (any kind: claude, agy, codex, gemini, ...)
+# is running in the pane with a known lifecycle status (idle/working/blocked/done).
+# This guarantees we never send text into a bare shell or unready pane.
 resolve_target() {
   [[ -x "$HERDR_BIN" ]] || return 0
   local json
@@ -86,13 +89,18 @@ resolve_target() {
   python3 -c '
 import json, sys
 target = sys.argv[1]
+VALID_STATUSES = {"idle", "working", "blocked", "done"}
 try:
     data = json.load(sys.stdin)
 except Exception:
     sys.exit(0)
 for p in data.get("result", {}).get("panes", []):
     if target in (p.get("label"), p.get("pane_id"), p.get("agent_name"), p.get("terminal_title_stripped")):
-        print(p.get("pane_id", ""), p.get("agent_status", "unknown"), p.get("agent", ""), sep="\t")
+        pane_id = p.get("pane_id", "")
+        status = p.get("agent_status", "unknown") or "unknown"
+        kind = p.get("agent", "") or ""
+        ready = "1" if (bool(kind) and status in VALID_STATUSES) else "0"
+        print(pane_id, status, kind, ready, sep="\t")
         sys.exit(0)
 ' "$TARGET" <<< "$json"
 }
@@ -156,13 +164,14 @@ PY
 
 send_alert() {
   local msg="$1"
-  local info pane_id status kind
+  local info pane_id status kind ready
   info=$(resolve_target)
   pane_id=$(cut -f1 <<< "$info")
   status=$(cut -f2 <<< "$info")
   kind=$(cut -f3 <<< "$info")
-  if [[ -z "$pane_id" ]]; then
-    log "WARN: target '$TARGET' not found in 'herdr pane list'; cannot deliver alert: $msg"
+  ready=$(cut -f4 <<< "$info")
+  if [[ -z "$pane_id" || "$ready" != "1" ]]; then
+    log "WARN: target '$TARGET' has no active agent (pane='${pane_id:-none}', kind='${kind:-none}', status='${status:-unknown}'); refusing to send prompt."
     return 1
   fi
   if [[ "$DRY_RUN" == "1" ]]; then
@@ -170,9 +179,9 @@ send_alert() {
     return 0
   fi
   if "$HERDR_BIN" agent prompt "$pane_id" "$msg" >/dev/null 2>&1; then
-    log "SENT -> $pane_id ($TARGET, status=$status): $msg"
+    log "SENT -> $pane_id ($TARGET, kind=$kind, status=$status): $msg"
   else
-    log "ERROR: 'herdr agent prompt $pane_id' failed (status=$status)."
+    log "ERROR: 'herdr agent prompt $pane_id' failed (kind=$kind, status=$status)."
     return 1
   fi
 }
@@ -201,15 +210,20 @@ while true; do
   pane_id=$(cut -f1 <<< "$target_info")
   agent_status=$(cut -f2 <<< "$target_info")
   agent_kind=$(cut -f3 <<< "$target_info")
+  target_ready=$(cut -f4 <<< "$target_info")
 
-  if [[ -z "$pane_id" ]]; then
+  if [[ -z "$pane_id" || "$target_ready" != "1" ]]; then
     idle_streak=0
     idle_alerts_sent=0
     tracked_pid=""
     tracked_pid_since=0
     stuck_alert_sent=0
     if (( target_present != 0 )); then
-      log "WAITING: target pane '$TARGET' not found (or Herdr unavailable); sleeping ${MISSING_SLEEP_SECS}s."
+      if [[ -z "$pane_id" ]]; then
+        log "WAITING: target pane '$TARGET' not found (or Herdr unavailable); sleeping ${MISSING_SLEEP_SECS}s."
+      else
+        log "WAITING: pane '$TARGET' ($pane_id) exists, but no active agent is running (kind='${agent_kind:-none}', status='${agent_status:-unknown}'); sleeping ${MISSING_SLEEP_SECS}s."
+      fi
       target_present=0
     fi
     if [[ "$ONCE" == "1" ]]; then
