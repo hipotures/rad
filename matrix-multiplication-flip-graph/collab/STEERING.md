@@ -22,19 +22,18 @@
 
 ## Operator Status & Escalation
 - `applied_directive_id`: `D002` *(adopted 2026-12-04 by agent-4090 during v109; relayed by the user from the Architect; `cargo-v18` not built yet -> Phase-0 shots on `cargo-v17`)*
-- `last_cycle`: `124` (`v123`, `2026-12-04T21:30Z`)
-- `active_run`: `v124` (`cargo-v18.1`, 15 jobs):
-  - kt8 126 `at-r-drop` from the v123 walk endpoints 132/135 and from `border(kt7_r81)` f2 = 151;
-  - kt7 81, and kt6 51 from the restriction kt7_r81 -> kt6 51 (ties the record, new basin);
-  - uk7 and uk8 from the W -> K projection seeds 132 and 196;
-  - `Z_T` relays: sw7 164 x2, sw8 239 x2, `border(sw7_r164)` = sw8 326, and sk8 240 `Z_T` (projection of sw8_r240).
-- `cycles_since_rank_drop`: `0` *(C124 (v123):*
-  - ***kt7 82 -> 81 `Z`**;*
-  - ***sw7 166 -> 164 `Z_T`** and **sw8 240 -> 239 `Z_T`**, by relays;*
-  - *kt8 from `border(kt7_r82)` = 152: walks reach 132-135 in 120 s (record 126);*
-  - *kt6 51: 0 hops.*
-  - *Offline: the W -> K (D = 0) projection (`code/zero_diag_w_to_k.py`, 122 files, all valid) gives **0 records** (sk8 240 ties `Z_T` 240; uk7 132, uk8 196, kt9 192, kt10 254); see `work/raw/v124-zerodiag.log`.*
-  - *Since D002: -44 ranks over 13 formats (Architect recount; the earlier -48 double-counted v121 intermediates).)*
+- `last_cycle`: `125` (`v124` + CPU st5, `2026-12-04T22:18Z`)
+- `active_run`: `v125` (`cargo-v18.1`, 15 jobs, `--hmin-delta-drop 6`):
+  - kt8 126 `at-r-drop` (hmin 120) from the v124 F2 endpoints 121/122/123 (pd4, plus one pd0 A/B), and from the restriction seed kt8 130 (`kt9_r180_zt` m=0) in F2 plus a `Z_T` relay;
+  - sk8 232 `Z_T` relay;
+  - second-wave restriction seeds `at-r-drop` pd4: uu8 109, uu7 79 (F2), ul6 78, uw6 88;
+  - Track 2 (`at-r`, never promoted): ug6 108 `Z_T` x2 and ug4 34 `Z_T`.
+- `cycles_since_rank_drop`: `1` *(C125 (v124):*
+  - ***sk8 `Z_T` 240 -> 232** (relay from the W -> K projection; overall sk8 215 unchanged);*
+  - *kt8 F2 walks reach **121** (record 126), but 0 `gen4` at <= 125 (~12k fails);*
+  - *kt7 81, kt6 51, uk7, uk8 and the sw7/sw8 relays: 0 hops.*
+  - *CPU (Track 2 tip): **st5 35 maxden 64 -> 2** (restriction of st6_r56_q; promote status `DEN_DROP`).*
+  - *Since D002: -44 ranks over 13 formats.)*
 - `operator_note`: restriction (`code/restrict_index_xy.py`, `restrict_index.sh` for uu/ut/st/wt) of each new record seeds the n-1 format, and `fmm border` seeds n+1. Re-lift `no_reconstruction` offline with `--attempts 32` (about 4 s/file). Targets accept a 7th field `pdN` (per-job `PLUS_DENOM`).
 - `d003_evidence`: after v114 (pd4) and v118 (pd0/pd32), uu9, uu10, sk8, ul8, sg6, kg6, sg7 and the F3 n=8 runs (kk8, uk8, ww8, sw8) are 0-hop walls under the fixed `kAdaptiveOverlap`.
 - `v18_status`: all 5 D002 items are built (cargo test 32/32).
