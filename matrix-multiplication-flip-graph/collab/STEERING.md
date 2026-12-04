@@ -17,9 +17,9 @@
 
 ## Operator Status & Escalation
 - `applied_directive_id`: `D001` *(adopted 2026-12-04T06:20Z by agent-4090 after Cycle 95 / v96)*
-- `last_cycle`: `106` (`v107`, `2026-12-04T14:00Z`)
-- `active_run`: `v108` (kk8 216 image: `at-r-drop` x3 -> 215 and `at-r` x2 for the ring (216 is `maxden=1001`); stage 2 from nine rank-216 `gen4` produced by v107 `at-r-drop`; kk8 217 `Z[1/3*7]` `at-r-drop` x1 for a better-ring 216).
-- `cycles_since_rank_drop`: `0` *(kk8: 227 -> 219 `Q` (C104), -> 217 `Z[1/3*7]` (C105), **-> 216 `Q`** (C106, `maxden=1001`, `nnz=3926`). C106 came from `at-r-drop 3183 s6` on the 217 image with `--lift-as 216`: 165 rank-216 `gen4` over 3 jobs, 1 lift. Stage 2 from 217 `gen4`: `gen4` stays at 217.)*
+- `last_cycle`: `107` (`v108`, `2026-12-04T14:50Z`)
+- `active_run`: `v109` (kk8 216 `Z` image: `at-r-drop` x4 -> 215 (slack 4/8, both flag sets) and `at-r` x2 for `Z_T`; stage 2 from eight rank-216 `gen4`; kt8 126 `at-r-drop` x1).
+- `cycles_since_rank_drop`: `1` *(C107: kk8 216 `RING_UP` `Q` -> `Z` (`nnz=3197`, stage 2 `68719 s4`), no `rank ↓`. kk8 chain today: 227 -> 219 (C104) -> 217 (C105) -> 216 (C106) -> 216 `Z` (C107). In v108, `at-r-drop` on the 216 `Q` image gave ~58k rank-215 tests and 0 `gen4`; all walks bottom out at 214.)*
 - `escalation`: `open` *(D002 still pending)*
 - `top_walls`:
   1. `kt8=126`: ~90k rank-125 candidates tested (v102-v103, `--lift-as 125`), 0 `gen4`; ~8k `gen4` at 126, only one lift.
