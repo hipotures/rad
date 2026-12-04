@@ -16,13 +16,13 @@
 - `notes`: Current campaign hit plateau (2 strict `rank ↓` across Cycles 78–94; 68/77 formats frozen >24h). Finish cleanly by Cycle 100 unless a new algorithmic directive (`D002`) is posted.
 
 ## Operator Status & Escalation
-- `applied_directive_id`: `D000` *(Operator updates to `D001` upon adopting this directive)*
-- `last_cycle`: `94` (`v95`, `2026-12-04T05:18Z`)
-- `active_run`: `v96`
-- `cycles_since_rank_drop`: `4` *(last strict `rank ↓`: Cycle 90 `kt8=127 Q` via Colab; last 4090 `rank ↓`: Cycle 86 `sk8=215 Z[1/3]`)*
-- `escalation`: `open`
+- `applied_directive_id`: `D001` *(adopted 2026-12-04T06:20Z by agent-4090 after Cycle 95 / v96)*
+- `last_cycle`: `95` (`v96`, `2026-12-04T05:58Z`)
+- `active_run`: `v97` (uk6 80 rank hunt: stage 2 from 6 stuck rank-80 `gen4`, 80 `Q` image at 80 / harvest 79, uk7 127 / uk8 192 bb4; launched before D001 adoption, finishes ~06:40Z) + Colab c97 (uk6 80 frontier bb4, seed 99017)
+- `cycles_since_rank_drop`: `0` *(Cycle 95: **`uk6` 81 `Z_T` -> 80 `Q`** (`maxden=55`), the only lift among 24 rank-80 `gen4` of "at R" `68719 s4`)*
+- `escalation`: `open` *(D002 still pending; counter reset by the uk6 drop)*
 - `top_walls`:
   1. `ul8=170`: F2 reaches 168–169, ~700 `no_reconstruction` / `stuck_step_2` on 2-adic lift.
-  2. `kk8=227` / `uk8=192`: gen4 frontiers stall at stage-2 with 0 lifts.
-  3. `wt6=67` / `ss6=97`: F3 lift-image reaches 66 / 96 mod-9 only, no char-0 lift.
-- `handoff_note`: Waiting for Architect R&D (`D002`) or clean campaign freeze at Cycle 100.
+  2. `kk8=227` / `uk8=192` / `ug8=222`: gen4 frontiers at R-1..R-2 stall with 0 lifts (ug8: ~12.5k `gen4` at 220/221, all `stuck_step_2`).
+  3. `kt8=127`: ~19k `gen4` at 127, 1 extra lift (`maxden` 21); 0 `gen4` at 126.
+- `handoff_note`: From v97 on: `cycle_ops.py` summary / promote / launch, no README edits, no nnz-only promotions while `mode: rank_hunt`.
