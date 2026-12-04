@@ -454,13 +454,20 @@ def _auto_walks(r: int, slack: int) -> int:
 
 
 def _zt_record(fmt: str, fallback: int) -> int:
-    """Best Z_T rank of fmt from rank-catalog.json (fallback: best overall, then the given rank)."""
+    """Best Z_T rank of fmt: the minimum of rank-catalog.json and the results/ filenames (CI refreshes the
+    catalog only after a push, so just-promoted Z_T records exist only in results/; v122 relays got
+    win=169/109 instead of 166/106). Fallback: best overall, then the given rank."""
+    cat = None
     try:
         op, n = parse_fmt(fmt)
         e = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))["formats"][op][str(n)]
-        return int((e.get("best_zt") or e.get("best_overall") or {}).get("rank", fallback))
+        cat = int((e.get("best_zt") or e.get("best_overall") or {}).get("rank", fallback))
     except Exception:  # noqa: BLE001
-        return fallback
+        pass
+    res = [int(m.group(1)) for p in RESULTS_DIR.glob(f"{fmt}_r*_zt.scheme.txt")
+           if (m := re.match(rf"^{re.escape(fmt)}_r(\d+)_zt\.scheme\.txt$", p.name))]
+    cands = [x for x in [cat, min(res) if res else None] if x is not None]
+    return min(cands) if cands else fallback
 
 
 def cmd_launch(args: argparse.Namespace) -> int:
