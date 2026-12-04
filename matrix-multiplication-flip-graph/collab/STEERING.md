@@ -18,11 +18,10 @@
 
 ## Operator Status & Escalation
 - `applied_directive_id`: `D002` *(adopted 2026-12-04 by agent-4090 during v109; relayed by the user from the Architect; `cargo-v18` not built yet -> Phase-0 shots on `cargo-v17`)*
-- `last_cycle`: `119` (`v119`, `cargo-v18.1`, `2026-12-04T18:30Z`)
-- `active_run`: `v120` (`cargo-v18.1`):
-  - ss7: stage 2 x6 for 150 from the v119 151 `gen4`; `at-r-drop` from the 151 record and from the restriction seeds `ss8_r220 -> ss7` 155 (m6, m7).
-  - ss6: `at-r-drop` R=97 x3 from the restriction seeds `ss7_r151 -> ss6` 99 (m5) and 102 (m6).
-  - ss8: stage 2 x2 for 219 (lift <= 219).
+- `last_cycle`: `121` (`v120`, `2026-12-04T19:00Z`: 0 drops; ss7 151, ss6 97 and ss8 220 walls)
+- `active_run`: `v121` (`cargo-v18.1`, restriction cascade, 16 jobs, with the Architect corrections: uu9 only (no ut9 twin), sw relay/F3 only):
+  - F2 `at-r-drop` pd4 from the new kt7 86 record (x2) and from the restriction seeds kt6 55 (x2), uk6 80, kt9 182, kk7 137, uu9 153 and us6 86;
+  - sw7 170: F3 4075 and `Z_T` relay 1597/3645; `Z_T` relays on sw6 111, uk6 80, kt9 182 and `border(sw7_r170_zt)` = sw8 332.
 - `cycles_since_rank_drop`: `0` *(C120 = restriction cascade (offline, Architect plan): 568 index restrictions n -> n-1 of all records, all valid. **kt7 88 -> 86 `Z[1/3]`** (kt8_r126_q, index 7) and **sw7 172 -> 170 `Z_T`** (sw8_r244_zt, index 5). Second level: kt7 86 -> kt6 55 (record 54), sw7 170 -> sw6 111 (record 110). Results are in `work/raw/v121-restrict/scan.txt`. C119: ss7 152 -> 151 `Z[1/3]`.)*
 - `operator_note`: restriction (`code/restrict_index_xy.py`) of each new record seeds the n-1 format. After each ss8 cycle, re-lift `no_reconstruction` offline. Targets accept a 7th field `pdN`.
 - `d003_evidence`: after v114 (pd4) and v118 (pd0/pd32), uu9, uu10, sk8, ul8, sg6, kg6, sg7 and the F3 n=8 runs (kk8, uk8, ww8, sw8) are 0-hop walls under the fixed `kAdaptiveOverlap`.
