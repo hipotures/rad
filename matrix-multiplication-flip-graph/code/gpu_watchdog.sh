@@ -11,17 +11,19 @@
 #   DRY_RUN=1 ONCE=1 code/gpu_watchdog.sh agent-4090
 #
 # Environment overrides:
-#   POLL_SECS=30        Sampling interval in seconds
-#   UTIL_THRESH=10      GPU utilization % below which a sample counts as idle
-#   WARN1_SAMPLES=10    Consecutive idle samples for soft Warning #1 (10*30s = 5 min)
-#   WARN2_SAMPLES=20    Consecutive idle samples for Warning #2 (20*30s = 10 min)
-#   REPEAT_SAMPLES=20   Samples between subsequent reminders after Warning #2 (10 min)
-#   MAX_ALERTS=5        Max idle alerts per stall episode before staying quiet
-#   STUCK_SECS=1200     Seconds a single GPU PID may run with stale run.log before STUCK alert (20 min)
-#   LOG_STALE_SECS=900  Minimum age of newest run.log to trigger STUCK alert (15 min)
-#   GPU_INDEX=0         GPU index for nvidia-smi (-i)
-#   DRY_RUN=0           If 1, log alerts instead of calling `herdr agent prompt`
-#   ONCE=0              If 1, run one probe + sample print and exit (for testing)
+#   WATCHDOG_TARGET=agent-4090  Target Herdr pane label, agent name, or pane_id
+#   POLL_SECS=30                Sampling interval in seconds when target pane is present
+#   MISSING_SLEEP_SECS=300      Sleep interval in seconds when target pane (or Herdr) is absent (5 min)
+#   UTIL_THRESH=10              GPU utilization % below which a sample counts as idle
+#   WARN1_SAMPLES=10            Consecutive idle samples for soft Warning #1 (10*30s = 5 min)
+#   WARN2_SAMPLES=20            Consecutive idle samples for Warning #2 (20*30s = 10 min)
+#   REPEAT_SAMPLES=20           Samples between subsequent reminders after Warning #2 (10 min)
+#   MAX_ALERTS=5                Max idle alerts per stall episode before staying quiet
+#   STUCK_SECS=1200             Seconds a single GPU PID may run with stale run.log before STUCK alert (20 min)
+#   LOG_STALE_SECS=900          Minimum age of newest run.log to trigger STUCK alert (15 min)
+#   GPU_INDEX=0                 GPU index for nvidia-smi (-i)
+#   DRY_RUN=0                   If 1, log alerts instead of calling `herdr agent prompt`
+#   ONCE=0                      If 1, run one probe + sample print and exit (for testing)
 
 set -euo pipefail
 
@@ -31,6 +33,7 @@ SCRIPT_REL="${ROOT/#$HOME/\~}/code/$(basename "${BASH_SOURCE[0]}")"
 
 TARGET="${1:-${WATCHDOG_TARGET:-agent-4090}}"
 POLL_SECS="${POLL_SECS:-30}"
+MISSING_SLEEP_SECS="${MISSING_SLEEP_SECS:-300}"
 UTIL_THRESH="${UTIL_THRESH:-10}"
 WARN1_SAMPLES="${WARN1_SAMPLES:-10}"
 WARN2_SAMPLES="${WARN2_SAMPLES:-20}"
@@ -42,7 +45,9 @@ GPU_INDEX="${GPU_INDEX:-0}"
 DRY_RUN="${DRY_RUN:-0}"
 ONCE="${ONCE:-0}"
 
-HERDR_BIN="${HERDR_BIN_PATH:-$(command -v herdr || true)}"
+export HERDR_ENV="${HERDR_ENV:-1}"
+export HERDR_SOCKET_PATH="${HERDR_SOCKET_PATH:-$HOME/.config/herdr/herdr.sock}"
+HERDR_BIN="${HERDR_BIN_PATH:-$(command -v herdr 2>/dev/null || echo "$HOME/.local/bin/herdr")}"
 LOG_DIR="${LOG_DIR:-$ROOT/work/logs}"
 LOG_FILE="${LOG_FILE:-$LOG_DIR/gpu_watchdog.log}"
 PID_FILE="${PID_FILE:-$LOG_DIR/gpu_watchdog_${TARGET//[^a-zA-Z0-9_.-]/_}.pid}"
@@ -54,16 +59,6 @@ ts() { date -u +"%Y-%m-%dT%H:%M:%SZ"; }
 log() {
   printf "[%s] %s\n" "$(ts)" "$*" | tee -a "$LOG_FILE"
 }
-
-if [[ "${HERDR_ENV:-}" != "1" ]]; then
-  log "ERROR: HERDR_ENV is not 1; launch gpu_watchdog.sh from inside a Herdr-managed shell."
-  exit 1
-fi
-
-if [[ -z "$HERDR_BIN" || ! -x "$HERDR_BIN" ]]; then
-  log "ERROR: herdr binary not found in PATH or HERDR_BIN_PATH."
-  exit 1
-fi
 
 # Single-instance guard (skip for ONCE=1 dry-run checks)
 if [[ "$ONCE" != "1" ]]; then
@@ -84,6 +79,7 @@ fi
 # Resolve target pane_id and agent_status from `herdr pane list` JSON.
 # Outputs: "<pane_id>\t<agent_status>\t<agent_kind>" or empty if not found.
 resolve_target() {
+  [[ -x "$HERDR_BIN" ]] || return 0
   local json
   json=$("$HERDR_BIN" pane list 2>/dev/null || true)
   [[ -n "$json" ]] || return 0
@@ -191,23 +187,50 @@ format_diag() {
     "$util" "$power" "$apps" "$log_rel" "$age_str" "$log_last"
 }
 
-log "START gpu_watchdog target='$TARGET' poll=${POLL_SECS}s util_thresh=${UTIL_THRESH}% warn1=${WARN1_SAMPLES} warn2=${WARN2_SAMPLES} repeat=${REPEAT_SAMPLES} max_alerts=${MAX_ALERTS} stuck=${STUCK_SECS}s dry_run=${DRY_RUN}"
+log "START gpu_watchdog target='$TARGET' poll=${POLL_SECS}s missing_sleep=${MISSING_SLEEP_SECS}s util_thresh=${UTIL_THRESH}% warn1=${WARN1_SAMPLES} warn2=${WARN2_SAMPLES} repeat=${REPEAT_SAMPLES} max_alerts=${MAX_ALERTS} stuck=${STUCK_SECS}s dry_run=${DRY_RUN}"
 
 idle_streak=0
 idle_alerts_sent=0
 tracked_pid=""
 tracked_pid_since=0
 stuck_alert_sent=0
+target_present=-1
 
 while true; do
+  target_info=$(resolve_target)
+  pane_id=$(cut -f1 <<< "$target_info")
+  agent_status=$(cut -f2 <<< "$target_info")
+  agent_kind=$(cut -f3 <<< "$target_info")
+
+  if [[ -z "$pane_id" ]]; then
+    idle_streak=0
+    idle_alerts_sent=0
+    tracked_pid=""
+    tracked_pid_since=0
+    stuck_alert_sent=0
+    if (( target_present != 0 )); then
+      log "WAITING: target pane '$TARGET' not found (or Herdr unavailable); sleeping ${MISSING_SLEEP_SECS}s."
+      target_present=0
+    fi
+    if [[ "$ONCE" == "1" ]]; then
+      exit 0
+    fi
+    sleep "$MISSING_SLEEP_SECS"
+    continue
+  fi
+
+  if (( target_present != 1 )); then
+    log "ATTACHED: target '$TARGET' -> $pane_id (status=${agent_status:-unknown}, kind=${agent_kind:-unknown}); monitoring every ${POLL_SECS}s."
+    target_present=1
+  fi
+
   IFS=$'\t' read -r util power < <(read_gpu_metrics)
   IFS=$'\t' read -r first_pid apps_summary < <(read_compute_apps)
   IFS=$'\t' read -r log_age log_rel log_last < <(read_latest_run_log)
   now=$(date +%s)
 
   if [[ "$ONCE" == "1" ]]; then
-    info=$(resolve_target)
-    log "PROBE target='$TARGET' resolved='${info:-NOT_FOUND}' gpu=${util}% (${power}W) apps=[${apps_summary}] log=${log_rel} age=${log_age}s"
+    log "PROBE target='$TARGET' resolved='${target_info:-NOT_FOUND}' gpu=${util}% (${power}W) apps=[${apps_summary}] log=${log_rel} age=${log_age}s"
     if [[ "$DRY_RUN" == "1" ]]; then
       diag=$(format_diag "$util" "$power" "$apps_summary" "$log_age" "$log_rel" "$log_last")
       send_alert "[AUTOMATED GPU WATCHDOG | 5 min idle | script: $SCRIPT_REL] Notice: GPU utilization has been <${UTIL_THRESH}% for 5 min. Do NOT interrupt your current work if you are intentionally doing CPU post-processing, verification, analysis, or git operations while the GPU waits for the next batch — you may safely ignore this message. Next warning in 5 min (at 10 min total idle) if the GPU is still idle. $diag"
