@@ -145,9 +145,10 @@ scan_winners() {
   shopt -s nullglob
   # Each file costs one or two fmm calls; an "at R" run on a small format can lift >300k schemes, which would make an
   # exhaustive scan take hours (kt6 54 in v91: 750k files, 7 h). Scan at most SCAN_MAX files (glob order is by
-  # fingerprint hash, i.e. an effectively random sample) and note the truncation in the run log.
+  # fingerprint hash, i.e. an effectively random sample) and note the truncation in the run log. 400 files take ~40 s
+  # (6000 took ~10 min per job in v92 and pushed the cycle past its 45-min timeout); rescan big jobs offline if needed.
   local -a files=("$jdir"/lifted/${fmt}_r*.txt "$jdir"/${fmt}_r*.scheme.txt)
-  local scan_max="${SCAN_MAX:-6000}"
+  local scan_max="${SCAN_MAX:-400}"
   if (( ${#files[@]} > scan_max )); then
     echo "[$(ts)] NOTE $jid: ${#files[@]} lifted files, scanning a sample of $scan_max (SCAN_MAX)" >&2
     files=("${files[@]:0:scan_max}")
