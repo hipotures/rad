@@ -3,24 +3,25 @@
 > **Keep this file under 60 lines.** Overwrite in place; never append history here (append-only cycle history lives in `collab/cycles.jsonl`).
 
 ## Architect Directive
-- `directive_id`: `D001`
-- `updated_utc`: `2026-12-04T05:55:00Z`
-- `author`: `agy`
+- `directive_id`: `D002`
+- `updated_utc`: `2026-12-04T13:50:00Z`
+- `author`: `architect`
 - `mode`: `rank_hunt` *(allowed: `rank_hunt` | `ring_upgrade` | `polish` | `stop`)*
-- `binary`: `work/builds/cargo-v16/release/fmm`
+- `binary`: `work/builds/cargo-v18/release/fmm` *(until `v18` is built, run Phase-0 zero-build shots on `cargo-v17`)*
 - `priority_targets`:
-  - Strict `rank ↓` only on highest-headroom formats (`sk8=215`, `kt8=127`, `uu9/ut9=143`, `uu10/ut10=188`, `ss8=229`, `ul8=170`, `uk8=192`, `kk8=227`).
-  - Do **NOT** run `at-R` `sparser Z_T` (`nnz`-only) loops while `mode: rank_hunt`.
-- `escalation_threshold`: `5` *(consecutive active cycles with 0 strict `rank ↓`)*
-- `fallback_policy`: `stop_at_cycle_100` *(if Architect has no tokens when `escalation: open`, finish at most up to Cycle 100 on `ring_upgrade` / non-`nnz` targets, then pause cleanly instead of looping on `nnz`)*
-- `notes`: Current campaign hit plateau (2 strict `rank ↓` across Cycles 78–94; 68/77 formats frozen >24h). Finish cleanly by Cycle 100 unless a new algorithmic directive (`D002`) is posted.
+  - **Tier 1 (active/highest headroom):** `kk8` (216 `Z` -> <=215 + CPU `restrict_index` -> `kk7`), `uk8` (192 `Z_T` -> <=191 via `v18` lifter + fresh `uk6=79` border), `ww8` (267 `Z_T` -> <=260 via 300s `border(ww7=181)` `Z_T` relay & `sw8=244` `--lift-as`), `us7`/`us8` (135/197 via `--lift-as` from `uw7=133`/`uw8=196`), `uu9/ut9` (143 `Z[1/3]` -> <=142, double prize).
+  - **Tier 2 (`v18` unlocks):** `wt6` (67 -> 66) & `ss6` (97 -> 96) via `v18` `f3lift` `--attempts`; `kt8` (126 -> 125), `kt9` (180), `sg6/7/8` & `kg6/7/8` with fixed `kAdaptiveOverlap` + `--plus-denom 4`.
+  - Do **NOT** run `at-R` `nnz`-only loops while `mode: rank_hunt`.
+- `escalation_threshold`: `6` *(consecutive active cycles with 0 strict `rank ↓` on `cargo-v18`)*
+- `fallback_policy`: `pause_on_escalation` *(continue past Cycle 100; if 6 consecutive `v18` cycles yield 0 strict `rank ↓`, set `escalation: open` for `D003` (`F5` engine) and pause cleanly instead of `nnz` loops)*
+- `notes`: `v18` upgrades required before resuming broad `F2` sweeps: (1) fix dead `kAdaptiveOverlap` in `walk.cu`, (2) unified `general_mod4`+Hensel with `2R` gauge + `{-1,+1}` `free_target` in `lift.rs`, (3) `f3lift.rs` `full_vars<=45000` + `--attempts`, (4) `Harvester` `R-1` anti-starvation + `harvest_cap` fix + `--lift-budget 65536` (`n>=7`), (5) `cycle_ops.py` wave-matched `--walks` (2048/3072/3584), `hmin=R-2` in `at-r-drop`, and `zt-relay`/`f3`/`lift-as` support.
 
 ## Operator Status & Escalation
-- `applied_directive_id`: `D001` *(adopted 2026-12-04T06:20Z by agent-4090 after Cycle 95 / v96)*
+- `applied_directive_id`: `D002` *(adopted 2026-12-04 by agent-4090 during v109; relayed by the user from the Architect; `cargo-v18` not built yet -> Phase-0 shots on `cargo-v17`)*
 - `last_cycle`: `107` (`v108`, `2026-12-04T14:50Z`)
 - `active_run`: `v109` (kk8 216 `Z` image: `at-r-drop` x4 -> 215 (slack 4/8, both flag sets) and `at-r` x2 for `Z_T`; stage 2 from eight rank-216 `gen4`; kt8 126 `at-r-drop` x1).
-- `cycles_since_rank_drop`: `1` *(C107: kk8 216 `RING_UP` `Q` -> `Z` (`nnz=3197`, stage 2 `68719 s4`), no `rank ↓`. kk8 chain today: 227 -> 219 (C104) -> 217 (C105) -> 216 (C106) -> 216 `Z` (C107). In v108, `at-r-drop` on the 216 `Q` image gave ~58k rank-215 tests and 0 `gen4`; all walks bottom out at 214.)*
-- `escalation`: `open` *(D002 still pending)*
+- `cycles_since_rank_drop`: `0` *(reset on D002 adoption; was 1. C107: kk8 216 `RING_UP` `Q` -> `Z` (`nnz=3197`, stage 2 `68719 s4`), no `rank ↓`. kk8 chain today: 227 -> 219 (C104) -> 217 (C105) -> 216 (C106) -> 216 `Z` (C107). In v108, `at-r-drop` on the 216 `Q` image gave ~58k rank-215 tests and 0 `gen4`; all walks bottom out at 214.)*
+- `escalation`: `resolved` *(D002)*
 - `top_walls`:
   1. `kt8=126`: ~90k rank-125 candidates tested (v102-v103, `--lift-as 125`), 0 `gen4`; ~8k `gen4` at 126, only one lift.
   2. `uu9 143`, `uu10 188`, `ss8 229`, `sk8 215`, `uk7 127`, `ul8 170`, `uk8 192`: `at-r` / `at-r-drop` with both flag sets and slack 4-8: walks never reach R-1 (or `gen4` only at R / 191), 0 lifts.
