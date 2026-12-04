@@ -18,9 +18,12 @@
 
 ## Operator Status & Escalation
 - `applied_directive_id`: `D002` *(adopted 2026-12-04 by agent-4090 during v109; relayed by the user from the Architect; `cargo-v18` not built yet -> Phase-0 shots on `cargo-v17`)*
-- `last_cycle`: `115` (`v116`, `2026-12-04T17:30Z`)
-- `active_run`: `v117` (`cargo-v18`, `PLUS_DENOM=4`): ss8 stage 2 from nine rank-220 `gen4` (~4.4k at 220 in v116), ss8 221 `at-r-drop` x2 and `at-r` x1 (ring).
-- `cycles_since_rank_drop`: `0` *(C116, offline: **ss8 221 -> 220 `Z[1/3*5*7]`** (maxden 21, nnz 3351). `fmm lift --hensel --attempts 32` reconstructs 2/288 rank-220 and 3/243 rank-221 `no_reconstruction` files from v116/v117, against 0 with the default 4 attempts. The 220 candidates came from the in-flight v117 chain. Restriction ss8_r221 -> ss7 gives 156 at best (record 152); it is a seed, see `work/raw/v118-offline.log`. C115: ss8 229 -> 221 `Z[1/3]`.)*
+- `last_cycle`: `117` (`v117`, `2026-12-04T17:50Z`)
+- `active_run`: `v118` (`cargo-v18`, 20 jobs, per-job `pdN` A/B, Architect plan):
+  - ss8 220: `at-r-drop` pd4/pd16 on the record image, plus stage 2 x4 from v117 rank-220 `no_reconstruction` `gen4` (pd4/pd16).
+  - ss7 152 `at-r-drop` x4 (pd4/pd16): from the record, and from the restriction seeds ss8_r221 m6/m7 at rank 156.
+  - Wall re-test pd0 vs pd32: uu9 143, uu10 188, sk8 215, ul8 170, and kk8 216 F3 4075.
+- `cycles_since_rank_drop`: `0` *(C117: ss8 220 ring-up `Z[1/3*5*7]` -> `Z[1/3]` (nnz 3400) by stage 2. v117 walks never go below 220: ~78k rank-220 `gen4`, ~520 `no_reconstruction`. C116 (offline, 32 attempts): **ss8 221 -> 220**. The offline re-lift converts 11/867 = 1.27% of `no_reconstruction` (0 with 4 attempts). Archive re-lift of below-record `no_reconstruction` is running: ul8 168-169 (1741), ug8 220-221 (6), kt9 179 (1). C115: ss8 229 -> 221.)*
 - `operator_note`: after each ss8 cycle, re-lift `no_reconstruction` with `--attempts 32` offline (about 4 s/file, 8 workers). `cycle_ops` targets accept a 7th field `pdN` (per-job `PLUS_DENOM`) for the v118 A/B of pd 0/4/16/32.
 - `v18_status`: all 5 D002 items are built (cargo test 32/32).
   - **Speed:** GPU flips/s is equal to v17. `resets=0` in v17 confirms that the old `kAdaptiveOverlap` was dead.
