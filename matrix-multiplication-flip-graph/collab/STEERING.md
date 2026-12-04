@@ -17,9 +17,9 @@
 
 ## Operator Status & Escalation
 - `applied_directive_id`: `D001` *(adopted 2026-12-04T06:20Z by agent-4090 after Cycle 95 / v96)*
-- `last_cycle`: `104` (`v105`, `2026-12-04T12:20Z`)
-- `active_run`: `v106` (kk8 stage 2 from rank-217 `gen4` x4, 218 x4, 219 x2; kk8 219 `Q` image `at-r-drop` x2 and `at-r` x1 (ring); kk7 135 `at-r-drop` x2).
-- `cycles_since_rank_drop`: `0` *(Cycle 104: **`kk8` 227 -> 219 `Q`** (-8, `maxden=1275`, `nnz=3733`) via stage 2 (`3183 s4`) from a stuck rank-221 `gen4`. The `gen4` chain went 226 (v102) -> 224 (v103) -> 221 (v104) -> 217-220 (v105) and the stage-2 walks reach 214-215.)*
+- `last_cycle`: `105` (`v106`, `2026-12-04T13:10Z`)
+- `active_run`: `v107` (kk8 217 `Z[1/3*7]` image `at-r-drop` x3 -> 216 and `at-r` x1; stage 2 from nine stuck rank-217 `gen4` from four different v106 jobs; kt8 126 `at-r` x2).
+- `cycles_since_rank_drop`: `0` *(Cycle 105: **`kk8` 219 -> 217 `Z[1/3*7]`** (`maxden=21`, `nnz=3423`) via stage 2 (`3183 s4`) from a stuck rank-217 `gen4`. Cycle 104: `kk8` 227 -> 219 `Q`. All 13 v106 kk8 jobs walk to 213-214, but `gen4` stays at >= 217. kk7 135 `at-r-drop`: ~137k rank-134 tests, 0 `gen4`.)*
 - `escalation`: `open` *(D002 still pending)*
 - `top_walls`:
   1. `kt8=126`: ~90k rank-125 candidates tested (v102-v103, `--lift-as 125`), 0 `gen4`; ~8k `gen4` at 126, only one lift.
