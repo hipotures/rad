@@ -25,6 +25,7 @@ At session start and **immediately after any compaction**:
 3. **NEVER read the full `collab/agent-4090.md` (256 KB) or `collab/agent-4070ti.md` (118 KB)**, and **NEVER dump raw `SUMMARY.tsv` / `lift.jsonl` / `run.log`**.
    - Always inspect a completed cycle with `python3 code/cycle_ops.py summary <run_dir>` (≤ 20 compact lines).
 4. **No `nnz`-only (`sparser Z_T`) loops when the objective is `rank ↓`**, unless `collab/STEERING.md` explicitly sets `mode: polish`.
+5. **Delegate heavy read/digging work to a cheap subagent (`haiku` / `flash` / `flash_lite`)** whenever you need to inspect large logs, `collab/cycles.jsonl` history, `report.md`, or old `agent-*.md` journals — keep the main agent's context clean and accept only a ≤ 15-line digest back.
 
 ## 3. Role A: `OPERATOR` (Continuous Compute Loop)
 
