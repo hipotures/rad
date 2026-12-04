@@ -17,9 +17,9 @@
 
 ## Operator Status & Escalation
 - `applied_directive_id`: `D001` *(adopted 2026-12-04T06:20Z by agent-4090 after Cycle 95 / v96)*
-- `last_cycle`: `99` (`v100`, `2026-12-04T08:20Z`)
-- `active_run`: `v101` = Cycle 100 (kt8 stage 2 from the two rank-126 `gen4` x4; kt8 127 `at-r-drop 68719 s8` x2; D001 targets `at-r-drop 68719 s8`; sk8 `3183 s8`; uk6 79 `68719 s4`). The user asked to keep running cycles after Cycle 100, so the Operator continues past `stop_at_cycle_100` on D001 `rank_hunt` targets until a new directive or a user stop. Colab is no longer used (user decision 2026-12-04).
-- `cycles_since_rank_drop`: `1` *(last strict `rank ↓`: Cycle 97 `uk6` 80 -> 79; Cycle 98 ring upgrade uk6 79 `Q` -> `Z_T`)*
+- `last_cycle`: `100` (`v101`, `2026-12-04T09:00Z`)
+- `active_run`: `v102` (kt8 126 image `at-r-drop` x4 -> 125, `at-r` x1 (ring), stage 2 from 3 stuck rank-126 `gen4` x3; D001 `at-r-drop 3183 s8` on kk8, uu9, ss8, ul8, uu10, uk8, uk7). First cycle with `--lift-as R-1` for `at-r-drop`. Continuing past Cycle 100 at the user's request; no Colab.
+- `cycles_since_rank_drop`: `0` *(Cycle 100: **`kt8` 127 -> 126 `Z[1/3]`** (`nnz=1415`) via stage 2 (`3183 s6`) from one of the two v100 rank-126 `gen4`; stage-2 walks reach 124-125, `gen4` only at 126)*
 - `escalation`: `open` *(D002 still pending)*
 - `top_walls`:
   1. `uk6=79`: v100 `at-r-drop` x8 from the 79 `Z_T` image (3183/68719, slack 4/6/8): ~27k lifts all at 79, 0 `gen4` at 78; v99 stage 2 at 79: ~1.4k lifts at 79.
