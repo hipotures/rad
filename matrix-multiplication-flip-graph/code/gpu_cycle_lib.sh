@@ -143,7 +143,16 @@ scan_winners() {
   local best_zt_r=999999 best_zt_f="" best_zt_nnz=999999
   local f out r nnz md ring_tag rp
   shopt -s nullglob
-  for f in "$jdir"/lifted/${fmt}_r*.txt "$jdir"/${fmt}_r*.scheme.txt; do
+  # Each file costs one or two fmm calls; an "at R" run on a small format can lift >300k schemes, which would make an
+  # exhaustive scan take hours (kt6 54 in v91: 750k files, 7 h). Scan at most SCAN_MAX files (glob order is by
+  # fingerprint hash, i.e. an effectively random sample) and note the truncation in the run log.
+  local -a files=("$jdir"/lifted/${fmt}_r*.txt "$jdir"/${fmt}_r*.scheme.txt)
+  local scan_max="${SCAN_MAX:-6000}"
+  if (( ${#files[@]} > scan_max )); then
+    echo "[$(ts)] NOTE $jid: ${#files[@]} lifted files, scanning a sample of $scan_max (SCAN_MAX)" >&2
+    files=("${files[@]:0:scan_max}")
+  fi
+  for f in "${files[@]}"; do
     if [[ "$f" != */lifted/* ]]; then
       grep -Eq '^(# field=ZT|ring=ZT)' "$f" || continue
     fi
