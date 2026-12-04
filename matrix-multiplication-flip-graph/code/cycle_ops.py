@@ -137,9 +137,9 @@ def best_winners_by_fmt(run_dir: Path) -> dict[str, dict]:
     return {f"{k[0]}|{'zt' if k[1] else 'ov'}": v for k, v in best.items()}
 
 
-def lift_wall_summary(run_dir: Path) -> dict[str, str]:
-    """Compact per-job failure breakdown from jobs/*/lift.jsonl."""
-    out: dict[str, str] = {}
+def lift_wall_stats(run_dir: Path) -> dict[str, dict]:
+    """Compact per-job lift and failure breakdown from jobs/*/lift.jsonl."""
+    out: dict[str, dict] = {}
     jobs_dir = run_dir / "jobs"
     if not jobs_dir.is_dir():
         return out
@@ -149,6 +149,7 @@ def lift_wall_summary(run_dir: Path) -> dict[str, str]:
             continue
         hensel = Counter()
         min_r = None
+        min_mod4_r = None
         lifted = 0
         with jl.open(encoding="utf-8", errors="ignore") as f:
             for line in f:
@@ -157,16 +158,57 @@ def lift_wall_summary(run_dir: Path) -> dict[str, str]:
                 except json.JSONDecodeError:
                     continue
                 rk = obj.get("rank")
-                if isinstance(rk, int) and (min_r is None or rk < min_r):
-                    min_r = rk
+                if isinstance(rk, int):
+                    if min_r is None or rk < min_r:
+                        min_r = rk
+                    if obj.get("general_mod4") and (min_mod4_r is None or rk < min_mod4_r):
+                        min_mod4_r = rk
                 if obj.get("lifted"):
                     lifted += 1
                 else:
                     h = obj.get("hensel") or "fail"
                     hensel[h] += 1
-        top_fail = ",".join(f"{k}:{v}" for k, v in hensel.most_common(2))
-        out[jdir.name] = f"min_r={min_r} lifted={lifted} walls=[{top_fail}]"
+        out[jdir.name] = {
+            "min_r": min_r,
+            "min_mod4_r": min_mod4_r,
+            "lifted": lifted,
+            "walls": dict(hensel.most_common(2)),
+        }
     return out
+
+
+def _as_int(val: str | None) -> int | None:
+    try:
+        return int(val) if val is not None and val != "" else None
+    except ValueError:
+        return None
+
+
+def build_job_records(run_dir: Path) -> list[dict]:
+    """Compact per-job telemetry (including negative results/walls) for cycles.jsonl."""
+    summary_rows = read_tsv(run_dir / "SUMMARY.tsv")
+    walls = lift_wall_stats(run_dir)
+    records: list[dict] = []
+    for r in summary_rows:
+        jid = r.get("job_id", "?")
+        st = walls.get(jid, {})
+        rec = {
+            "job": jid,
+            "fmt": r.get("fmt", "?"),
+            "start": _as_int(r.get("start_rank")),
+            "search": _as_int(r.get("best_search_rank")),
+            "min_mod4": st.get("min_mod4_r"),
+            "mod4": _as_int(r.get("mod4")),
+            "tern4": _as_int(r.get("tern4")),
+            "lifted": _as_int(r.get("lifted")),
+            "flags": _as_int(r.get("flags")),
+            "slack": _as_int(r.get("slack")),
+            "secs": _as_int(r.get("secs")),
+            "seed": _as_int(r.get("seed")),
+            "walls": st.get("walls", {}),
+        }
+        records.append(rec)
+    return records
 
 
 def cmd_summary(args: argparse.Namespace) -> int:
@@ -180,7 +222,7 @@ def cmd_summary(args: argparse.Namespace) -> int:
     cur_best = load_current_best()
     summary_rows = read_tsv(run_dir / "SUMMARY.tsv")
     winners = best_winners_by_fmt(run_dir)
-    walls = lift_wall_summary(run_dir)
+    walls = lift_wall_stats(run_dir)
 
     print(f"RUN: {run_dir.name} | jobs={len(summary_rows)} | winner_buckets={len(winners)}")
 
@@ -203,7 +245,7 @@ def cmd_summary(args: argparse.Namespace) -> int:
     else:
         print("IMPROVEMENTS: none")
 
-    # 2. Compact job/wall table (max 12 non-trivial lines)
+    # 2. Compact job/wall table (max 16 lines)
     if summary_rows:
         print("JOBS (fmt start->search | mod4/tern4/lifted | walls):")
         for r in summary_rows[:16]:
@@ -212,7 +254,11 @@ def cmd_summary(args: argparse.Namespace) -> int:
             sr = r.get("start_rank", "?")
             br = r.get("best_search_rank", "?")
             m4, t4, lf = r.get("mod4", "0"), r.get("tern4", "0"), r.get("lifted", "0")
-            w = walls.get(jid, "")
+            st = walls.get(jid, {})
+            top_fail = ",".join(f"{k}:{v}" for k, v in st.get("walls", {}).items())
+            m4r = st.get("min_mod4_r")
+            m4r_str = f" mod4_r={m4r}" if m4r is not None else ""
+            w = f"min_r={st.get('min_r')}{m4r_str} walls=[{top_fail}]" if st else ""
             print(f"  {jid:22s} {fmt:4s} {sr}->{br} | {m4}/{t4}/{lf} | {w}")
     return 0
 
@@ -316,6 +362,7 @@ def cmd_promote(args: argparse.Namespace) -> int:
         "allow_nnz": bool(args.allow_nnz),
         "promoted": promoted,
         "skipped": skipped,
+        "jobs": build_job_records(run_dir),
         "note": args.note or "",
     }
     if not args.dry_run:
