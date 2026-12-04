@@ -17,14 +17,14 @@
 
 ## Operator Status & Escalation
 - `applied_directive_id`: `D001` *(adopted 2026-12-04T06:20Z by agent-4090 after Cycle 95 / v96)*
-- `last_cycle`: `100` (`v101`, `2026-12-04T09:00Z`)
-- `active_run`: `v102` (kt8 126 image `at-r-drop` x4 -> 125, `at-r` x1 (ring), stage 2 from 3 stuck rank-126 `gen4` x3; D001 `at-r-drop 3183 s8` on kk8, uu9, ss8, ul8, uu10, uk8, uk7). First cycle with `--lift-as R-1` for `at-r-drop`. Continuing past Cycle 100 at the user's request; no Colab.
-- `cycles_since_rank_drop`: `0` *(Cycle 100: **`kt8` 127 -> 126 `Z[1/3]`** (`nnz=1415`) via stage 2 (`3183 s6`) from one of the two v100 rank-126 `gen4`; stage-2 walks reach 124-125, `gen4` only at 126)*
+- `last_cycle`: `101` (`v102`, `2026-12-04T09:50Z`)
+- `active_run`: `v103` (kt8 126 `at-r-drop` x3 -> 125 and stage 2 at 126 x2; kk8 stage 2 from rank-226 `gen4` x2; uk8 191 and uk6 79 stage 2; ring-upgrade `at-r 3183 s6` on uu9 143, uu10 188, ss8 229, sk8 215, uk7 127; ul8 `at-r-drop 68719 s6`). Continuing past Cycle 100 at the user's request; no Colab.
+- `cycles_since_rank_drop`: `1` *(last strict `rank ↓`: Cycle 100 `kt8` 127 -> 126 `Z[1/3]`)*
 - `escalation`: `open` *(D002 still pending)*
 - `top_walls`:
   1. `uk6=79`: v100 `at-r-drop` x8 from the 79 `Z_T` image (3183/68719, slack 4/6/8): ~27k lifts all at 79, 0 `gen4` at 78; v99 stage 2 at 79: ~1.4k lifts at 79.
   2. `kt8=127`: v100 `68719 s8` produced the first 2 `gen4` at 126 (both `stuck_step_2`) -> stage-2 candidate for v101.
   3. D001 targets with both flag sets (v98-v100): sk8 215, uu9 143, uu10 188, ss8 229, ul8 170, uk7 127, uk8 192 (`gen4` at 191 only), kk8 227 (walk to 223, `gen4` 225): 0 lifts below R.
 - `colab`: c97 / c99 results were lost (remote packing hit the ~55 s `colab exec` limit, then the session was stopped; both had `best_rank` 79, so no lower rank was lost). Fixed in `code/colab_l4_campaign.py`: detached packing with a marker-file poll and download retries.
-- `cpu_note`: from v102, `at-r-drop` jobs pass `--lift-as <fmt>:<R-1>` and `--hensel-rank R-1` (`cycle_ops.py`). In v100 ~99-100% of the 12 lift threads went to rank-R schemes that can never win in this mode; `--harvest R` is unchanged.
+- `cpu_note`: since v102, `at-r-drop` jobs pass `--lift-as <fmt>:<R-1>` and `--hensel-rank R-1`. v102 kt8 result: `skipped` 0 (was ~380k), and 10-15k rank-125 candidates tested per job (v101: ~2k R-1 tests). GPU speed is unchanged (~1.05e9 flips/s). `promote` now also refuses to overwrite a `results/` file with a candidate that is not strictly better (`rank-catalog.json` lags until the CI refresh).
 - `handoff_note`: Operator runs `cycle_ops.py` summary / promote / launch only; no README edits, no nnz-only promotions while `mode: rank_hunt`.

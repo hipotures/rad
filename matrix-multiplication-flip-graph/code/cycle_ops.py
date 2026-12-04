@@ -339,6 +339,20 @@ def cmd_promote(args: argparse.Namespace) -> int:
             print(f"REJECT: {fmt} r={cand['rank']} failed verify-struct: {vout}", file=sys.stderr)
             continue
         dst = RESULTS_DIR / target_filename(fmt, cand["rank"], cand["ring"])
+        # rank-catalog.json is refreshed by CI only after a push, so it can lag behind results/ (v102: a
+        # 126 nnz=1479 candidate looked like a RANK_DROP over the stale 127 while results/ already held 126 nnz=1415).
+        # Never overwrite an existing file unless the candidate is strictly better (maxden, then nnz).
+        if dst.exists():
+            dok, dout = verify_scheme(fmm, op, n, dst)
+            m_den = re.search(r"maxden=(\d+)", dout)
+            m_nnz = re.search(r"nnz=(\d+)", dout)
+            if dok and m_den and m_nnz:
+                old = (int(m_den.group(1)), int(m_nnz.group(1)))
+                if (cand["maxden"], cand["nnz"]) >= old:
+                    print(f"KEEP: {dst.name} already holds maxden={old[0]} nnz={old[1]} "
+                          f"(candidate maxden={cand['maxden']} nnz={cand['nnz']}; catalog is stale)", file=sys.stderr)
+                    skipped += 1
+                    continue
         source_note = (
             f"Agent Cycle {args.cycle} {run_dir.name}/{cand['job_id']} "
             f"({status} {detail})"
