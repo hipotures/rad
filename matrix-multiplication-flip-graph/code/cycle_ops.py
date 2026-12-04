@@ -348,7 +348,9 @@ def cmd_promote(args: argparse.Namespace) -> int:
             m_nnz = re.search(r"nnz=(\d+)", dout)
             if dok and m_den and m_nnz:
                 old = (int(m_den.group(1)), int(m_nnz.group(1)))
-                if (cand["maxden"], cand["nnz"]) >= old:
+                # Same rank and ring already stored: only a strictly smaller maxden is a gain in rank_hunt;
+                # an nnz-only gain (v111: us7 133 nnz 1657 -> 1633 looked like a RANK_DROP) needs --allow-nnz.
+                if (cand["maxden"], cand["nnz"]) >= old or (cand["maxden"] >= old[0] and not args.allow_nnz):
                     print(f"KEEP: {dst.name} already holds maxden={old[0]} nnz={old[1]} "
                           f"(candidate maxden={cand['maxden']} nnz={cand['nnz']}; catalog is stale)", file=sys.stderr)
                     skipped += 1

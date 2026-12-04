@@ -18,11 +18,12 @@
 
 ## Operator Status & Escalation
 - `applied_directive_id`: `D002` *(adopted 2026-12-04 by agent-4090 during v109; relayed by the user from the Architect; `cargo-v18` not built yet -> Phase-0 shots on `cargo-v17`)*
-- `last_cycle`: `109` (`v110`, D002 Phase 0, `2026-12-04T13:41Z`)
-- `active_run`: `v111`:
-  - stage 2 from sister-format F2 images found by `code/sister_f2_scan.sh` (all in the ss/sw/ww family): ww6 110 (record 114), sw7 152 (172), ww7 152 / 172 (181), sw8 229 (244), ww8 229 (267);
-  - `at-r-drop` on the new us7 133, us8 196 and uk7 128 `Z_T`.
-- `cycles_since_rank_drop`: `0` *(C109: **us7 135 -> 133 `Z_T`** and **us8 197 -> 196 `Z_T`**, by stage 2 from the F2 images of `uw7_r133_zt` / `uw8_r196_zt` relabelled as us7 / us8; **uk7 `Z_T` 129 -> 128** via a 300 s `Z_T` relay from `border(uk6_r79_zt)`=142. Negatives: ww8 from the `sw8_r244` F2 image: walks reach 231 but 128k tests give 0 `gen4`; ww8 border(ww7_r181)=343 relays reach 270/271; `restrict_index` does not support kk.)*
+- `last_cycle`: `110` (`v111`, `2026-12-04T14:50Z`)
+- `active_run`: `v112` on `cargo-v17`:
+  - uk7 stage 2 from six stuck rank-127 `gen4` (v111 `at-r-drop` on 128 `Z_T`: 709 `gen4` at 127, 0 lifts) and 128 `at-r-drop` x2;
+  - 300 s `Z_T` relays: `border(uk7_r128_zt)` = uk8 at 212 (x2, record 192) and `border(us7_r133_zt)` = us8 at 225 (x1, record 196);
+  - kk8 216 x2.
+- `cycles_since_rank_drop`: `1` *(C110 had no drop. All six ss/sw/ww sister F2 images (ww6 110, sw7 152, ww7 152/172, sw8 229, ww8 229) gave ~1M tests and 0 `gen4`: the F2 -> Z lift is blocked in this family, unlike uw -> us. us7 133 / us8 196 `at-r-drop`: walks never leave R. `promote` now refuses nnz-only gains over existing `results/` files without `--allow-nnz`.)*
 - `escalation`: `resolved` *(D002)*
 - `top_walls`:
   1. `kt8=126`: ~90k rank-125 candidates tested (v102-v103, `--lift-as 125`), 0 `gen4`; ~8k `gen4` at 126, only one lift.
