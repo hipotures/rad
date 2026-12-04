@@ -17,12 +17,12 @@
 
 ## Operator Status & Escalation
 - `applied_directive_id`: `D001` *(adopted 2026-12-04T06:20Z by agent-4090 after Cycle 95 / v96)*
-- `last_cycle`: `95` (`v96`, `2026-12-04T05:58Z`)
-- `active_run`: `v97` (uk6 80 rank hunt: stage 2 from 6 stuck rank-80 `gen4`, 80 `Q` image at 80 / harvest 79, uk7 127 / uk8 192 bb4; launched before D001 adoption, finishes ~06:40Z) + Colab c97 (uk6 80 frontier bb4, seed 99017)
-- `cycles_since_rank_drop`: `0` *(Cycle 95: **`uk6` 81 `Z_T` -> 80 `Q`** (`maxden=55`), the only lift among 24 rank-80 `gen4` of "at R" `68719 s4`)*
-- `escalation`: `open` *(D002 still pending; counter reset by the uk6 drop)*
+- `last_cycle`: `96` (`v97`, `2026-12-04T06:40Z`)
+- `active_run`: `v98` (`cycle_ops.py launch`, `at-r-drop` on uk6 80 x4 and D001 targets sk8 215, kt8 127 x2, uu9 143, uu10 188, ss8 229, ul8 170, uk8 192, kk8 227, uk7 127; uk8 stage 2 from a rank-191 `gen4`) + Colab c97 (uk6 80 frontier bb4, seed 99017; finishing)
+- `cycles_since_rank_drop`: `1` *(last strict `rank ↓`: Cycle 95 `uk6` 81 -> 80 `Q`; Cycle 96 ring upgrade **`uk6` 80 `Q` -> `Z_T`** (`nnz=830`) via stage 2 from stuck rank-80 `gen4`)*
+- `escalation`: `open` *(D002 still pending)*
 - `top_walls`:
-  1. `ul8=170`: F2 reaches 168–169, ~700 `no_reconstruction` / `stuck_step_2` on 2-adic lift.
-  2. `kk8=227` / `uk8=192` / `ug8=222`: gen4 frontiers at R-1..R-2 stall with 0 lifts (ug8: ~12.5k `gen4` at 220/221, all `stuck_step_2`).
-  3. `kt8=127`: ~19k `gen4` at 127, 1 extra lift (`maxden` 21); 0 `gen4` at 126.
-- `handoff_note`: From v97 on: `cycle_ops.py` summary / promote / launch, no README edits, no nnz-only promotions while `mode: rank_hunt`.
+  1. `uk6=80`: stage 2 / image at 80: ~250k `gen4`, ~5k lifts, all at 80; harvest 79 from the image: 0 hops.
+  2. `kk8=227` / `uk8=192` / `ug8=222`: gen4 frontiers at R-1..R-2 stall with 0 lifts (uk8: 5.8k `gen4` at 191, all `stuck_step_2`).
+  3. `kt8=127` / `uk7=127`: ~19k / 27k `gen4` at 127, no better ring; 0 `gen4` below.
+- `handoff_note`: Operator runs `cycle_ops.py` summary / promote / launch only; no README edits, no nnz-only promotions while `mode: rank_hunt`.
