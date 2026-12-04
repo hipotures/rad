@@ -18,9 +18,13 @@
 
 ## Operator Status & Escalation
 - `applied_directive_id`: `D002` *(adopted 2026-12-04 by agent-4090 during v109; relayed by the user from the Architect; `cargo-v18` not built yet -> Phase-0 shots on `cargo-v17`)*
-- `last_cycle`: `107` (`v108`, `2026-12-04T14:50Z`)
-- `active_run`: `v109` (kk8 216 `Z` image: `at-r-drop` x4 -> 215 (slack 4/8, both flag sets) and `at-r` x2 for `Z_T`; stage 2 from eight rank-216 `gen4`; kt8 126 `at-r-drop` x1).
-- `cycles_since_rank_drop`: `0` *(reset on D002 adoption; was 1. C107: kk8 216 `RING_UP` `Q` -> `Z` (`nnz=3197`, stage 2 `68719 s4`), no `rank ↓`. kk8 chain today: 227 -> 219 (C104) -> 217 (C105) -> 216 (C106) -> 216 `Z` (C107). In v108, `at-r-drop` on the 216 `Q` image gave ~58k rank-215 tests and 0 `gen4`; all walks bottom out at 214.)*
+- `last_cycle`: `108` (`v109`, `2026-12-04T15:40Z`; 0 drops: kk8 216 `Z` image `at-r-drop` x4 gave ~77k rank-215 tests, 0 `gen4`)
+- `active_run`: `v110` = D002 Phase 0 on `cargo-v17`:
+  - **Sister-format F2 images:** the mod-2 images of `uw7_r133_zt`, `uw8_r196_zt` and `sw8_r244_zt` relabelled as `us7`, `us8` and `ww8` pass `fmm verify` over F2. Stage 2 from them: ww8 at 244 x4 (record 267), us7 at 133 x3 (record 135), us8 at 196 x2 (record 197). Over Z the relabelled schemes have 112/168 mismatches, so a lift is required.
+  - **Borders + 300 s `Z_T` relays:** `border(uk6_r79_zt)` gives uk7 at rank 142 (x1 relay); `border(ww7_r181_zt)` gives ww8 at rank 343 (x2 relays).
+  - **kk8 216:** x2.
+  - **Not runnable:** `restrict_index` kk8 -> kk7, because `code/restrict_index.sh` supports only st/wt/ut/uu.
+- `cycles_since_rank_drop`: `0` *(reset on D002 adoption; C108 had no drop)*
 - `escalation`: `resolved` *(D002)*
 - `top_walls`:
   1. `kt8=126`: ~90k rank-125 candidates tested (v102-v103, `--lift-as 125`), 0 `gen4`; ~8k `gen4` at 126, only one lift.
