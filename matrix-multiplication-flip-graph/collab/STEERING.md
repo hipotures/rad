@@ -22,21 +22,19 @@
 
 ## Operator Status & Escalation
 - `applied_directive_id`: `D002` *(adopted 2026-12-04 by agent-4090 during v109; relayed by the user from the Architect; `cargo-v18` not built yet -> Phase-0 shots on `cargo-v17`)*
-- `last_cycle`: `126` (`v125`, `2026-12-04T22:57Z`)
-- `active_run`: `v126` (`cargo-v18.1`, 11 jobs):
-  - ug6 106 `stage2` from the 2 stuck rank-106 `gen4` of v125 (a 106 `Z_T` would be a ring-up over 106 `Q` d<=4096);
-  - ug6 107 `Z_T` `at-r` x2 (Track 1 and Track 2);
-  - `Z_T` relays: sk8 228 x2 and kt8 128;
-  - kt8 from the 123 endpoint of the kt8 130 seed;
-  - restriction seeds us7 135 and uk7 129;
-  - Track 2: uu6 49 `at-r`.
-- `cycles_since_rank_drop`: `2` *(C126 (v125):*
-  - ***sk8 `Z_T` 232 -> 228** (relay);*
-  - ***ug6 `Z_T` 108 -> 107**, from a Track 2 `at-r` slot (3,814 rank-107 lifts; 3 rank-106 `gen4` are stuck even with `--attempts 32`);*
-  - *kt8: 5 F2 jobs reach 121 again, but 0 `gen4` at 120..125 in ~780k tests (pd0 = pd4), so it is a mod-4 wall at the 121 basin;*
-  - *restriction seeds uu8/uu7/ul6/uw6: 0 hops below the record.*
-  - *Track 2 fronts in `pareto/front.md`: ug6 107 needs 384 additions after CSE (108 baseline: 411), and ug4 34 needs 103 (baseline 128).*
-  - *Since D002: -44 ranks over 13 formats; earlier C125 (v124): sk8 `Z_T` 240 -> 232, st5 maxden 64 -> 2.)*
+- `last_cycle`: `127` (`v126`, `2026-12-05T00:00Z`)
+- `active_run`: `v127` (`cargo-v18.1`, 8 jobs):
+  - ug6 106 `Z_T` `at-r-drop` (hmin 100, lift-as 105) x3 (pd4 and one pd0), plus `at-r` 106 for Track 2;
+  - gt6 106 `Z_T` `at-r-drop` x2;
+  - sk8 227 `Z_T` relays x2.
+- `cycles_since_rank_drop`: `3` *(C127 (v126):*
+  - ***ug6 106 `Q` (d<=4096) -> `Z_T` ring-up**, by `stage2` from a stuck rank-106 `gen4` of the Track 2 at-r line (108 -> 107 -> 106 `Z_T`);*
+  - ***gt6 106 `Q` -> `Z_T`**, its exact isotwin (`code/iso_twin.sh`);*
+  - ***sk8 `Z_T` 228 -> 227** (relay).*
+  - *kt8 123 basin: 0 `gen4` in 139k tests, so kt8 F2 is paused; the kt8 128 `Z_T` relay made 0 hops.*
+  - *Restriction seeds us7/uk7: 0 hops.*
+  - *Track 2: ug6 106 `Z_T` costs 437 additions after CSE with G 362 (106 `Q`: 627 / 35,978); see `pareto/front.md`.*
+  - *Since D002: -44 ranks over 13 formats; C126: sk8 `Z_T` 232 -> 228, ug6 `Z_T` 108 -> 107.)*
 - `operator_note`: restriction (`code/restrict_index_xy.py`, `restrict_index.sh` for uu/ut/st/wt) of each new record seeds the n-1 format, and `fmm border` seeds n+1. Re-lift `no_reconstruction` offline with `--attempts 32` (about 4 s/file). Targets accept a 7th field `pdN` (per-job `PLUS_DENOM`).
 - `d003_evidence`: after v114 (pd4) and v118 (pd0/pd32), uu9, uu10, sk8, ul8, sg6, kg6, sg7 and the F3 n=8 runs (kk8, uk8, ww8, sw8) are 0-hop walls under the fixed `kAdaptiveOverlap`.
 - `v18_status`: all 5 D002 items are built (cargo test 32/32).
