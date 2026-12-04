@@ -119,20 +119,13 @@ find_best_zt_in_dir() {
 }
 
 find_lowest_mod4() {
-  local jdir="$1" fmt="$2"
-  local best_r=999999 best_f="" f bn r
-  shopt -s nullglob
-  for f in "$jdir"/mod4/${fmt}_r*.scheme.txt; do
-    bn=$(basename "$f")
-    r=$(sed -nE "s/^${fmt}_r([0-9]+)_.*/\1/p" <<< "$bn")
-    [[ -n "$r" ]] || continue
-    if [[ "$r" -lt "$best_r" ]]; then
-      best_r="$r"; best_f="$f"
-    fi
-  done
-  shopt -u nullglob
-  if [[ -n "$best_f" ]]; then
-    printf "%s\t%s\n" "$best_r" "$best_f"
+  # ls + sort instead of a per-file bash loop: an "at R" run on a small format can leave >100k mod4 files
+  # (kt6 54 in v94: 118k files, the bash loop ran for minutes with the GPU idle).
+  local jdir="$1" fmt="$2" line
+  [[ -d "$jdir/mod4" ]] || return 0
+  line=$(ls -f "$jdir/mod4" | sed -nE "s/^(${fmt}_r([0-9]+)_.*\.scheme\.txt)$/\2\t\1/p" | sort -n -k1,1 | head -n 1)
+  if [[ -n "$line" ]]; then
+    printf "%s\t%s\n" "$(cut -f1 <<< "$line")" "$jdir/mod4/$(cut -f2 <<< "$line")"
   fi
 }
 
