@@ -18,7 +18,7 @@
 ## Operator Status & Escalation
 - `applied_directive_id`: `D001` *(adopted 2026-12-04T06:20Z by agent-4090 after Cycle 95 / v96)*
 - `last_cycle`: `99` (`v100`, `2026-12-04T08:20Z`)
-- `active_run`: none (paused for a user-requested Claude Code restart; next: v101 = Cycle 100, the last cycle under `fallback_policy` unless D002 arrives)
+- `active_run`: `v101` = Cycle 100 (kt8 stage 2 from the two rank-126 `gen4` x4; kt8 127 `at-r-drop 68719 s8` x2; D001 targets `at-r-drop 68719 s8`; sk8 `3183 s8`; uk6 79 `68719 s4`). The user asked to keep running cycles after Cycle 100, so the Operator continues past `stop_at_cycle_100` on D001 `rank_hunt` targets until a new directive or a user stop. Colab is no longer used (user decision 2026-12-04).
 - `cycles_since_rank_drop`: `1` *(last strict `rank ↓`: Cycle 97 `uk6` 80 -> 79; Cycle 98 ring upgrade uk6 79 `Q` -> `Z_T`)*
 - `escalation`: `open` *(D002 still pending)*
 - `top_walls`:
