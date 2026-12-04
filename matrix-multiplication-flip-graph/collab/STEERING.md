@@ -26,4 +26,5 @@
   2. `kt8=127`: v100 `68719 s8` produced the first 2 `gen4` at 126 (both `stuck_step_2`) -> stage-2 candidate for v101.
   3. D001 targets with both flag sets (v98-v100): sk8 215, uu9 143, uu10 188, ss8 229, ul8 170, uk7 127, uk8 192 (`gen4` at 191 only), kk8 227 (walk to 223, `gen4` 225): 0 lifts below R.
 - `colab`: c97 / c99 results were lost (remote packing hit the ~55 s `colab exec` limit, then the session was stopped; both had `best_rank` 79, so no lower rank was lost). Fixed in `code/colab_l4_campaign.py`: detached packing with a marker-file poll and download retries.
+- `cpu_note`: from v102, `at-r-drop` jobs pass `--lift-as <fmt>:<R-1>` and `--hensel-rank R-1` (`cycle_ops.py`). In v100 ~99-100% of the 12 lift threads went to rank-R schemes that can never win in this mode; `--harvest R` is unchanged.
 - `handoff_note`: Operator runs `cycle_ops.py` summary / promote / launch only; no README edits, no nnz-only promotions while `mode: rank_hunt`.

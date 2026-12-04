@@ -464,11 +464,14 @@ def cmd_launch(args: argparse.Namespace) -> int:
             harvest, hrank, win_thresh = r, r, r
             mtag = "atR"
         elif mode == "at-r-drop":
-            harvest, hrank, win_thresh = r, r, r - 1
+            harvest, hrank, win_thresh = r, r - 1, r - 1
             mtag = "atRdrop"
         else:  # stage2
             harvest, hrank, win_thresh = r, r, r
             mtag = "fr"
+        # at-r-drop keeps --harvest R (unchanged GPU harvesting) but lifts only ranks <= R-1: in v100 ~99-100% of
+        # the lift-thread CPU time went to rank-R schemes (gen4 + Hensel), which can never win in this mode.
+        extra = f"--lift-as {f}:{r - 1}" if mode == "at-r-drop" else ""
 
         if sp["start_override"]:
             sfile = sp["start_override"]
@@ -481,7 +484,7 @@ def cmd_launch(args: argparse.Namespace) -> int:
         job_lines.append(
             f'run_seeded_f2 "{jid}" "{op}" "{n}" "{f}" "{sfile}" '
             f'"{r}" "{harvest}" "{hmin}" "{hrank}" "{fl}" "{args.walks}" '
-            f'"{sl}" "{args.secs}" "{seed}" "{args.threads}" "{win_thresh}"'
+            f'"{sl}" "{args.secs}" "{seed}" "{args.threads}" "{win_thresh}" "{extra}"'
         )
 
     starts_block = "\n".join(start_lines) if start_lines else ": # all stage2 starts"
