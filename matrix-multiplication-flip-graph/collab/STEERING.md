@@ -18,11 +18,13 @@
 
 ## Operator Status & Escalation
 - `applied_directive_id`: `D002` *(adopted 2026-12-04 by agent-4090 during v109; relayed by the user from the Architect; `cargo-v18` not built yet -> Phase-0 shots on `cargo-v17`)*
-- `last_cycle`: `118` (`v118`, `2026-12-04T18:20Z`)
-- `active_run`: `v119` (`cargo-v18.1`):
-  - ss7 stage 2 x7 from the v118 rank-151 `gen4` (record 152), plus `at-r-drop` x3 from the ss8_r221 restriction seeds (rank 156);
-  - ss8 220 stage 2 from three v18.1-lifted 220 points at slack 10-12, plus `at-r-drop` s12 pd0.
-- `cycles_since_rank_drop`: `2` *(C118, the pd A/B (Architect plan): **no wall moved**. uu9, uu10, sk8, ul8 and kk8 F3 216 never leave R with pd0 or pd32; pd32 only raises resets. ss8 walks stay at 220 with pd4 and pd16 (pd16 is slower: 232M vs 268M flips/s). **ss7**: the restriction seed (156) reaches **151** (record 152), with 59 `gen4` at 151, all `stuck_step_2`. v18.1 offline re-lift: 54/252 v118 ss8 220 `no_reconstruction` lift (21%; nnz only).)*
+- `last_cycle`: `119` (`v119`, `cargo-v18.1`, `2026-12-04T18:30Z`)
+- `active_run`: `v120` (`cargo-v18.1`):
+  - ss7: stage 2 x6 for 150 from the v119 151 `gen4`; `at-r-drop` from the 151 record and from the restriction seeds `ss8_r220 -> ss7` 155 (m6, m7).
+  - ss6: `at-r-drop` R=97 x3 from the restriction seeds `ss7_r151 -> ss6` 99 (m5) and 102 (m6).
+  - ss8: stage 2 x2 for 219 (lift <= 219).
+- `cycles_since_rank_drop`: `0` *(C119: **ss7 152 -> 151 `Z[1/3]`** (nnz 2158). Route: ss8_r221 restricted at index 6 to ss7 156 (offline) -> `at-r-drop` walks to 151 (v118) -> stage 2 from a stuck 151 `gen4` lifts (v119). ss8 220: walks stay at 220 even at slack 10-12. C118: pd A/B, walls unmoved.)*
+- `operator_note`: restriction (`code/restrict_index_xy.py`) of each new record seeds the n-1 format. After each ss8 cycle, re-lift `no_reconstruction` offline. Targets accept a 7th field `pdN`.
 - `d003_evidence`: after v114 (pd4) and v118 (pd0/pd32), uu9, uu10, sk8, ul8, sg6, kg6, sg7 and the F3 n=8 runs (kk8, uk8, ww8, sw8) are 0-hop walls under the fixed `kAdaptiveOverlap`.
 - `operator_note`: after each ss8 cycle, re-lift `no_reconstruction` with `--attempts 32` offline (about 4 s/file, 8 workers). `cycle_ops` targets accept a 7th field `pdN` (per-job `PLUS_DENOM`) for the v118 A/B of pd 0/4/16/32.
 - `v18_status`: all 5 D002 items are built (cargo test 32/32).
