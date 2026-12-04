@@ -18,15 +18,9 @@
 
 ## Operator Status & Escalation
 - `applied_directive_id`: `D002` *(adopted 2026-12-04 by agent-4090 during v109; relayed by the user from the Architect; `cargo-v18` not built yet -> Phase-0 shots on `cargo-v17`)*
-- `last_cycle`: `113` (`v114`, the first `cargo-v18` diagnostic, `2026-12-04T16:00Z`)
-- `active_run`: `v115` (`cargo-v18`, `PLUS_DENOM=4`):
-  - ss8 stage 2 from six rank-227 `gen4` and `at-r-drop` x2;
-  - uk8 190 `at-r-drop` x2 and uk7 126 `at-r-drop` x2;
-  - kk8 216 and us7 133 `at-r-drop`.
-- `cycles_since_rank_drop`: `1` *(C113 v18 diagnostic results:*
-  - *Block A (fixed `kAdaptiveOverlap` + `PLUS_DENOM=4`, `hmin=R-2`): only **ss8** moved, with walks reaching 227 for the first time (record 229) and 18 `gen4` at 227, all `stuck_step_2`. uu9, uu10, sk8, ul8, sg6, kg6 and sg7 never left R (sg6/kg6 `rst`=2-4).*
-  - *Block B (F3 on n=8): the kk8, uk8, ww8 and sw8 F3 walks never leave R, so there were 0 lift tests.*
-  - *Block C: uk8 `border(uk7_r126)`=210 relay -> 190 again (nnz only).)*
+- `last_cycle`: `114` (`v115`, `2026-12-04T16:55Z`)
+- `active_run`: `v116` (`cargo-v18`, `PLUS_DENOM=4`): ss8 chained stage 2 from `gen4` at 221 (x4), 222 (x3) and 225 (x4), plus kk8 216 `at-r` x1.
+- `cycles_since_rank_drop`: `2` *(C114: ss8 stage 2 from the 227 `gen4` -> walks to 221-225 and `gen4` at 225 / 222 / 221, all `stuck_step_2`; the chain looks like the kk8 chain before its drop. uk8 190, uk7 126 and us7 133 `at-r-drop`: walks never leave R. kk8 216: 11k rank-215 tests, 0 `gen4`. C113 = v18 diagnostic: ss8 walks reached 227 for the first time; F3 n=8 walks never leave R.)*
 - `v18_status`: all 5 D002 items are built (cargo test 32/32).
   - **Speed:** GPU flips/s is equal to v17. `resets=0` in v17 confirms that the old `kAdaptiveOverlap` was dead.
   - **Lift throughput:** a 60 s kk8 `at-r-drop` gives 10.8k tests (v17: 10.0k); R-1 tests are up 15%, `skipped` is 45k vs 178k.
