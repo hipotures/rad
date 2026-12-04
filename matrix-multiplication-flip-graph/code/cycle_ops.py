@@ -574,6 +574,7 @@ FMM="{args.fmm}"
 RES="$ROOT/runs/20261129T1003Z-structured-formats-n6/results"
 DIR="$ROOT/{run_dir_rel}"
 source "$ROOT/code/gpu_cycle_lib.sh"
+{f'export PLUS_DENOM={args.plus_denom}' if args.plus_denom else ': # PLUS_DENOM default (0)'}
 echo "[$(ts)] === CYCLE {args.cycle}/v{args.version} ({len(specs)}x{args.secs}s, default mode={args.mode} flags={args.flags} slack={args.slack}) ==="
 {starts_block}
 verify_starts
@@ -643,6 +644,7 @@ def main() -> int:
     pl.add_argument("--hmin-delta-drop", type=int, default=2, help="hmin = R - this for at-r-drop (v18)")
     pl.add_argument("--walks", type=int, default=0, help="0 = auto by slots (3584 / 3072 / 2048)")
     pl.add_argument("--relay-secs", type=int, default=300, help="seconds per zt-relay job")
+    pl.add_argument("--plus-denom", type=int, default=0, help="export PLUS_DENOM for F2/F3 jobs (v18; 0 = off)")
     pl.add_argument("--threads", type=int, default=12)
     pl.add_argument("--dry-run", action="store_true")
     pl.set_defaults(func=cmd_launch)

@@ -18,9 +18,12 @@
 
 ## Operator Status & Escalation
 - `applied_directive_id`: `D002` *(adopted 2026-12-04 by agent-4090 during v109; relayed by the user from the Architect; `cargo-v18` not built yet -> Phase-0 shots on `cargo-v17`)*
-- `last_cycle`: `111` (`v112`, `2026-12-04T14:50Z`)
-- `active_run`: `v113` (`cargo-v17`, started before v18 was validated): uk7 stage 2 from the first rank-126 `gen4` (x4), uk7 127 `Z_T` `at-r-drop` x2, stage 2 at 127 x2, uk8 border-212 `zt-relay`.
-- `cycles_since_rank_drop`: `2` *(C110 had no drop. C111: uk7 r=127 `Q` -> `Z_T` (`RING_UP`); uk8 border relays 212 -> 193 (record 192); us8 225 -> 197 (record 196).)*
+- `last_cycle`: `112` (`v113`, `cargo-v17`, `2026-12-04T15:30Z`)
+- `active_run`: `v114`, the first `cargo-v18` diagnostic cycle per Architect guidance, all with `PLUS_DENOM=4`:
+  - **Block A:** `at-r-drop 68719` with `hmin=R-2` and auto `--walks` on uu9 143, uu10 188, sk8 215, ss8 229, ul8 170, sg6 126, kg6 120, sg7 196.
+  - **Block B:** F3 on n=8 with `full_vars <= 45000`: kk8 216 (`4075 s6`, `69611 s8`), uk8 190, ww8 267, sw8 244.
+  - **Block C:** 300 s `Z_T` relay (3645) from `border(uk7_r126_zt)` = uk8 at rank 210.
+- `cycles_since_rank_drop`: `0` *(C112: **uk7 127 -> 126 `Z_T`** by stage 2 from the first rank-126 `gen4`; **uk8 192 -> 190 `Z_T`** by a 300 s `Z_T` relay from `border(uk7_r128_zt)`=212, the D002 border chain uk6 79 -> uk7 -> uk8.)*
 - `v18_status`: all 5 D002 items are built (cargo test 32/32).
   - **Speed:** GPU flips/s is equal to v17. `resets=0` in v17 confirms that the old `kAdaptiveOverlap` was dead.
   - **Lift throughput:** a 60 s kk8 `at-r-drop` gives 10.8k tests (v17: 10.0k); R-1 tests are up 15%, `skipped` is 45k vs 178k.

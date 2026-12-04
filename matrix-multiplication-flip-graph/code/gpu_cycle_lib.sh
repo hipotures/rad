@@ -271,7 +271,7 @@ run_seeded_f3() {
   jline=$("$FMM" gpu \
     --ring f3 --start "$start_file" \
     --harvest "$harvest" --harvest-min "$hmin" \
-    --lift-threads "$thr" --pool-delta 0 --plateau 100000 --plus-denom 0 \
+    --lift-threads "$thr" --pool-delta 0 --plateau 100000 --plus-denom "${PLUS_DENOM:-0}" \
     --flags "$flags" --walks "$walks" --slack "$slack" \
     --seconds "$secs" --seed "$seed" --out "$jdir" \
     2> "$jdir/stderr.log" | tail -n 1 || true)
