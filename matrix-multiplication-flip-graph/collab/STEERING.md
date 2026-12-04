@@ -20,11 +20,8 @@
 - `applied_directive_id`: `D002` *(adopted 2026-12-04 by agent-4090 during v109; relayed by the user from the Architect; `cargo-v18` not built yet -> Phase-0 shots on `cargo-v17`)*
 - `last_cycle`: `115` (`v116`, `2026-12-04T17:30Z`)
 - `active_run`: `v117` (`cargo-v18`, `PLUS_DENOM=4`): ss8 stage 2 from nine rank-220 `gen4` (~4.4k at 220 in v116), ss8 221 `at-r-drop` x2 and `at-r` x1 (ring).
-- `cycles_since_rank_drop`: `0` *(C115: **ss8 229 -> 221 `Z[1/3]`** (-8, `nnz=3262`), the first `cargo-v18` rank drop.*
-  - *v114: with the fixed `kAdaptiveOverlap` + `PLUS_DENOM=4`, the ss8 walks reached 227 for the first time (all earlier cycles stayed at 229).*
-  - *v115: chained stage 2 brought `gen4` 227 -> 225 / 222 / 221.*
-  - *v116: lift at 221 (`3183 s6`).*
-  - *No-reconstruction now shows up at 220 (68-78 per job).)*
+- `cycles_since_rank_drop`: `0` *(C116, offline: **ss8 221 -> 220 `Z[1/3*5*7]`** (maxden 21, nnz 3351). `fmm lift --hensel --attempts 32` reconstructs 2/288 rank-220 and 3/243 rank-221 `no_reconstruction` files from v116/v117, against 0 with the default 4 attempts. The 220 candidates came from the in-flight v117 chain. Restriction ss8_r221 -> ss7 gives 156 at best (record 152); it is a seed, see `work/raw/v118-offline.log`. C115: ss8 229 -> 221 `Z[1/3]`.)*
+- `operator_note`: after each ss8 cycle, re-lift `no_reconstruction` with `--attempts 32` offline (about 4 s/file, 8 workers). `cycle_ops` targets accept a 7th field `pdN` (per-job `PLUS_DENOM`) for the v118 A/B of pd 0/4/16/32.
 - `v18_status`: all 5 D002 items are built (cargo test 32/32).
   - **Speed:** GPU flips/s is equal to v17. `resets=0` in v17 confirms that the old `kAdaptiveOverlap` was dead.
   - **Lift throughput:** a 60 s kk8 `at-r-drop` gives 10.8k tests (v17: 10.0k); R-1 tests are up 15%, `skipped` is 45k vs 178k.

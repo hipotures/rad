@@ -405,6 +405,7 @@ def _parse_target_spec(
       fmt:n:r:mode
       fmt:n:r:mode:flags:slack
       fmt:n:r:stage2:flags:slack:@path/to/frontier.scheme.txt
+      fmt:n:r:mode:flags:slack:pdN[:@file]   (v18: per-job PLUS_DENOM=N, overrides --plus-denom)
     """
     start_override = None
     if ":@" in raw:
@@ -418,6 +419,11 @@ def _parse_target_spec(
     mode = parts[3] if len(parts) >= 4 and parts[3] else default_mode
     flags = int(parts[4]) if len(parts) >= 5 and parts[4] else default_flags
     slack = int(parts[5]) if len(parts) >= 6 and parts[5] else default_slack
+    pd = None
+    if len(parts) >= 7 and parts[6]:
+        if not re.fullmatch(r"pd\d+", parts[6]):
+            raise ValueError(f"7th field must be pdN (per-job PLUS_DENOM): {raw}")
+        pd = int(parts[6][2:])
     if mode not in ("sub1", "at-r", "at-r-drop", "stage2", "zt-relay", "f3"):
         raise ValueError(f"Unsupported mode {mode!r} in {raw}")
     if mode == "stage2" and not start_override:
@@ -432,6 +438,7 @@ def _parse_target_spec(
         "flags": flags,
         "slack": slack,
         "start_override": start_override,
+        "pd": pd,
     }
 
 
@@ -506,6 +513,9 @@ def cmd_launch(args: argparse.Namespace) -> int:
         mode, fl, sl = sp["mode"], sp["flags"], sp["slack"]
         seed = args.seed + idx
         walks = args.walks or _auto_walks(r, sl)
+        # per-job PLUS_DENOM: bash applies a VAR=value prefix to a function call for that call only
+        pdpre = f"PLUS_DENOM={sp['pd']} " if sp["pd"] is not None else ""
+        pdtag = f"_pd{sp['pd']}" if sp["pd"] is not None else ""
         # v18: at-r-drop only lifts R-1 (--lift-as), so ranks below R-2 are not harvested by default
         hmin = max(1, r - (args.hmin_delta_drop if mode == "at-r-drop" else args.hmin_delta))
         if mode == "zt-relay":
@@ -514,9 +524,9 @@ def cmd_launch(args: argparse.Namespace) -> int:
             if not sfile.startswith(("/", "$")):
                 sfile = f"$ROOT/{sfile}"
             win = _zt_record(f, r) - 1
-            jid = f"{idx:02d}_{f}_{r}_ztrelay_{fl}s{sl}"
+            jid = f"{idx:02d}_{f}_{r}_ztrelay_{fl}s{sl}{pdtag}"
             job_lines.append(
-                f'run_zt_relay "{jid}" "{op}" "{n}" "{f}" "{sfile}" "{r}" "{fl}" "{walks}" "{sl}" 50000 '
+                f'{pdpre}run_zt_relay "{jid}" "{op}" "{n}" "{f}" "{sfile}" "{r}" "{fl}" "{walks}" "{sl}" 50000 '
                 f'"{args.relay_secs}" "{seed}" "{win}"'
             )
             continue
@@ -525,9 +535,9 @@ def cmd_launch(args: argparse.Namespace) -> int:
             sfile = sp["start_override"] or f"$DIR/starts/{f}_r{r}.f3.txt"
             if not sfile.startswith(("/", "$")):
                 sfile = f"$ROOT/{sfile}"
-            jid = f"{idx:02d}_{f}_{r}_f3_{fl}s{sl}"
+            jid = f"{idx:02d}_{f}_{r}_f3_{fl}s{sl}{pdtag}"
             job_lines.append(
-                f'if [[ -e "{sfile}" ]]; then run_seeded_f3 "{jid}" "{op}" "{n}" "{f}" "{sfile}" "{r}" "{r - 1}" '
+                f'if [[ -e "{sfile}" ]]; then {pdpre}run_seeded_f3 "{jid}" "{op}" "{n}" "{f}" "{sfile}" "{r}" "{r - 1}" '
                 f'"{hmin}" "{fl}" "{walks}" "{sl}" "{args.secs}" "{seed}" "{args.threads}" "{r - 1}"; '
                 f'else echo "[$(ts)] SKIP {jid} (no F3 start)"; fi'
             )
@@ -555,9 +565,9 @@ def cmd_launch(args: argparse.Namespace) -> int:
         else:
             sfile = f"$DIR/starts/{f}_r{r}.f2.txt"
 
-        jid = f"{idx:02d}_{f}_{r}_{mtag}_{fl}s{sl}"
+        jid = f"{idx:02d}_{f}_{r}_{mtag}_{fl}s{sl}{pdtag}"
         job_lines.append(
-            f'run_seeded_f2 "{jid}" "{op}" "{n}" "{f}" "{sfile}" '
+            f'{pdpre}run_seeded_f2 "{jid}" "{op}" "{n}" "{f}" "{sfile}" '
             f'"{r}" "{harvest}" "{hmin}" "{hrank}" "{fl}" "{walks}" '
             f'"{sl}" "{args.secs}" "{seed}" "{args.threads}" "{win_thresh}" "{extra}"'
         )
