@@ -17,6 +17,7 @@ They live only in `pareto/`. The one exception is `ug6_r107_zt` (C126), which is
 | ug6 | 107 | 30,230 lifts (v125-v126): 2,000 of 17,785 unique | - (new rank) | 384 / 200; 386 / 138; 399 / 136; 403 / 135 |
 | ug6 | 108 | 18,020 lifts (v125 Track 2 jobs 13-14): 2,000 of 11,760 unique | 411 / 220.0 | 386 / 130; 401 / 118 |
 | uu6 | 49 | 216k files (v92, v96) + v130/07 (34k lifts) + v134/13 (147k files, 64k unique; top 300 audited each) | 170 / 157.0 | 155 / 217; 158 / 171; 159 / 169; 160 / 167; 162 / 152; 163 / 144 |
+| ut6 | 49 | v135/10 (172k files, 75k unique, top 300 audited) | 182 / 193.0 | 162 / 179; 164 / 159; 165 / 145; 167 / 105 |
 | ul6 | 76 | 187k files (v78, v95, v96): 3,000 of 102k unique; + v129/09 (62k files, 36.6k unique, top 300 audited) | 276 / 245.0 | 262 / 235; 265 / 219; 268 / 217; 270 / 194; 277 / 155 |
 | sw4 | 33 | v131/13 (5.0k files, 3.8k unique, top 300 audited); rank 32 Z[1/2] is now the Track 1 record (F5, C132) | 136 / 108.0 | 128 / 118; 130 / 102; 134 / 96 |
 | st6 | 63 | v131/14 (108k files, 103k unique, top 300 audited) | 268 / 206.0 | 251 / 176 |
