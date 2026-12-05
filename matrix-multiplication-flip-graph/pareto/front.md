@@ -20,6 +20,8 @@ They live only in `pareto/`. The one exception is `ug6_r107_zt` (C126), which is
 | ut6 | 49 | v135/10 (172k files, 75k unique, top 300 audited) | 182 / 193.0 | 162 / 179; 164 / 159; 165 / 145; 167 / 105 |
 | us6 | 86 | v136/11 (3.2k files, 2.1k unique, top 300 audited) | 391 / 359.0 | 365 / 389; 367 / 271; 375 / 247 |
 | uw6 | 86 | v136/12 (10.1k files, 9.2k unique, top 300 audited) | 343 / 419.0 | 326 / 381; 336 / 373; 338 / 349; 339 / 331; 353 / 329 |
+| uk6 | 79 | v137/09 (17k files, 12k unique, top 300 audited) | 302 / 189.0 | 290 / 178; 298 / 169; 301 / 164; 315 / 161 |
+| kk6 | 82 | v137/10 (40k files, 21k unique, top 300 audited) | 337 / 120.0 | 329 / 122; 332 / 120; 335 / 106 |
 | ul6 | 76 | 187k files (v78, v95, v96): 3,000 of 102k unique; + v129/09 (62k files, 36.6k unique, top 300 audited) | 276 / 245.0 | 262 / 235; 265 / 219; 268 / 217; 270 / 194; 277 / 155 |
 | sw4 | 33 | v131/13 (5.0k files, 3.8k unique, top 300 audited); rank 32 Z[1/2] is now the Track 1 record (F5, C132) | 136 / 108.0 | 128 / 118; 130 / 102; 134 / 96 |
 | st6 | 63 | v131/14 (108k files, 103k unique, top 300 audited) | 268 / 206.0 | 251 / 176 |
