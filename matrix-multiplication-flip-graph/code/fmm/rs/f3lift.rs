@@ -298,20 +298,41 @@ fn compute_residual_term_first(
     }
 }
 
-/// Add `(col, val)` mod 3 into a sparse row vector (merging duplicates cleanly later or inline).
+/// `x + y mod p` for residues in `0..p` (p = 3 or 5).
 #[inline]
-fn add_mod3(x: u8, y: u8) -> u8 {
+fn add_mod(x: u8, y: u8, p: u8) -> u8 {
     let s = x + y;
-    if s >= 3 { s - 3 } else { s }
+    if s >= p { s - p } else { s }
 }
 
 #[inline]
-fn sub_mod3(x: u8, y: u8) -> u8 {
-    if x >= y { x - y } else { x + 3 - y }
+fn sub_mod(x: u8, y: u8, p: u8) -> u8 {
+    if x >= y { x - y } else { x + p - y }
+}
+
+#[inline]
+fn mul_mod(x: u8, y: u8, p: u8) -> u8 {
+    ((x as u16 * y as u16) % p as u16) as u8
+}
+
+/// Inverse of a nonzero residue mod a prime p <= 7.
+#[inline]
+fn inv_mod(x: u8, p: u8) -> u8 {
+    (1..p).find(|&y| mul_mod(x, y, p) == 1).unwrap_or(0)
+}
+
+/// Residue prime of the scheme's ring (F3 -> 3, F5 -> 5, D003 5-adic lift).
+fn ring_prime(s: &Scheme) -> u8 {
+    if s.ring == Ring::F5 { 5 } else { 3 }
 }
 
 fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32) -> F3LiftResult {
-    debug_assert_eq!(s.ring, Ring::F3);
+    debug_assert!(matches!(s.ring, Ring::F3 | Ring::F5));
+    // D003: the same p-adic machinery for p = 3 (F3) and p = 5 (F5). For p = 3 every step below is
+    // the previous 3-adic code (row multipliers 1/2 are the old sub/add tags, the pivot scale 2 is
+    // the old negation).
+    let pr = ring_prime(s);
+    let pi = pr as i128;
     let mut out = F3LiftResult::default();
     if s.residual_z() == 0 {
         out.exact_zt = true;
@@ -321,10 +342,11 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
         out.max_den = 1;
         let dims = s.fmt.dims();
         let mut q = Vec::with_capacity(s.rank());
-        for (&[pa, pb, pc], &[na, nb, nc]) in s.terms.iter().zip(&s.neg) {
-            let va = (0..dims[0]).map(|i| (zt::coef(pa, na, i) as i64, 1)).collect();
-            let vb = (0..dims[1]).map(|i| (zt::coef(pb, nb, i) as i64, 1)).collect();
-            let vc = (0..dims[2]).map(|i| (zt::coef(pc, nc, i) as i64, 1)).collect();
+        for (k, (&[pa, pb, pc], &[na, nb, nc])) in s.terms.iter().zip(&s.neg).enumerate() {
+            let [ta, tb, tc] = s.two_at(k);
+            let va = (0..dims[0]).map(|i| (zt::coef5(pa, na, ta, i) as i64, 1)).collect();
+            let vb = (0..dims[1]).map(|i| (zt::coef5(pb, nb, tb, i) as i64, 1)).collect();
+            let vc = (0..dims[2]).map(|i| (zt::coef5(pc, nc, tc, i) as i64, 1)).collect();
             q.push([va, vb, vc]);
         }
         out.rational = Some(q);
@@ -339,14 +361,15 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
     let mut b = vec![0i128; db * r];
     let mut c = vec![0i128; dc * r];
     for (t, (&[pa, pb, pc], &[na, nb, nc])) in s.terms.iter().zip(&s.neg).enumerate() {
+        let [ta, tb, tc] = s.two_at(t);
         for i in 0..da {
-            a[i * r + t] = zt::coef(pa, na, i) as i128;
+            a[i * r + t] = zt::coef5(pa, na, ta, i) as i128;
         }
         for j in 0..db {
-            b[j * r + t] = zt::coef(pb, nb, j) as i128;
+            b[j * r + t] = zt::coef5(pb, nb, tb, j) as i128;
         }
         for k in 0..dc {
-            c[k * r + t] = zt::coef(pc, nc, k) as i128;
+            c[k * r + t] = zt::coef5(pc, nc, tc, k) as i128;
         }
     }
 
@@ -445,7 +468,7 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
         // d/dA_{i,t} contributes b_{j,t} c_{k,t} to row (i, j, k).
         for &(j, bv) in &nz_b {
             for &(k, cv) in &nz_c {
-                let v = (bv * cv).rem_euclid(3) as u8;
+                let v = (bv * cv).rem_euclid(pi) as u8;
                 if support_only {
                     for &(i, _) in &nz_a {
                         let col = a_col[i * r + t];
@@ -466,7 +489,7 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
         // d/dB_{j,t} contributes a_{i,t} c_{k,t} to row (i, j, k).
         for &(i, av) in &nz_a {
             for &(k, cv) in &nz_c {
-                let v = (av * cv).rem_euclid(3) as u8;
+                let v = (av * cv).rem_euclid(pi) as u8;
                 if support_only {
                     for &(j, _) in &nz_b {
                         let col = b_col[j * r + t];
@@ -487,7 +510,7 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
         // d/dC_{k,t} contributes a_{i,t} b_{j,t} to row (i, j, k).
         for &(i, av) in &nz_a {
             for &(j, bv) in &nz_b {
-                let v = (av * bv).rem_euclid(3) as u8;
+                let v = (av * bv).rem_euclid(pi) as u8;
                 if support_only {
                     for &(k, _) in &nz_c {
                         let col = c_col[k * r + t];
@@ -511,8 +534,8 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
     let mut zero_pos: Vec<usize> = Vec::new();
     let mut active_items: Vec<(usize, Vec<(usize, u8)>, u8)> = Vec::new();
     for pos in 0..m {
-        debug_assert_eq!(sum[pos].rem_euclid(3), 0);
-        let r0 = (-(sum[pos] / 3)).rem_euclid(3) as u8;
+        debug_assert_eq!(sum[pos].rem_euclid(pi), 0);
+        let r0 = (-(sum[pos] / pi)).rem_euclid(pi) as u8;
         let row = std::mem::take(&mut raw_rows[pos]);
         if row.is_empty() {
             if r0 != 0 {
@@ -533,8 +556,10 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
     let mut pivots: Vec<Option<(usize, Vec<(usize, u8)>)>> = vec![None; n];
     let mut pivot_order: Vec<(usize, usize)> = Vec::with_capacity(n.min(nrows));
     let mut check_rows: Vec<usize> = Vec::new();
-    // Compact row-op tape: tag 0 = neg(dst), tag 1 = row[dst] -= row[src], tag 2 = row[dst] += row[src]
+    // Compact row-op tape: tag 0 = row[dst] *= f, tag 1 = row[dst] -= f * row[src]
+    // (bits 62-63 tag, 58-61 f, 29-57 dst, 0-28 src).
     let mut ops: Vec<u64> = Vec::new();
+    let op_word = |tag: u64, f: u8, dst: usize, src: usize| (tag << 62) | ((f as u64) << 58) | ((dst as u64) << 29) | (src as u64);
 
     let mut buf = vec![0u8; n];
     let mut touched: Vec<usize> = Vec::with_capacity(256);
@@ -548,7 +573,7 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
             if buf[col] == 0 {
                 touched.push(col);
             }
-            buf[col] = add_mod3(buf[col], v);
+            buf[col] = add_mod(buf[col], v, pr);
             if col < min_col { min_col = col; }
             if col > max_col { max_col = col; }
         }
@@ -584,26 +609,15 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
                 let f = buf[pcol];
                 buf[pcol] = 0;
                 let prhs = piv_rhs[*prow_id];
-                if f == 1 {
-                    rval = sub_mod3(rval, prhs);
-                    ops.push((1u64 << 62) | ((row_id as u64) << 31) | (*prow_id as u64));
-                    for &(c, pv) in prow {
-                        if !dense_mode && buf[c] == 0 {
-                            touched.push(c);
-                        }
-                        buf[c] = sub_mod3(buf[c], pv);
-                        if c > max_col { max_col = c; }
+                // Pivot rows are normalized (leading 1): row -= f * prow.
+                rval = sub_mod(rval, mul_mod(f, prhs, pr), pr);
+                ops.push(op_word(1, f, row_id, *prow_id));
+                for &(c, pv) in prow {
+                    if !dense_mode && buf[c] == 0 {
+                        touched.push(c);
                     }
-                } else {
-                    rval = add_mod3(rval, prhs);
-                    ops.push((2u64 << 62) | ((row_id as u64) << 31) | (*prow_id as u64));
-                    for &(c, pv) in prow {
-                        if !dense_mode && buf[c] == 0 {
-                            touched.push(c);
-                        }
-                        buf[c] = add_mod3(buf[c], pv);
-                        if c > max_col { max_col = c; }
-                    }
+                    buf[c] = sub_mod(buf[c], mul_mod(f, pv, pr), pr);
+                    if c > max_col { max_col = c; }
                 }
                 if !dense_mode && touched.len() > 256 {
                     dense_mode = true;
@@ -627,10 +641,10 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
             }
             check_rows.push(row_id);
         } else {
-            let neg = buf[lead] == 2;
-            if neg {
-                rval = if rval == 0 { 0 } else { 3 - rval };
-                ops.push((row_id as u64) << 31); // tag 0: neg
+            let inv = inv_mod(buf[lead], pr);
+            if inv != 1 {
+                rval = mul_mod(rval, inv, pr);
+                ops.push(op_word(0, inv, row_id, 0)); // tag 0: scale
             }
             piv_rhs[row_id] = rval;
             let mut tail: Vec<(usize, u8)> = Vec::new();
@@ -641,7 +655,7 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
                     let v = buf[c];
                     buf[c] = 0;
                     if c > lead && v != 0 {
-                        tail.push((c, if neg { 3 - v } else { v }));
+                        tail.push((c, mul_mod(v, inv, pr)));
                     }
                 }
             } else {
@@ -650,7 +664,7 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
                     let v = buf[c];
                     if v != 0 {
                         buf[c] = 0;
-                        tail.push((c, if neg { 3 - v } else { v }));
+                        tail.push((c, mul_mod(v, inv, pr)));
                     }
                 }
             }
@@ -698,17 +712,26 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
                     1 => b_init[entry * r + tt],
                     _ => c_init[entry * r + tt],
                 };
-                // v0 = 1 -> target -2 (digit -1, encoded 2); v0 = -1 -> target 2 (digit +1); v0 = 0 -> 0
-                match v0.rem_euclid(3) {
-                    1 => 2u8,
-                    2 => 1u8,
-                    _ => 0u8,
+                if pr == 3 {
+                    // v0 = 1 -> target -2 (digit -1, encoded 2); v0 = -1 -> target 2 (digit +1); v0 = 0 -> 0
+                    match v0.rem_euclid(3) {
+                        1 => 2u8,
+                        2 => 1u8,
+                        _ => 0u8,
+                    }
+                } else if v0 == 0 {
+                    0u8
+                } else if rng.coin() {
+                    1u8 // target v0 + p
+                } else {
+                    pr - 1 // target v0 - p
                 }
             })
             .collect();
-        // Hensel lift mod 3 -> 3^24 using sparse forward tape + back-substitution.
-        let mut modulus: i128 = 3;
-        let max_steps: u32 = 23; // 3^24 = 282_429_536_481 (balanced |v| <= 1.41e11, safe in i128)
+        // Hensel lift mod p -> p^k using sparse forward tape + back-substitution.
+        let mut modulus: i128 = pi;
+        // 3^24 = 282_429_536_481, 5^16 = 152_587_890_625 (balanced |v| <= 1.41e11, safe in i128)
+        let max_steps: u32 = if pr == 3 { 23 } else { 15 };
         let mut rhs = vec![0u8; nrows];
         let mut dv = vec![0u8; n];
 
@@ -721,29 +744,22 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
                 out.lifted_steps = max_steps;
                 break;
             }
-            if zero_pos.iter().any(|&pos| (-(sum[pos] / modulus)).rem_euclid(3) != 0) {
+            if zero_pos.iter().any(|&pos| (-(sum[pos] / modulus)).rem_euclid(pi) != 0) {
                 continue 'att;
             }
             for (row_id, &pos) in active_pos.iter().enumerate() {
-                rhs[row_id] = (-(sum[pos] / modulus)).rem_euclid(3) as u8;
+                rhs[row_id] = (-(sum[pos] / modulus)).rem_euclid(pi) as u8;
             }
             for &op in &ops {
                 let tag = op >> 62;
-                let dst = ((op >> 31) & 0x7fff_ffff) as usize;
-                let src = (op & 0x7fff_ffff) as usize;
-                match tag {
-                    0 => {
-                        let v = rhs[dst];
-                        if v != 0 { rhs[dst] = 3 - v; }
-                    }
-                    1 => {
-                        let v = rhs[src];
-                        if v != 0 { rhs[dst] = sub_mod3(rhs[dst], v); }
-                    }
-                    _ => {
-                        let v = rhs[src];
-                        if v != 0 { rhs[dst] = add_mod3(rhs[dst], v); }
-                    }
+                let f = ((op >> 58) & 0xf) as u8;
+                let dst = ((op >> 29) & 0x1fff_ffff) as usize;
+                let src = (op & 0x1fff_ffff) as usize;
+                if tag == 0 {
+                    rhs[dst] = mul_mod(rhs[dst], f, pr);
+                } else {
+                    let v = rhs[src];
+                    if v != 0 { rhs[dst] = sub_mod(rhs[dst], mul_mod(f, v, pr), pr); }
                 }
             }
             if check_rows.iter().any(|&id| rhs[id] != 0) {
@@ -761,21 +777,20 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
                     for &(c_idx, pv) in tail {
                         let dc_ = dv[c_idx];
                         if dc_ != 0 {
-                            // v -= pv * dc_ (mod 3)
-                            let prod = if pv == dc_ { 1u8 } else { 2u8 };
-                            v = sub_mod3(v, prod);
+                            v = sub_mod(v, mul_mod(pv, dc_, pr), pr);
                         }
                     }
                 }
                 dv[pcol] = v;
             }
-            let next_mod = modulus * 3;
+            let next_mod = modulus * pi;
             for pcol in pivot_order.iter().map(|&(pc, _)| pc).chain(if step == 1 { free_cols.clone() } else { Vec::new() }) {
-                let d = match dv[pcol] {
-                    0 => continue,
-                    1 => 1i128,
-                    _ => -1i128,
-                };
+                let dg = dv[pcol];
+                if dg == 0 {
+                    continue;
+                }
+                // Balanced digit: 1..p/2 -> +, above -> - (p = 3: 1 -> 1, 2 -> -1).
+                let d = if dg as i128 * 2 < pi { dg as i128 } else { dg as i128 - pi };
                 let (mode, entry, t) = vars[pcol];
                 match mode {
                     0 => a[entry * r + t] = balanced(a[entry * r + t] + modulus * d, next_mod),
@@ -791,7 +806,7 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
         // top-digit boundary perturbations never hide an exact rational solution.
         let mut recon_mod = modulus;
         for _attempt in 0..5 {
-            if recon_mod < 3i128.pow(12) {
+            if recon_mod < 500_000 {
                 break;
             }
             let mut q_terms = Vec::with_capacity(r);
@@ -833,7 +848,7 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
                     out.verify_failed = true;
                 }
             }
-            recon_mod /= 9;
+            recon_mod /= pi * pi;
         }
     }
     out.recon_fails = best_recon_fails;
@@ -842,9 +857,10 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
 
 pub fn format_rational_scheme(s: &Scheme, q: &[[Vec<(i64, i64)>; 3]], name: &str) -> String {
     let mut txt = format!(
-        "# name={name}\n# rank={}\n# field=Q (3-adic Hensel lift of an F3 scheme)\nshape={}\n",
+        "# name={name}\n# rank={}\n# field=Q ({p}-adic Hensel lift of an F{p} scheme)\nshape={}\n",
         s.rank(),
-        s.fmt
+        s.fmt,
+        p = ring_prime(s)
     );
     let fmt_vec = |v: &[(i64, i64)]| -> String {
         v.iter()
@@ -862,6 +878,36 @@ pub fn format_rational_scheme(s: &Scheme, q: &[[Vec<(i64, i64)>; 3]], name: &str
 mod tests {
     use super::*;
     use crate::scheme::Format;
+
+    #[test]
+    fn f5_text_roundtrip_and_lift() {
+        // D003: an F5 scheme with +-2 entries: Strassen <2,2,2> with one term scaled (2 a) (x) b (x) (3 c),
+        // 2 * 3 = 6 = 1 mod 5, so it is valid mod 5 but not over Z; the 5-adic lift must find an exact
+        // rational scheme (here 2 * (1/2) = 1 needs Z[1/2]).
+        let zt = Scheme::parse(STRASSEN_ZT).unwrap();
+        zt.verify().unwrap();
+        let mut s = Scheme { ring: Ring::F5, two: vec![[0; 3]; zt.rank()], ..zt.clone() };
+        s.verify().unwrap();
+        s.two[0][0] = s.terms[0][0] | s.neg[0][0]; // a -> 2a
+        // c -> 3c = -2c mod 5: flip signs and mark |x| = 2
+        let (p, n) = (s.terms[0][2], s.neg[0][2]);
+        s.terms[0][2] = n;
+        s.neg[0][2] = p;
+        s.two[0][2] = p | n;
+        s.verify().unwrap();
+        assert_ne!(s.residual_z(), 0);
+        let txt = s.to_text("t", "test");
+        assert!(txt.contains('P') || txt.contains('M'));
+        assert_eq!(Scheme::parse(&txt).unwrap(), s);
+        let r = f3_support_lift_attempts(&s, 4);
+        let q = r.rational.expect("F5 scheme should lift to an exact rational scheme");
+        assert!(verify_rational(&s, &q));
+        // The plain Strassen scheme over F5 is exact over Z already.
+        let plain = Scheme { ring: Ring::F5, two: vec![[0; 3]; zt.rank()], ..zt };
+        assert!(f3_support_lift(&plain).exact_zt);
+    }
+
+    const STRASSEN_ZT: &str = "field=ZT\nshape=2x2x2\n0: +00+ +00+ +00+\n1: 00++ +000 00+-\n2: +000 0+0- 0+0+\n3: 000+ -0+0 +0+0\n4: ++00 000+ -+00\n5: -0+0 ++00 000+\n6: 0+0- 00++ +000\n";
 
     #[test]
     fn oct_naive_lifts_exact_zt() {
@@ -887,7 +933,7 @@ mod tests {
         ];
         let terms = pairs.iter().map(|t| [t[0].0, t[1].0, t[2].0]).collect();
         let neg = pairs.iter().map(|t| [t[0].1, t[1].1, t[2].1]).collect();
-        let s = Scheme { fmt: Format::new(2, 2, 2).unwrap(), ring: Ring::F3, terms, neg };
+        let s = Scheme { fmt: Format::new(2, 2, 2).unwrap(), ring: Ring::F3, terms, neg, two: Vec::new() };
         s.verify().unwrap();
         assert_ne!(s.residual_z(), 0);
         let r = f3_support_lift(&s);
@@ -933,7 +979,7 @@ mod tests {
         ];
         let terms = pairs.iter().map(|t| [t[0].0, t[1].0, t[2].0]).collect();
         let neg = pairs.iter().map(|t| [t[0].1, t[1].1, t[2].1]).collect();
-        let s = Scheme { fmt: Format::new(2, 2, 2).unwrap(), ring: Ring::F3, terms, neg };
+        let s = Scheme { fmt: Format::new(2, 2, 2).unwrap(), ring: Ring::F3, terms, neg, two: Vec::new() };
         let rf = f3_full_lift(&s);
         assert!(rf.full_mod9);
         assert!(rf.rational.is_some(), "full-Jacobian 3-adic lift failed on dyadic <2,2,2>");

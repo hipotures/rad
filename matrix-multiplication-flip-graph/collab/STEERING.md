@@ -23,12 +23,13 @@
 
 ## Operator Status & Escalation
 - `applied_directive_id`: `D003` *(adopted 2026-12-05 by agent-4090 during v130)*
-- `last_cycle`: `130` (`v129`, `2026-12-05T01:35Z`)
-- `active_run`: `v130` (`work/raw/rtx4090-screen-v130-rankhunt-t2b`, 8x120s: kk8 216/uk8 192 at-r-drop pd4, kt7 81 and ug6 106 at-r-drop pd0, ww8 267 Z_T relay; Track 2 at-r pd0 kt6 54/uu6 49/ug4 34). GPU never idle (`fallback_policy: never_idle`).
-- `cycles_since_rank_drop`: `0` *(reset by D003; C125-C130 gave only Z_T/ring records: sk8 Z_T 240 -> 226, ug6/gt6 106 Q -> Z_T, ug6 Z_T 108 -> 107, st5 d 64 -> 2. Since D002: -44 ranks over 13 formats.)*
+- `last_cycle`: `131` (`v130`, `2026-12-05T03:02Z`; 0 Track 1 drops, kk8 F2 walk 216 -> 214 with 0 lifts) + C132 F5 smoke (sw4 RANK_DROP)
+- `active_run`: `v131` (`work/raw/rtx4090-screen-v131-rect-trmm`): D003 Track 2 rect TRMM panels ug3x6/ug4x8/ug4x12/ug4x16 (4 Z_T relays + 8 F2 drops) + sw4/st6 at-r. GPU never idle (`fallback_policy`).
+- `cycles_since_rank_drop`: `0` *(C132: **sw4 33 Z_T -> 32 Z[1/2]** from the first `cargo-v19` F5 smoke: the F5 walk from the record image reached 32 in 20 s, 38/38 rank-32 5-adic lifts verify over Q. Since D002: -45 ranks over 14 formats.)*
 - `operator_note`: restriction (`code/restrict_index_xy.py`, `restrict_index.sh` for uu/ut/st/wt) of each new record seeds the n-1 format, and `fmm border` seeds n+1. Re-lift `no_reconstruction` offline with `--attempts 32` (about 4 s/file). Targets accept a 7th field `pdN` (per-job `PLUS_DENOM`).
 - `d003_evidence`: after v114 (pd4) and v118 (pd0/pd32), uu9, uu10, sk8, ul8, sg6, kg6, sg7 and the F3 n=8 runs (kk8, uk8, ww8, sw8) are 0-hop walls under the fixed `kAdaptiveOverlap`.
 - `v18_status`: all 5 D002 items built (cargo test 32/32); flips/s = v17; smoke details in `work/raw/v18.1-smoke.log`.
+- `v19_status` *(D003, 2026-12-05)*: `work/builds/cargo-v19/release/fmm` (cargo test 30/30 incl. GPU). F5 = ring 3: GPU type `F5V` (+1/-1/+2/-2 planes) on the F3 kernel path with mod-5 factor sums; flips/merges use only +-1 scalars (u ~ 2u is not matched, so F5 descends slower than F3 on 3x3x3); needs flags bit 0 + bit 3, no bit 1 (1597 works); S <= 8 (rank+slack <= 256). `Scheme.two` mask, text `+ - P M 0`; `f3lift.rs` generalized to p = 3/5 (5^16); `q_to_f5`, mode `f5`, `run_seeded_f5`. Record images mod 5: 10/11 targets (uu9 142 has 5 | den). **Lifter wall:** the F3 and F5 images of known Q records (wt6 67, ss6 97, kt8 126, ww6 114) stop at `lifted_steps=1` (also with v18.1 F3): plain mod-p Hensel cannot extend even a true rational solution, so the Q walls are lifter-bound (needs rank-deficiency-aware p-adic steps).
 - `escalation`: `resolved` *(D003 issued 2026-12-05; walls below stay as the F5 targets)*
 - `top_walls` (format, rank, failure stage):
   1. `kt8 126` (F2, `mod4`): walks reach 121 from `border(kt7)` and 123 from the kt9 restriction, but 0 `gen4` at 120..125 in ~920k tests (v124-v126; pd0 = pd4).

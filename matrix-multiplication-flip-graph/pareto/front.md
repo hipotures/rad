@@ -12,13 +12,13 @@ They live only in `pareto/`. The one exception is `ug6_r107_zt` (C126), which is
 
 | fmt | R | pool | baseline adds CSE / G | front: adds CSE / G (all `Z_T` or `Z`, d=1) |
 |---|---|---|---|---|
-| ug4 | 34 | 433k files (v33, v125 Track 2 job 15): 3,000 lowest-nnz of 245k unique audited | 128 / 193.0 | 103 / 167; 104 / 145; 105 / 110; 109 / 108; 111 / 93; 115 / 83 |
+| ug4 | 34 | 433k files (v33, v125 Track 2 job 15) + v130/08 (183k lifts, top 300 audited) | 128 / 193.0 | 103 / 167; 104 / 145; 105 / 110; 108 / 93; 115 / 83 |
 | ug6 | 106 | 4,529 files (v126-v127): 2,000 lowest-nnz of 2,851 unique | 627 / 35977.6 (106 `Q`, d<=4096) | 425 / 314; 430 / 310; 431 / 300; 433 / 270; 434 / 260; 435 / 238; 438 / 228; 446 / 222 |
 | ug6 | 107 | 30,230 lifts (v125-v126): 2,000 of 17,785 unique | - (new rank) | 384 / 200; 386 / 138; 399 / 136; 403 / 135 |
 | ug6 | 108 | 18,020 lifts (v125 Track 2 jobs 13-14): 2,000 of 11,760 unique | 411 / 220.0 | 386 / 130; 401 / 118 |
-| uu6 | 49 | 216k files (v92, v96): 3,000 of 165k unique | 170 / 157.0 | 158 / 171; 162 / 152; 169 / 144 |
+| uu6 | 49 | 216k files (v92, v96) + v130/07 (34k lifts, top 300 audited) | 170 / 157.0 | 155 / 217; 158 / 171; 159 / 169; 162 / 152; 165 / 151; 169 / 144 |
 | ul6 | 76 | 187k files (v78, v95, v96): 3,000 of 102k unique; + v129/09 (62k files, 36.6k unique, top 300 audited) | 276 / 245.0 | 262 / 235; 265 / 219; 268 / 217; 270 / 194; 277 / 155 |
-| kt6 | 54 | 1.51M files (v65, v91, v94, v96): 3,000 of 1.50M unique | 205 / 78.000 | 191 / 84; 193 / 66 |
+| kt6 | 54 | 1.51M files (v65, v91, v94, v96) + v130/06 (213k lifts): no new front point | 205 / 78.000 | 191 / 84; 193 / 66 |
 | kt6 | 51 | 1,529 files (v122): all 310 unique | 223 / 135.0 | 223 / 129 |
 
 ## Findings

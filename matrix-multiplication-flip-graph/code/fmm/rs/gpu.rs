@@ -51,6 +51,18 @@ unsafe extern "C" {
     fn fg_destroy(h: *mut c_void);
 }
 
+/// F5V words (+1, -1, +2, -2 masks) of the three factors -> (pos, neg, two) masks.
+fn f5_unpack(q: [&[u64]; 3]) -> (Term, Term, Term) {
+    let (mut tp, mut tn, mut tt) = ([0u64; 3], [0u64; 3], [0u64; 3]);
+    for c in 0..3 {
+        let f = q[c];
+        tp[c] = f[0] | f[2];
+        tn[c] = f[1] | f[3];
+        tt[c] = f[2] | f[3];
+    }
+    (tp, tn, tt)
+}
+
 fn err() -> String {
     unsafe { CStr::from_ptr(fg_last_error()) }.to_string_lossy().into_owned()
 }
@@ -78,9 +90,20 @@ impl GpuSearch {
             Ring::F2 => 0,
             Ring::ZT => 1,
             Ring::F3 => 2,
+            Ring::F5 => 3,
         };
         p.wide = u32::from(big);
-        let (flat, start_rank): (Vec<u64>, u32) = if start.ring == Ring::F2 {
+        let (flat, start_rank): (Vec<u64>, u32) = if start.ring == Ring::F5 {
+            // F5V words: +1, -1, +2, -2 masks per factor.
+            let mut v = Vec::with_capacity(start.rank() * 12);
+            for k in 0..start.rank() {
+                let (pos, neg, two) = (start.terms[k], start.neg[k], start.two_at(k));
+                for c in 0..3 {
+                    v.extend([pos[c] & !two[c], neg[c] & !two[c], pos[c] & two[c], neg[c] & two[c]]);
+                }
+            }
+            (v, start.rank() as u32)
+        } else if start.ring == Ring::F2 {
             let reduced = Walker::new(start, 0).terms;
             let r = reduced.len() as u32;
             (reduced.iter().flatten().copied().collect(), r)
@@ -156,6 +179,33 @@ impl GpuSearch {
         let mut ranks = vec![0i32; self.walks];
         let wb = unsafe { fg_word_bytes(self.h) };
         let mut out = Vec::with_capacity(self.walks);
+        if wb == 32 {
+            let mut words = vec![0u64; cells * 4];
+            if unsafe { fg_get_all(self.h, best as i32, words.as_mut_ptr().cast(), ranks.as_mut_ptr()) } != 0 {
+                return Err(err());
+            }
+            for w in 0..self.walks {
+                let base = &words[w * per * 4..(w + 1) * per * 4];
+                let (mut terms, mut neg, mut two) = (Vec::new(), Vec::new(), Vec::new());
+                for slot in 0..self.slots {
+                    for lane in 0..32 {
+                        let q: [&[u64]; 3] = [0, 1, 2].map(|c| {
+                            let idx = ((slot * 3 + c) * 32 + lane) * 4;
+                            &base[idx..idx + 4]
+                        });
+                        if q.iter().any(|f| f.iter().any(|&x| x != 0)) {
+                            let (tp, tn, tt) = f5_unpack(q);
+                            terms.push(tp);
+                            neg.push(tn);
+                            two.push(tt);
+                        }
+                    }
+                }
+                debug_assert_eq!(terms.len(), ranks[w] as usize);
+                out.push(Scheme { fmt: self.fmt, ring: self.ring, terms, neg, two });
+            }
+            return Ok(out);
+        }
         if wb == 16 {
             let mut words = vec![0u64; cells * 2];
             if unsafe { fg_get_all(self.h, best as i32, words.as_mut_ptr().cast(), ranks.as_mut_ptr()) } != 0 {
@@ -179,7 +229,7 @@ impl GpuSearch {
                     }
                 }
                 debug_assert_eq!(terms.len(), ranks[w] as usize);
-                out.push(Scheme { fmt: self.fmt, ring: self.ring, terms, neg });
+                out.push(Scheme { fmt: self.fmt, ring: self.ring, terms, neg, two: Vec::new() });
             }
             return Ok(out);
         }
@@ -213,7 +263,7 @@ impl GpuSearch {
                 }
             }
             debug_assert_eq!(terms.len(), ranks[w] as usize);
-            out.push(Scheme { fmt: self.fmt, ring: self.ring, terms, neg });
+            out.push(Scheme { fmt: self.fmt, ring: self.ring, terms, neg, two: Vec::new() });
         }
         Ok(out)
     }
@@ -221,29 +271,38 @@ impl GpuSearch {
     pub fn best_scheme(&self, walk: i32) -> Result<Scheme, String> {
         let cap = 32 * self.slots as u32;
         let wb = unsafe { fg_word_bytes(self.h) };
-        let stride = if wb == 16 { 6 } else { 3 };
+        let stride = match wb { 32 => 12, 16 => 6, _ => 3 };
         let mut buf = vec![0u64; stride * cap as usize];
         let mut n = 0u32;
         if unsafe { fg_get_best(self.h, walk, buf.as_mut_ptr(), cap, &mut n) } != 0 {
             return Err(err());
         }
-        if wb == 16 {
+        if wb == 32 {
+            let (mut terms, mut neg, mut two) = (Vec::new(), Vec::new(), Vec::new());
+            for c in buf[..12 * n as usize].chunks(12) {
+                let (tp, tn, tt) = f5_unpack([&c[0..4], &c[4..8], &c[8..12]]);
+                terms.push(tp);
+                neg.push(tn);
+                two.push(tt);
+            }
+            Ok(Scheme { fmt: self.fmt, ring: self.ring, terms, neg, two })
+        } else if wb == 16 {
             let (mut terms, mut neg) = (Vec::with_capacity(n as usize), Vec::with_capacity(n as usize));
             for c in buf[..6 * n as usize].chunks(6) {
                 terms.push([c[0], c[2], c[4]]);
                 neg.push([c[1], c[3], c[5]]);
             }
-            Ok(Scheme { fmt: self.fmt, ring: self.ring, terms, neg })
+            Ok(Scheme { fmt: self.fmt, ring: self.ring, terms, neg, two: Vec::new() })
         } else if self.ring.is_signed() {
             let (mut terms, mut neg) = (Vec::with_capacity(n as usize), Vec::with_capacity(n as usize));
             for c in buf[..3 * n as usize].chunks(3) {
                 terms.push([c[0] as u32 as u64, c[1] as u32 as u64, c[2] as u32 as u64]);
                 neg.push([(c[0] >> 32) as u32 as u64, (c[1] >> 32) as u32 as u64, (c[2] >> 32) as u32 as u64]);
             }
-            Ok(Scheme { fmt: self.fmt, ring: self.ring, terms, neg })
+            Ok(Scheme { fmt: self.fmt, ring: self.ring, terms, neg, two: Vec::new() })
         } else {
             let terms: Vec<Term> = buf[..3 * n as usize].chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
-            Ok(Scheme { fmt: self.fmt, ring: self.ring, terms, neg: Vec::new() })
+            Ok(Scheme { fmt: self.fmt, ring: self.ring, terms, neg: Vec::new(), two: Vec::new() })
         }
     }
 }
@@ -479,6 +538,37 @@ mod tests {
                 s.verify().unwrap();
             }
         }
+    }
+
+    #[test]
+    fn gpu_f5_schemes_are_valid() {
+        // D003: F5 walks (F3 kernel path with mod-5 factor sums) on narrow, wide and rectangular formats.
+        for (name, flags) in [("3x3x3", 9u32), ("3x3x3", 29), ("oct", 9), ("uw6", 29), ("kk6", 9), ("ug4x8", 29)] {
+            let f = Format::parse(name).unwrap();
+            let start = Scheme::naive_in(f, Ring::F5);
+            start.verify().unwrap();
+            let mut g = GpuSearch::new(&start, GpuParams { walks: 32, flags, ..params(0, 200, 4) }).unwrap();
+            let r = g.step(20_000).unwrap();
+            assert!(r.counters.flips > 0, "{name}: expected flips");
+            // Sign-only matching (u ~ -u, not u ~ 2u) makes F5 walks descend slower than F3; only validity is asserted.
+            for w in [0, 7, r.best_walk] {
+                let s = g.best_scheme(w).unwrap();
+                assert_eq!(s.ring, Ring::F5);
+                s.verify().unwrap_or_else(|e| panic!("{name} F5 walk {w}: {e}"));
+            }
+            let all = g.all_schemes(true).unwrap();
+            assert_eq!(all.len(), 32);
+            for s in &all {
+                s.verify().unwrap_or_else(|e| panic!("{name} F5 all_schemes: {e}"));
+            }
+            let txt = all[0].to_text("t", "test");
+            assert_eq!(Scheme::parse(&txt).unwrap(), all[0]);
+            g.copy_walks(&[(1, 0)]).unwrap();
+            assert_eq!(g.best_scheme(1).unwrap().rank(), g.best_scheme(0).unwrap().rank());
+        }
+        // Group reductions are refused for F5.
+        let start = Scheme::naive_in(Format::new(3, 3, 3).unwrap(), Ring::F5);
+        assert!(GpuSearch::new(&start, GpuParams { walks: 32, flags: 11, ..params(0, 200, 4) }).is_err());
     }
 
     #[test]

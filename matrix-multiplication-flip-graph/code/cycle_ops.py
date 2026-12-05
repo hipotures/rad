@@ -436,7 +436,7 @@ def _parse_target_spec(
         if not re.fullmatch(r"pd\d+", parts[6]):
             raise ValueError(f"7th field must be pdN (per-job PLUS_DENOM): {raw}")
         pd = int(parts[6][2:])
-    if mode not in ("sub1", "at-r", "at-r-drop", "stage2", "zt-relay", "f3"):
+    if mode not in ("sub1", "at-r", "at-r-drop", "stage2", "zt-relay", "f3", "f5"):
         raise ValueError(f"Unsupported mode {mode!r} in {raw}")
     if mode == "stage2" and not start_override:
         raise ValueError(f"stage2 target requires :@<frontier_file>: {raw}")
@@ -504,19 +504,20 @@ def cmd_launch(args: argparse.Namespace) -> int:
             continue
         if sp["mode"] == "zt-relay":
             continue
-        key = (sp["fmt"], sp["r"], sp["mode"] == "f3")
+        key = (sp["fmt"], sp["r"], sp["mode"] if sp["mode"] in ("f3", "f5") else "")
         if key in seen_starts:
             continue
         seen_starts.add(key)
         f, r = sp["fmt"], sp["r"]
-        if sp["mode"] == "f3":
-            # F3 image of the record (a denominator divisible by 3 has no F3 image: the job is then skipped)
+        if sp["mode"] in ("f3", "f5"):
+            # F3/F5 image of the record (a denominator divisible by p has no image: the job is then skipped)
+            rg = sp["mode"]
             start_lines.append(
                 f'src="$RES/{f}_r{r}_zt.scheme.txt"; '
                 f'[[ -e "$src" ]] || src="$RES/{f}_r{r}_z.scheme.txt"; '
                 f'[[ -e "$src" ]] || src="$RES/{f}_r{r}_q.scheme.txt"; '
-                f'[[ -e "$DIR/starts/{f}_r{r}.f3.txt" ]] || q_to_f3 "$src" "$DIR/starts/{f}_r{r}.f3.txt" "{f}" "{f}_r{r}_f3" '
-                f'|| echo "[$(ts)] SKIP F3 start {f}_r{r} (no F3 image)"'
+                f'[[ -e "$DIR/starts/{f}_r{r}.{rg}.txt" ]] || q_to_{rg} "$src" "$DIR/starts/{f}_r{r}.{rg}.txt" "{f}" "{f}_r{r}_{rg}" '
+                f'|| echo "[$(ts)] SKIP {rg.upper()} start {f}_r{r} (no {rg.upper()} image)"'
             )
             continue
         start_lines.append(
@@ -549,16 +550,19 @@ def cmd_launch(args: argparse.Namespace) -> int:
                 f'"{args.relay_secs}" "{seed}" "{win}"'
             )
             continue
-        if mode == "f3":
-            # F3 search from the record image, harvesting R-1 (3-adic Hensel lift, F3 harvester)
-            sfile = sp["start_override"] or f"$DIR/starts/{f}_r{r}.f3.txt"
+        if mode in ("f3", "f5"):
+            # F3/F5 search from the record image, harvesting R-1 (p-adic Hensel lift, F3/F5 harvester).
+            # D003 F5 kernels refuse group reductions (flags bit 1).
+            if mode == "f5" and fl & 2:
+                raise SystemExit(f"f5 target {f}:{r}: flags {fl} has bit 1 (group reductions), not supported for F5")
+            sfile = sp["start_override"] or f"$DIR/starts/{f}_r{r}.{mode}.txt"
             if not sfile.startswith(("/", "$")):
                 sfile = f"$ROOT/{sfile}"
-            jid = f"{idx:02d}_{f}_{r}_f3_{fl}s{sl}{pdtag}"
+            jid = f"{idx:02d}_{f}_{r}_{mode}_{fl}s{sl}{pdtag}"
             job_lines.append(
-                f'if [[ -e "{sfile}" ]]; then {pdpre}run_seeded_f3 "{jid}" "{op}" "{n}" "{f}" "{sfile}" "{r}" "{r - 1}" '
+                f'if [[ -e "{sfile}" ]]; then {pdpre}run_seeded_{mode} "{jid}" "{op}" "{n}" "{f}" "{sfile}" "{r}" "{r - 1}" '
                 f'"{hmin}" "{fl}" "{walks}" "{sl}" "{args.secs}" "{seed}" "{args.threads}" "{r - 1}"; '
-                f'else echo "[$(ts)] SKIP {jid} (no F3 start)"; fi'
+                f'else echo "[$(ts)] SKIP {jid} (no {mode.upper()} start)"; fi'
             )
             continue
         if mode == "sub1":
@@ -665,7 +669,8 @@ def main() -> int:
         "--targets",
         required=True,
         help="Comma-separated fmt:n:r[:mode[:flags[:slack[:@frontier_file]]]]; modes: at-r, at-r-drop, sub1, "
-        "stage2 (needs @file), zt-relay (Z_T relay from the record or @file of rank r), f3 (F3 search, harvest R-1)",
+        "stage2 (needs @file), zt-relay (Z_T relay from the record or @file of rank r), f3 (F3 search, harvest R-1), "
+        "f5 (D003 F5 search, harvest R-1, cargo-v19; flags without bit 1)",
     )
     pl.add_argument("--name", default="rank-hunt", help="Short run tag")
     pl.add_argument("--fmm", default=str(DEFAULT_FMM))

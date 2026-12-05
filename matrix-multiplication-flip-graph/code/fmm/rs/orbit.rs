@@ -195,7 +195,7 @@ impl GroupAction {
             }
         }
         terms.extend_from_slice(fixed);
-        Scheme { fmt, ring: Ring::F2, terms, neg: Vec::new() }
+        Scheme { fmt, ring: Ring::F2, terms, neg: Vec::new(), two: Vec::new() }
     }
 }
 

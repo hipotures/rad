@@ -151,7 +151,7 @@ impl Harvester {
                         let t1 = Instant::now();
                         let fp = s.fingerprint();
                         let name = format!("{}_r{}_{fp:016x}", s.fmt, s.rank());
-                        if s.ring == Ring::F3 {
+                        if matches!(s.ring, Ring::F3 | Ring::F5) {
                             let r = fmm::f3lift::f3_support_lift_attempts(&s, hensel_attempts);
                             let any_mod9 = r.supp_mod9 || r.full_mod9;
                             if any_mod9 {
@@ -160,7 +160,7 @@ impl Harvester {
                             }
                             if let Some(q) = &r.rational {
                                 let kind = if r.exact_zt { "EXACT ZT" } else if r.full_mod9 && !r.supp_mod9 { "EXACT Q (FULL-JAC)" } else { "EXACT Q" };
-                                eprintln!("[{t:9.3}s] {kind} LIFT (F3): {name} max_den={}", r.max_den);
+                                eprintln!("[{t:9.3}s] {kind} LIFT ({}): {name} max_den={}", s.ring.name(), r.max_den);
                                 std::fs::write(
                                     dir.join("lifted").join(format!("{name}_q.txt")),
                                     fmm::f3lift::format_rational_scheme(&s, q, &format!("{name}_q")),
@@ -534,7 +534,7 @@ fn search(start: &Scheme, o: &Opts, record: bool) -> (usize, WalkStats, f64) {
                     }
                     let r = terms.len();
                     if gb.fetch_min(r, Ordering::AcqRel) > r {
-                        let s = Scheme { fmt, ring: start.ring, terms: terms.to_vec(), neg: Vec::new() };
+                        let s = Scheme { fmt, ring: start.ring, terms: terms.to_vec(), neg: Vec::new(), two: Vec::new() };
                         if let Err(e) = s.verify() {
                             eprintln!("BUG: walker produced invalid scheme: {e}");
                             std::process::exit(3);
@@ -669,7 +669,7 @@ fn main() {
             for f in &files {
                 let text = std::fs::read_to_string(f).unwrap_or_else(|e| die(format!("{f}: {e}")));
                 let s = Scheme::parse(&text).and_then(|s| s.verify().map(|_| s)).unwrap_or_else(|e| die(format!("{f}: {e}")));
-                if s.ring != Ring::F3 { die(format!("{f}: lift-f3 needs an F3 scheme")); }
+                if !matches!(s.ring, Ring::F3 | Ring::F5) { die(format!("{f}: lift-f3 needs an F3 or F5 scheme")); }
                 let t0 = Instant::now();
                 let res = fmm::f3lift::f3_support_lift_attempts(&s, attempts);
                 if let (Some(q), Some(dir)) = (&res.rational, &out_dir) {
@@ -700,6 +700,7 @@ fn main() {
                             Ring::F2 => "F2",
                             Ring::ZT => "Z (ternary)",
                             Ring::F3 => "F3",
+                            Ring::F5 => "F5",
                         }
                     ),
                     Err(e) => {
@@ -855,7 +856,7 @@ fn main() {
                                     (0, d) if d > 0 && nred < max_events => "reduction",
                                     _ => continue,
                                 };
-                                let a = Scheme { fmt: start.fmt, ring: Ring::F2, terms: before, neg: Vec::new() };
+                                let a = Scheme { fmt: start.fmt, ring: Ring::F2, terms: before, neg: Vec::new(), two: Vec::new() };
                                 let b = walker.scheme(start.fmt);
                                 let (ca, cb) = (class(&a), class(&b));
                                 if kind == "plus" { nplus += 1 } else { nred += 1 }

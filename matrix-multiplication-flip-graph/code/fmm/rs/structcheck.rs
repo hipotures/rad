@@ -867,6 +867,7 @@ pub fn block6_main(args: &[String]) -> i32 {
                             if q.d != 1 || q.n.abs() > 1 { return Err(format!("non-ternary entry {}/{} for ZT", q.n, q.d)); }
                             if q.n > 0 { tp[d] |= 1u64 << i; } else { tn[d] |= 1u64 << i; }
                         }
+                        fmm::scheme::Ring::F5 => return Err("block6 does not emit F5 schemes".into()),
                         fmm::scheme::Ring::F3 => {
                             let dd = q.d.rem_euclid(3);
                             if dd == 0 { return Err(format!("denominator {} divisible by 3", q.d)); }
@@ -882,7 +883,7 @@ pub fn block6_main(args: &[String]) -> i32 {
             terms.push(tp);
             if ring.is_signed() { neg.push(tn); }
         }
-        let s = fmm::scheme::Scheme { fmt, ring, terms, neg };
+        let s = fmm::scheme::Scheme { fmt, ring, terms, neg, two: Vec::new() };
         s.verify()?;
         Ok(s.to_text(&format!("{op}6_block_r{}", s.rank()), "fmm block6"))
     };
@@ -1006,7 +1007,7 @@ pub fn mpl_to_f3_main(args: &[String]) -> i32 {
             terms.push(tp);
             neg.push(tn);
         }
-        let s = fmm::scheme::Scheme { fmt, ring: fmm::scheme::Ring::F3, terms, neg };
+        let s = fmm::scheme::Scheme { fmt, ring: fmm::scheme::Ring::F3, terms, neg, two: Vec::new() };
         s.verify()?;
         Ok(s.to_text(&format!("{m}x{n}x{p}_lille_r{}", s.rank()), "fmm mpl-to-f3"))
     };
@@ -1133,7 +1134,7 @@ pub fn block6_s40_main(args: &[String]) -> i32 {
                 terms.push(tp);
                 neg.push(tn);
             }
-            let s = fmm::scheme::Scheme { fmt, ring: fmm::scheme::Ring::F3, terms, neg };
+            let s = fmm::scheme::Scheme { fmt, ring: fmm::scheme::Ring::F3, terms, neg, two: Vec::new() };
             s.verify()?;
             return Ok(s.to_text(&format!("{op}6_s40_r{}", s.rank()), "fmm block6-s40"));
         }
@@ -1338,7 +1339,7 @@ pub fn block8_main(args: &[String]) -> i32 {
                 }
                 if tp[0] != 0 && tp[1] != 0 && tp[2] != 0 { terms.push(tp); }
             }
-            let s = fmm::scheme::Scheme { fmt, ring: fmm::scheme::Ring::F2, terms, neg: Vec::new() };
+            let s = fmm::scheme::Scheme { fmt, ring: fmm::scheme::Ring::F2, terms, neg: Vec::new(), two: Vec::new() };
             s.verify()?;
             return Ok(s.to_text(&format!("{op}{n}_block_r{}", s.rank()), "fmm block8"));
         }
@@ -1362,7 +1363,7 @@ pub fn block8_main(args: &[String]) -> i32 {
                 terms.push(tp);
                 neg.push(tn);
             }
-            let s = fmm::scheme::Scheme { fmt, ring: fmm::scheme::Ring::F3, terms, neg };
+            let s = fmm::scheme::Scheme { fmt, ring: fmm::scheme::Ring::F3, terms, neg, two: Vec::new() };
             s.verify()?;
             return Ok(s.to_text(&format!("{op}{n}_block_r{}", s.rank()), "fmm block8"));
         }
@@ -1493,7 +1494,7 @@ pub fn border_main(args: &[String]) -> i32 {
                 }
                 if tp[0] != 0 && tp[1] != 0 && tp[2] != 0 { terms.push(tp); }
             }
-            let s = fmm::scheme::Scheme { fmt, ring: fmm::scheme::Ring::F2, terms, neg: Vec::new() };
+            let s = fmm::scheme::Scheme { fmt, ring: fmm::scheme::Ring::F2, terms, neg: Vec::new(), two: Vec::new() };
             s.verify()?;
             return Ok(s.to_text(&format!("{op}{n}_border_r{}", s.rank()), "fmm border"));
         }
@@ -1523,7 +1524,7 @@ pub fn border_main(args: &[String]) -> i32 {
                 neg.push(tn);
             }
             let ring = if mode == "zt" { fmm::scheme::Ring::ZT } else { fmm::scheme::Ring::F3 };
-            let s = fmm::scheme::Scheme { fmt, ring, terms, neg };
+            let s = fmm::scheme::Scheme { fmt, ring, terms, neg, two: Vec::new() };
             s.verify()?;
             return Ok(s.to_text(&format!("{op}{n}_border_r{}", s.rank()), "fmm border"));
         }
@@ -1750,7 +1751,7 @@ pub fn block8_wide_main(args: &[String]) -> i32 {
                 }
                 if tp[0] != 0 && tp[1] != 0 && tp[2] != 0 { terms.push(tp); }
             }
-            let s = fmm::scheme::Scheme { fmt, ring: fmm::scheme::Ring::F2, terms, neg: Vec::new() };
+            let s = fmm::scheme::Scheme { fmt, ring: fmm::scheme::Ring::F2, terms, neg: Vec::new(), two: Vec::new() };
             s.verify()?;
             return Ok(s.to_text(&format!("{op}8_block_r{}", s.rank()), "fmm block8-wide"));
         }
@@ -1774,7 +1775,7 @@ pub fn block8_wide_main(args: &[String]) -> i32 {
                 terms.push(tp);
                 neg.push(tn);
             }
-            let s = fmm::scheme::Scheme { fmt, ring: fmm::scheme::Ring::F3, terms, neg };
+            let s = fmm::scheme::Scheme { fmt, ring: fmm::scheme::Ring::F3, terms, neg, two: Vec::new() };
             s.verify()?;
             return Ok(s.to_text(&format!("{op}8_block_r{}", s.rank()), "fmm block8-wide"));
         }
@@ -2410,7 +2411,7 @@ pub fn rect_seed_main(args: &[String]) -> i32 {
                 }
                 if tp[0] != 0 && tp[1] != 0 && tp[2] != 0 { f2_terms.push(tp); }
             }
-            let s = fmm::scheme::Scheme { fmt, ring: fmm::scheme::Ring::F2, terms: f2_terms, neg: Vec::new() };
+            let s = fmm::scheme::Scheme { fmt, ring: fmm::scheme::Ring::F2, terms: f2_terms, neg: Vec::new(), two: Vec::new() };
             s.verify()?;
             return Ok(s.to_text(&format!("{fmt_str}_seed_r{}", s.rank()), "fmm rect-seed"));
         }
@@ -2435,7 +2436,7 @@ pub fn rect_seed_main(args: &[String]) -> i32 {
                     neg.push(tn);
                 }
             }
-            let s = fmm::scheme::Scheme { fmt, ring: fmm::scheme::Ring::F3, terms: pos, neg };
+            let s = fmm::scheme::Scheme { fmt, ring: fmm::scheme::Ring::F3, terms: pos, neg, two: Vec::new() };
             s.verify()?;
             return Ok(s.to_text(&format!("{fmt_str}_seed_r{}", s.rank()), "fmm rect-seed"));
         }
@@ -2453,7 +2454,7 @@ pub fn rect_seed_main(args: &[String]) -> i32 {
                 pos.push(tp);
                 neg.push(tn);
             }
-            let s = fmm::scheme::Scheme { fmt, ring: fmm::scheme::Ring::ZT, terms: pos, neg };
+            let s = fmm::scheme::Scheme { fmt, ring: fmm::scheme::Ring::ZT, terms: pos, neg, two: Vec::new() };
             s.verify()?;
             return Ok(s.to_text(&format!("{fmt_str}_seed_r{}", s.rank()), "fmm rect-seed"));
         }

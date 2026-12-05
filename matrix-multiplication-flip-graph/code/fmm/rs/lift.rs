@@ -297,7 +297,7 @@ pub fn ternary_lift(s: &Scheme, budget: u64, seed: u64) -> LiftReport {
             terms.push(out_p);
             negs.push(out_n);
         }
-        let z = Scheme { fmt, ring: Ring::ZT, terms, neg: negs };
+        let z = Scheme { fmt, ring: Ring::ZT, terms, neg: negs, two: Vec::new() };
         assert!(z.verify().is_ok(), "ternary lift failed exact verification");
         rep.lifted = Some(z);
     }
@@ -1947,7 +1947,7 @@ mod tests {
 
     fn f2_image(z: &Scheme) -> Scheme {
         let terms = z.terms.iter().zip(&z.neg).map(|(p, n)| [p[0] | n[0], p[1] | n[1], p[2] | n[2]]).collect();
-        Scheme { fmt: z.fmt, ring: Ring::F2, terms, neg: Vec::new() }
+        Scheme { fmt: z.fmt, ring: Ring::F2, terms, neg: Vec::new(), two: Vec::new() }
     }
 
     #[test]
@@ -1976,7 +1976,7 @@ mod tests {
         ];
         let terms = pairs.iter().map(|t| [t[0].0, t[1].0, t[2].0]).collect();
         let neg = pairs.iter().map(|t| [t[0].1, t[1].1, t[2].1]).collect();
-        let z = Scheme { fmt: Format::new(2, 2, 2).unwrap(), ring: Ring::ZT, terms, neg };
+        let z = Scheme { fmt: Format::new(2, 2, 2).unwrap(), ring: Ring::ZT, terms, neg, two: Vec::new() };
         z.verify().unwrap();
         let r = ternary_lift(&f2_image(&z), 1 << 16, 1);
         assert!(r.lifted.is_some(), "{r:?}");

@@ -671,6 +671,9 @@ pub enum Ring {
     ZT,
     /// Coefficients mod 3 (`{-1,0,1} mod 3`, packed `pos | neg << 32`).
     F3,
+    /// Coefficients mod 5 in balanced form `{-2,-1,0,1,2}` (D003): `pos`/`neg` sign masks plus the
+    /// `two` mask of entries with absolute value 2.
+    F5,
 }
 
 impl Ring {
@@ -679,7 +682,8 @@ impl Ring {
             "F2" | "GF2" | "Z2" => Ok(Ring::F2),
             "ZT" | "Z_T" | "TERNARY" => Ok(Ring::ZT),
             "F3" | "GF3" | "Z3" => Ok(Ring::F3),
-            _ => Err(format!("unknown ring {s:?} (F2, ZT or F3)")),
+            "F5" | "GF5" | "Z5" => Ok(Ring::F5),
+            _ => Err(format!("unknown ring {s:?} (F2, ZT, F3 or F5)")),
         }
     }
     pub fn name(self) -> &'static str {
@@ -687,10 +691,20 @@ impl Ring {
             Ring::F2 => "F2",
             Ring::ZT => "ZT",
             Ring::F3 => "F3",
+            Ring::F5 => "F5",
         }
     }
     pub fn is_signed(self) -> bool {
-        matches!(self, Ring::ZT | Ring::F3)
+        matches!(self, Ring::ZT | Ring::F3 | Ring::F5)
+    }
+    /// Modulus of the Brent equations (0 = exact over Z).
+    pub fn modulus(self) -> i32 {
+        match self {
+            Ring::F2 => 2,
+            Ring::ZT => 0,
+            Ring::F3 => 3,
+            Ring::F5 => 5,
+        }
     }
 }
 
@@ -701,7 +715,18 @@ pub struct Scheme {
     /// For `Ring::F2`: entry bitmasks. For `Ring::ZT` / `Ring::F3`: `+1` entry bitmasks.
     pub terms: Vec<Term>,
     /// Empty for `Ring::F2`. For `Ring::ZT` / `Ring::F3`: `-1` entry bitmasks (same length as `terms`).
+    /// For `Ring::F5`: entries < 0.
     pub neg: Vec<Term>,
+    /// Only for `Ring::F5` (else empty): entries with absolute value 2 (a subset of `terms | neg`).
+    pub two: Vec<Term>,
+}
+
+impl Scheme {
+    /// `two` mask of term t (all zero when `two` is empty).
+    #[inline]
+    pub fn two_at(&self, t: usize) -> Term {
+        self.two.get(t).copied().unwrap_or([0; 3])
+    }
 }
 
 /// Signed ternary factor helpers (up to 64 entries per mode: separate `pos` and `neg` u64 masks).
@@ -713,6 +738,32 @@ pub mod zt {
     }
     pub fn to_string(p: u64, n: u64, len: usize) -> String {
         (0..len).map(|i| match coef(p, n, i) { 1 => '+', -1 => '-', _ => '0' }).collect()
+    }
+    /// F5 coefficient (-2..2) at entry i from sign masks and the |x| = 2 mask.
+    #[inline]
+    pub fn coef5(p: u64, n: u64, t: u64, i: usize) -> i32 {
+        coef(p, n, i) * (1 + ((t >> i) & 1) as i32)
+    }
+    /// F5 text: `+`/`-` = +-1, `P`/`M` = +-2, `0`.
+    pub fn to_string5(p: u64, n: u64, t: u64, len: usize) -> String {
+        (0..len).map(|i| match coef5(p, n, t, i) { 1 => '+', -1 => '-', 2 => 'P', -2 => 'M', _ => '0' }).collect()
+    }
+    pub fn from_str5(s: &str) -> Option<(u64, u64, u64)> {
+        let (mut p, mut n, mut t) = (0u64, 0u64, 0u64);
+        for (i, ch) in s.chars().enumerate() {
+            if i >= 64 {
+                return None;
+            }
+            match ch {
+                '+' => p |= 1u64 << i,
+                '-' => n |= 1u64 << i,
+                'P' => { p |= 1u64 << i; t |= 1u64 << i; }
+                'M' => { n |= 1u64 << i; t |= 1u64 << i; }
+                '0' => {}
+                _ => return None,
+            }
+        }
+        Some((p, n, t))
     }
     pub fn from_str(s: &str) -> Option<(u64, u64)> {
         let (mut p, mut n) = (0u64, 0u64);
@@ -842,7 +893,8 @@ impl Scheme {
                 }
             }
         }
-        Scheme { fmt, ring, terms, neg }
+        let two = if ring == Ring::F5 { vec![[0u64; 3]; terms.len()] } else { Vec::new() };
+        Scheme { fmt, ring, terms, neg, two }
     }
 
     pub fn rank(&self) -> usize {
@@ -907,19 +959,20 @@ impl Scheme {
         t.iter().map(|x| x.count_ones() as usize).sum()
     }
 
-    /// Number of tensor entries where a signed (ZT or F3) scheme differs from the target tensor
-    /// over Z (`mod3 = false`) or mod 3 (`mod3 = true`).
+    /// Number of tensor entries where a signed (ZT, F3 or F5) scheme differs from the target tensor
+    /// over Z (`mod3 = false`) or mod 3 (`mod3 = true`; mod 5 for `Ring::F5`).
     pub fn residual_signed(&self, mod3: bool) -> usize {
         let [da, db, dc] = self.fmt.dims();
         let mut t = vec![0i32; da * db * dc];
-        for (&[pa, pb, pc], &[na, nb, nc]) in self.terms.iter().zip(&self.neg) {
+        for (k, (&[pa, pb, pc], &[na, nb, nc])) in self.terms.iter().zip(&self.neg).enumerate() {
+            let [ta, tb, tc] = self.two_at(k);
             for ia in bits(pa | na) {
-                let ca = zt::coef(pa, na, ia);
+                let ca = zt::coef5(pa, na, ta, ia);
                 for ib in bits(pb | nb) {
-                    let cab = ca * zt::coef(pb, nb, ib);
+                    let cab = ca * zt::coef5(pb, nb, tb, ib);
                     let row = (ia * db + ib) * dc;
                     for ic in bits(pc | nc) {
-                        t[row + ic] += cab * zt::coef(pc, nc, ic);
+                        t[row + ic] += cab * zt::coef5(pc, nc, tc, ic);
                     }
                 }
             }
@@ -967,7 +1020,8 @@ impl Scheme {
             }
         }
         if mod3 {
-            t.iter().filter(|&&x| x.rem_euclid(3) != 0).count()
+            let m = if self.ring == Ring::F5 { 5 } else { 3 };
+            t.iter().filter(|&&x| x.rem_euclid(m) != 0).count()
         } else {
             t.iter().filter(|&&x| x != 0).count()
         }
@@ -985,20 +1039,27 @@ impl Scheme {
                 return Err(format!("signed scheme neg length {} != terms length {}", self.neg.len(), self.terms.len()));
             }
             let masks = self.fmt.masks();
+            if self.ring == Ring::F5 && self.two.len() != self.terms.len() {
+                return Err(format!("F5 scheme two length {} != terms length {}", self.two.len(), self.terms.len()));
+            }
+            if self.ring != Ring::F5 && !self.two.is_empty() {
+                return Err("non-F5 scheme with |x| = 2 masks".into());
+            }
             for (t, (pos, neg)) in self.terms.iter().zip(&self.neg).enumerate() {
+                let tw = self.two_at(t);
                 for d in 0..3 {
                     let (p, n) = (pos[d], neg[d]);
                     if p | n == 0 {
                         return Err(format!("term {t} has a zero factor"));
                     }
-                    if p & n != 0 || (p | n) & !masks[d] != 0 {
+                    if p & n != 0 || (p | n) & !masks[d] != 0 || tw[d] & !(p | n) != 0 {
                         return Err(format!("term {t} mode {d}: malformed signed factor"));
                     }
                 }
             }
-            let r = self.residual_signed(self.ring == Ring::F3);
+            let r = self.residual_signed(matches!(self.ring, Ring::F3 | Ring::F5));
             if r != 0 {
-                let dom = if self.ring == Ring::F3 { "mod 3" } else { "over Z" };
+                let dom = match self.ring { Ring::F3 => "mod 3", Ring::F5 => "mod 5", _ => "over Z" };
                 return Err(format!("Brent equations fail {dom} at {r} tensor entries"));
             }
             return Ok(());
@@ -1028,6 +1089,7 @@ impl Scheme {
         let mut ring = Ring::F2;
         let mut terms = Vec::new();
         let mut neg = Vec::new();
+        let mut two = Vec::new();
         for (ln, line) in text.lines().enumerate() {
             let l = line.trim().trim_start_matches('#').trim();
             if let Some(s) = l.strip_prefix("shape=") {
@@ -1066,10 +1128,22 @@ impl Scheme {
                     terms.push(tp);
                     neg.push(tn);
                 }
+                Ring::F5 => {
+                    let (mut tp, mut tn, mut tt) = ([0u64; 3], [0u64; 3], [0u64; 3]);
+                    for (d, h) in parts.iter().enumerate() {
+                        let (p, n, t) = zt::from_str5(h).ok_or(format!("line {}: bad F5 factor {h:?}", ln + 1))?;
+                        tp[d] = p;
+                        tn[d] = n;
+                        tt[d] = t;
+                    }
+                    terms.push(tp);
+                    neg.push(tn);
+                    two.push(tt);
+                }
             }
         }
         let fmt = fmt.ok_or("no shape= line")?;
-        Ok(Scheme { fmt, ring, terms, neg })
+        Ok(Scheme { fmt, ring, terms, neg, two })
     }
 
     pub fn to_text(&self, name: &str, source: &str) -> String {
@@ -1096,6 +1170,17 @@ impl Scheme {
                     ));
                 }
             }
+            Ring::F5 => {
+                for (i, ([pa, pb, pc], [na, nb, nc])) in self.terms.iter().zip(&self.neg).enumerate() {
+                    let [ta, tb, tc] = self.two_at(i);
+                    s.push_str(&format!(
+                        "{i}: {} {} {}\n",
+                        zt::to_string5(*pa, *na, ta, dims[0]),
+                        zt::to_string5(*pb, *nb, tb, dims[1]),
+                        zt::to_string5(*pc, *nc, tc, dims[2])
+                    ));
+                }
+            }
         }
         s
     }
@@ -1104,10 +1189,13 @@ impl Scheme {
     pub fn fingerprint(&self) -> u64 {
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
         if self.ring.is_signed() {
-            let mut pairs: Vec<(Term, Term)> = self.terms.iter().copied().zip(self.neg.iter().copied()).collect();
+            let mut pairs: Vec<(Term, Term, Term)> =
+                (0..self.terms.len()).map(|k| (self.terms[k], self.neg[k], self.two_at(k))).collect();
             pairs.sort_unstable();
-            for (p, n) in pairs {
-                for v in p.into_iter().chain(n) {
+            for (p, n, t) in pairs {
+                // F5 also hashes the |x| = 2 masks; ZT/F3 fingerprints are unchanged.
+                let k = if self.ring == Ring::F5 { 3 } else { 0 };
+                for v in p.into_iter().chain(n).chain(t.into_iter().take(k)) {
                     h = (h ^ v).wrapping_mul(0x0000_0100_0000_01B3).rotate_left(17);
                 }
             }
@@ -1155,6 +1243,7 @@ mod tests {
                 t(&[1, 3], &[2, 3], &[0]),
             ],
             neg: Vec::new(),
+            two: Vec::new(),
         };
         s.verify().unwrap();
         let mut bad = s.clone();
@@ -1182,7 +1271,7 @@ mod tests {
         let terms: Vec<Term> = pairs.iter().map(|t| [t[0].0, t[1].0, t[2].0]).collect();
         let neg: Vec<Term> = pairs.iter().map(|t| [t[0].1, t[1].1, t[2].1]).collect();
         let fmt = Format::new(2, 2, 2).unwrap();
-        let s = Scheme { fmt, ring: Ring::ZT, terms, neg };
+        let s = Scheme { fmt, ring: Ring::ZT, terms, neg, two: Vec::new() };
         s.verify().unwrap();
         let back = Scheme::parse(&s.to_text("strassen", "test")).unwrap();
         assert_eq!(back, s);
@@ -1192,7 +1281,7 @@ mod tests {
         assert!(bad.verify().is_err());
         // mod 2 the sign is invisible: the F2 image (pos | neg) still verifies
         let f2: Vec<Term> = bad.terms.iter().zip(&bad.neg).map(|(p, n)| [p[0] | n[0], p[1] | n[1], p[2] | n[2]]).collect();
-        Scheme { fmt, ring: Ring::F2, terms: f2, neg: Vec::new() }.verify().unwrap();
+        Scheme { fmt, ring: Ring::F2, terms: f2, neg: Vec::new(), two: Vec::new() }.verify().unwrap();
         Scheme::naive_in(Format::new(3, 4, 5).unwrap(), Ring::ZT).verify().unwrap();
     }
 

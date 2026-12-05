@@ -9,7 +9,7 @@
 #   run_zt_relay  jid op n fmt start_file start_rank flags walks slack plateau secs seed win_thresh
 # After run_seeded_f2: LAST_WIN_FILE/LAST_WIN_RANK (best exact lift), LAST_MOD4_FILE/LAST_MOD4_RANK (lowest gen4).
 # After run_zt_relay:  LAST_RELAY_FILE/LAST_RELAY_RANK.
-# Converters: q_to_f2 src dst fmt name ; zt_to_f3 src dst fmt name ; verify_starts ; scheme_rank file
+# Converters: q_to_f2 src dst fmt name ; q_to_f5 src dst fmt name ; zt_to_f3 src dst fmt name ; verify_starts ; scheme_rank file
 
 : "${ROOT:?ROOT must be set}" "${FMM:?FMM must be set}" "${DIR:?DIR must be set}"
 mkdir -p "$DIR/starts" "$DIR/jobs"
@@ -56,6 +56,35 @@ for idx, tl in enumerate(terms):
                     m |= (1 << j)
             masks.append(f"{m:x}")
     out.append(f"{idx}: " + " ".join(masks))
+open(dst, "w", encoding="utf-8").write("\n".join(out) + "\n")
+PY
+}
+
+q_to_f5() {
+  # D003: reduce a Z_T or rational scheme mod 5 (balanced {-2..2}; text + - P M 0). Fails on 5 | den.
+  local src="$1" dst="$2" fmt="$3" name="$4"
+  python3 - "$src" "$dst" "$fmt" "$name" <<'PY'
+import sys, re
+from fractions import Fraction
+src, dst, fmt, name = sys.argv[1:5]
+terms = [l.strip() for l in open(src, encoding="utf-8").read().splitlines() if re.match(r"^\d+:\s+", l.strip())]
+CH = {0: "0", 1: "+", 4: "-", 2: "P", 3: "M"}
+out = [f"# name={name}", f"# rank={len(terms)}", "# field=F5", f"shape={fmt}"]
+for idx, tl in enumerate(terms):
+    body = tl.split(":", 1)[1].strip()
+    if "|" in body:
+        facs = []
+        for part in body.split("|"):
+            s = ""
+            for tok in part.strip().split(","):
+                fr = Fraction(tok.strip())
+                if fr.denominator % 5 == 0:
+                    raise SystemExit(f"Denominator divisible by 5 in {src} term {idx}")
+                s += CH[fr.numerator * pow(fr.denominator, -1, 5) % 5]
+            facs.append(s)
+    else:
+        facs = body.split()
+    out.append(f"{idx}: " + " ".join(facs))
 open(dst, "w", encoding="utf-8").write("\n".join(out) + "\n")
 PY
 }
@@ -279,10 +308,11 @@ run_seeded_f3() {
   local secs="${12}" seed="${13}" thr="${14}" win_thresh="${15}"
   local jdir="$DIR/jobs/$jid"
   mkdir -p "$jdir"
-  echo "[$(ts)] START $jid (seeded-f3 fmt=$fmt start=$start_rank harvest=$harvest hmin=$hmin flags=$flags walks=$walks slack=$slack secs=$secs seed=$seed thr=$thr)"
+  local rg="${SEEDED_RING:-f3}"
+  echo "[$(ts)] START $jid (seeded-$rg fmt=$fmt start=$start_rank harvest=$harvest hmin=$hmin flags=$flags walks=$walks slack=$slack secs=$secs seed=$seed thr=$thr)"
   local jline
   jline=$("$FMM" gpu \
-    --ring f3 --start "$start_file" \
+    --ring "$rg" --start "$start_file" \
     --harvest "$harvest" --harvest-min "$hmin" \
     --lift-threads "$thr" --pool-delta 0 --plateau 100000 --plus-denom "${PLUS_DENOM:-0}" \
     --flags "$flags" --walks "$walks" --slack "$slack" \
@@ -297,11 +327,14 @@ run_seeded_f3() {
   lifted=$(parse_json_field "$jline" lifted 0)
   fps=$(parse_json_field "$jline" flips_per_s 0)
   wins=$(scan_winners "$jid" "$jdir" "$op" "$n" "$fmt" "$win_thresh")
-  printf "%s\tseeded-f3\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t0\t%s\t%s\t%s\n" \
+  printf "%s\tseeded-$rg\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t0\t%s\t%s\t%s\n" \
     "$jid" "$fmt" "$start_rank" "$best_r" "$tested" "$gen4" "$tern4" "$lifted" "$fps" \
     "$flags" "$slack" "$secs" "$seed" "$wins" >> "$SUMMARY"
   echo "[$(ts)] DONE  $jid best=$best_r tested=$tested mod9=$gen4 lifted=$lifted fps=$fps winners=$wins"
 }
+
+# D003: F5 search (cargo-v19); same harvest/lift flow as F3 (5-adic Hensel in f3lift.rs).
+run_seeded_f5() { SEEDED_RING=f5 run_seeded_f3 "$@"; }
 
 LAST_RELAY_FILE=""
 LAST_RELAY_RANK=999999
