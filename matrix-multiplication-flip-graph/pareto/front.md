@@ -24,6 +24,8 @@ They live only in `pareto/`. The one exception is `ug6_r107_zt` (C126), which is
 | kk6 | 82 | v137/10 (40k files, 21k unique, top 300 audited) | 337 / 120.0 | 329 / 122; 332 / 120; 335 / 106 |
 | sg6 | 126 | v138/14 (14.7k files, 3.2k unique, top 300 audited) | 646 / 160.0 | 623 / 204; 627 / 200; 628 / 164 |
 | wg6 | 126 | v139/09 (12.1k files, 7.9k unique, top 300 audited); kg6 120 pool (v139/10, best 604/365) is dominated by the record 284/45 | 633 / 148.0 | 620 / 204; 624 / 188; 626 / 180; 630 / 172 |
+| ut7 | 74 | v140/11 (32.9k files, 10.5k unique, top 300 audited) | 324 / 364.0 | 292 / 314; 304 / 306; 312 / 271 |
+| uu7 | 74 | v140/12 (31.5k files, 3.7k unique, top 300 audited) | 315 / 235.0 | 298 / 203 |
 | ul6 | 76 | 187k files (v78, v95, v96): 3,000 of 102k unique; + v129/09 (62k files, 36.6k unique, top 300 audited) | 276 / 245.0 | 262 / 235; 265 / 219; 268 / 217; 270 / 194; 277 / 155 |
 | sw4 | 33 | v131/13 (5.0k files, 3.8k unique, top 300 audited); rank 32 Z[1/2] is now the Track 1 record (F5, C132) | 136 / 108.0 | 128 / 118; 130 / 102; 134 / 96 |
 | st6 | 63 | v131/14 (108k files, 103k unique, top 300 audited) | 268 / 206.0 | 251 / 176 |
