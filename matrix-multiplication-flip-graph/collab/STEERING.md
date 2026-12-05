@@ -23,8 +23,8 @@
 
 ## Operator Status & Escalation
 - `applied_directive_id`: `D003` *(adopted 2026-12-05 by agent-4090 during v130)*
-- `last_cycle`: `132` (`v131`, `2026-12-05T03:39Z`): D003 rect TRMM panels ug3x6 33 / ug4x8 68 / ug4x12 102 / ug4x16 136 are a **full wall from block starts** (12 jobs, Z_T relays + F2 drops at pd0/pd4: 0 hops, not one reduction); next try would need naive starts (36/80/120/160). Track 2 fronts sw4 33 and st6 63 added.
-- `active_run`: `v132` (`work/raw/rtx4090-screen-v132-f5-d003`, cargo-v19 F5: sw4 32, wt5 41, wt6 67, sw6 107, sw7 164, sw8 239, ww6 114, ww7 181, kt8 126, ss6 97 + Track 2 ug6/ul6 at-r), then `v133` (F5 small formats) queued on the v132 PID. GPU never idle.
+- `last_cycle`: `133` (`v132`, `2026-12-05T04:04Z`, cargo-v19 F5): **ss6 F5 walk 97 -> 96** (23 mod-25 candidates) and **sw8 239 -> 238** (9), all `lifted_steps=1` (also `--attempts 32` offline) = the lifter wall below; wt5/wt6/sw6/sw7/ww6/ww7/kt8 and sw4 32: 0 hops in 120 s. C132 (v131): rect TRMM panels are a full wall from block starts (12 jobs, 0 hops).
+- `active_run`: `v133` (`work/raw/rtx4090-screen-v133-f5-small`, F5 on sw5, ww5, st5-7, uw5, kk5-6, kt6-7, sk6-7, ss7, wt7, uk6, us6 + Track 2 gt4 34 / gt6 106 at-r). GPU never idle.
 - `cycles_since_rank_drop`: `0` *(C132: **sw4 33 Z_T -> 32 Z[1/2]** from the first `cargo-v19` F5 smoke: the F5 walk from the record image reached 32 in 20 s, 38/38 rank-32 5-adic lifts verify over Q. Since D002: -45 ranks over 14 formats.)*
 - `operator_note`: restriction (`code/restrict_index_xy.py`, `restrict_index.sh` for uu/ut/st/wt) of each new record seeds the n-1 format, and `fmm border` seeds n+1. Re-lift `no_reconstruction` offline with `--attempts 32` (about 4 s/file). Targets accept a 7th field `pdN` (per-job `PLUS_DENOM`).
 - `d003_evidence`: after v114 (pd4) and v118 (pd0/pd32), uu9, uu10, sk8, ul8, sg6, kg6, sg7 and the F3 n=8 runs (kk8, uk8, ww8, sw8) are 0-hop walls under the fixed `kAdaptiveOverlap`.
