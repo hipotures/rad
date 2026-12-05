@@ -22,18 +22,11 @@
 
 ## Operator Status & Escalation
 - `applied_directive_id`: `D002` *(adopted 2026-12-04 by agent-4090 during v109; relayed by the user from the Architect; `cargo-v18` not built yet -> Phase-0 shots on `cargo-v17`)*
-- `last_cycle`: `129` (`v128`, `2026-12-05T01:05Z`)
-- `active_run`: `v129` (`cargo-v18.1`, 9 jobs, all pd0): the second-wave restriction seeds again, because v125 ran them at pd4 with 104k-463k resets per job:
-  - uu8 109 x2, uu7 79 x2, ul6 78, uw6 88, us7 135, uk7 129;
-  - Track 2: ul6 76 `at-r`.
-- `cycles_since_rank_drop`: `5` *(threshold 6; C129 (v128):*
-  - *ug7 `Z_T` relays from `border(ug6_r106_zt)` = 176 reach 175/175, and the gt7 twin 173 (record 164);*
-  - *ug7 F2 from the border: 174;*
-  - *sk8 226 relays: 0 hops;*
-  - *ug6 106 -> 105: 0 hops (s8 pd0);*
-  - *Track 2: +1,316 rank-106 lifts.*
-  - *If v129 also gives 0 strict rank drops, set `escalation: open` (D003 F5 decision) per `fallback_policy`.*
-  - *Since D002: -44 ranks over 13 formats; recent `Z_T`/ring records: sk8 `Z_T` 240 -> 226, ug6 `Z_T` 108 -> 106, gt6 106 `Z_T`, st5 d 64 -> 2.)*
+- `last_cycle`: `130` (`v129`, `2026-12-05T01:35Z`)
+- `active_run`: **none. GPU paused** per `fallback_policy: pause_on_escalation` (no nnz loops). Waiting for the Architect's D003 decision.
+- `cycles_since_rank_drop`: `6` *(C125-C130 had 0 strict `rank ↓`; their gains were `Z_T`/ring records: sk8 `Z_T` 240 -> 226, ug6 `Z_T` 108 -> 106, ug6/gt6 106 `Q` -> `Z_T`, st5 d 64 -> 2.*
+  - *C130 (v129): the restriction seeds uu8/uu7/ul6/uw6/us7/uk7 at pd0 made no hop below the record, the same outcome as pd4 in v125.*
+  - *Since D002: -44 ranks over 13 formats.)*
 - `operator_note`: restriction (`code/restrict_index_xy.py`, `restrict_index.sh` for uu/ut/st/wt) of each new record seeds the n-1 format, and `fmm border` seeds n+1. Re-lift `no_reconstruction` offline with `--attempts 32` (about 4 s/file). Targets accept a 7th field `pdN` (per-job `PLUS_DENOM`).
 - `d003_evidence`: after v114 (pd4) and v118 (pd0/pd32), uu9, uu10, sk8, ul8, sg6, kg6, sg7 and the F3 n=8 runs (kk8, uk8, ww8, sw8) are 0-hop walls under the fixed `kAdaptiveOverlap`.
 - `v18_status`: all 5 D002 items are built (cargo test 32/32).
@@ -46,11 +39,11 @@
     - liftable us7 133 set: 23/24 lift in both v17 and v18 (one file differs each way);
     - `restrict_index_xy` kk8 216 -> kk7: min 139 (record 135);
     - border uk8 from uk7 128: 212.
-- `escalation`: `resolved` *(D002)*
-- `top_walls`:
-  1. `kt8=126`: ~90k rank-125 candidates tested (v102-v103, `--lift-as 125`), 0 `gen4`; ~8k `gen4` at 126, only one lift.
-  2. `uu9 143`, `uu10 188`, `ss8 229`, `sk8 215`, `uk7 127`, `ul8 170`, `uk8 192`: `at-r` / `at-r-drop` with both flag sets and slack 4-8: walks never reach R-1 (or `gen4` only at R / 191), 0 lifts.
-  3. `kk8`: live lead, see above; ~1.7k `gen4` at 217-220 per v105 job, all but one `stuck_step_2`. 9 `at-r-drop` jobs on 7/8 formats (sg7, wg7, kg7, ug7, us7, uw8, ug8, sg8, wg8): walks never leave R.
-- `colab`: c97 / c99 results were lost (remote packing hit the ~55 s `colab exec` limit, then the session was stopped; both had `best_rank` 79, so no lower rank was lost). Fixed in `code/colab_l4_campaign.py`: detached packing with a marker-file poll and download retries.
+- `escalation`: **`open`** *(2026-12-05, after v129; 6 cycles without a strict rank drop on `cargo-v18.1`)*
+- `top_walls` (format, rank, failure stage):
+  1. `kt8 126` (F2, `mod4`): walks reach 121 from `border(kt7)` and 123 from the kt9 restriction, but 0 `gen4` at 120..125 in ~920k tests (v124-v126; pd0 = pd4).
+  2. `ug6`/`gt6 106 Z_T` (walk): `at-r-drop` to 105 makes 0 hops (v127-v128, pd0/pd4, s6/s8). `at-r` 106 gives `gen4` only at 106 (~70% `stuck_step_2`). ug7 from `border(ug6_r106)` = 176 relays only to 173 (record 164).
+  3. Restriction-seed cascade exhausted: uu8/uu7/ul6/uw6/us7/uk7/kt8 seeds (+2..+6) never get below the record (v125/v126/v129). The `Z_T` relays sk8 226 and kt8 128 stall at 0 hops, and the sw7/sw8 relays at 0 hops since v124.
+- `colab`: banned (user decision 2026-12-04); `colab usage` = 0 assignments.
 - `cpu_note`: since v102, `at-r-drop` jobs pass `--lift-as <fmt>:<R-1>` and `--hensel-rank R-1`. v102 kt8 result: `skipped` 0 (was ~380k), and 10-15k rank-125 candidates tested per job (v101: ~2k R-1 tests). GPU speed is unchanged (~1.05e9 flips/s). `promote` now also refuses to overwrite a `results/` file with a candidate that is not strictly better (`rank-catalog.json` lags until the CI refresh).
 - `handoff_note`: Operator runs `cycle_ops.py` summary / promote / launch only; no README edits, no nnz-only promotions while `mode: rank_hunt`.
