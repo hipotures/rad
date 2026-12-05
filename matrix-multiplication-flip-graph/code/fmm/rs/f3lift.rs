@@ -693,6 +693,117 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
     let (a_init, b_init, c_init, sum_init) = (a.clone(), b.clone(), c.clone(), sum.clone());
     let mut rng = Rng::new(s.fingerprint() ^ 0xf3f3_0000);
     let mut best_recon_fails = usize::MAX;
+
+    // v19 (D003) free-digit search: the step-2 obstruction is quadratic in the step-1 free digits z
+    // (the step-1 correction enters F at p^2), and with z = 0 only a few rows are usually violated.
+    // FMM_LIFT_SEARCH=<evals> runs a first-improvement local search over z in F_p^free minimizing the
+    // number of violated step-2 rows (zero-Jacobian rows + dependent rows); a z with 0 violations is
+    // used as the free digits of attempt 1.
+    let search_budget: usize = std::env::var("FMM_LIFT_SEARCH").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let mut searched: Option<Vec<u8>> = None;
+    if search_budget > 0 && !free_cols.is_empty() {
+        // Step-1 right-hand side (independent of z).
+        let mut rhs1 = vec![0u8; nrows];
+        for (row_id, &pos) in active_pos.iter().enumerate() {
+            rhs1[row_id] = (-(sum_init[pos] / pi)).rem_euclid(pi) as u8;
+        }
+        let replay = |rhs: &mut [u8]| {
+            for &op in &ops {
+                let tag = op >> 62;
+                let f = ((op >> 58) & 0xf) as u8;
+                let dst = ((op >> 29) & 0x1fff_ffff) as usize;
+                let src = (op & 0x1fff_ffff) as usize;
+                if tag == 0 {
+                    rhs[dst] = mul_mod(rhs[dst], f, pr);
+                } else {
+                    let v = rhs[src];
+                    if v != 0 { rhs[dst] = sub_mod(rhs[dst], mul_mod(f, v, pr), pr); }
+                }
+            }
+        };
+        replay(&mut rhs1);
+        let p2 = pi * pi;
+        let bad_of = |z: &[u8]| -> usize {
+            let mut dv = vec![0u8; n];
+            for (&f, &dg) in free_cols.iter().zip(z) {
+                dv[f] = dg;
+            }
+            for &(pcol, row_id) in pivot_order.iter().rev() {
+                let mut v = rhs1[row_id];
+                if let Some((_, tail)) = &pivots[pcol] {
+                    for &(c_idx, pv) in tail {
+                        let dc_ = dv[c_idx];
+                        if dc_ != 0 { v = sub_mod(v, mul_mod(pv, dc_, pr), pr); }
+                    }
+                }
+                dv[pcol] = v;
+            }
+            let (mut a1, mut b1, mut c1) = (a_init.clone(), b_init.clone(), c_init.clone());
+            for (col, &dg) in dv.iter().enumerate() {
+                if dg == 0 { continue; }
+                let d = if dg as i128 * 2 < pi { dg as i128 } else { dg as i128 - pi };
+                let (mode, entry, t) = vars[col];
+                match mode {
+                    0 => a1[entry * r + t] = balanced(a1[entry * r + t] + pi * d, p2),
+                    1 => b1[entry * r + t] = balanced(b1[entry * r + t] + pi * d, p2),
+                    _ => c1[entry * r + t] = balanced(c1[entry * r + t] + pi * d, p2),
+                }
+            }
+            let mut s2 = vec![0i128; m];
+            let (mut ja, mut jb, mut jc) = (Vec::new(), Vec::new(), Vec::new());
+            compute_residual_term_first(r, da, db, dc, &a1, &b1, &c1, &targets, &mut s2, &mut ja, &mut jb, &mut jc);
+            let mut bad = zero_pos.iter().filter(|&&pos| (-(s2[pos] / p2)).rem_euclid(pi) != 0).count();
+            let mut rhs2 = vec![0u8; nrows];
+            for (row_id, &pos) in active_pos.iter().enumerate() {
+                rhs2[row_id] = (-(s2[pos] / p2)).rem_euclid(pi) as u8;
+            }
+            replay(&mut rhs2);
+            bad += check_rows.iter().filter(|&&id| rhs2[id] != 0).count();
+            bad
+        };
+        let nf = free_cols.len();
+        let mut z = vec![0u8; nf];
+        let mut cur = bad_of(&z);
+        let mut evals = 1usize;
+        let mut srng = Rng::new(s.fingerprint() ^ 0x5ea7_c4);
+        'search: while cur > 0 && evals < search_budget {
+            let mut improved = false;
+            let start = srng.below(nf);
+            for k in 0..nf {
+                let j = (start + k) % nf;
+                let old = z[j];
+                for v in 0..pr {
+                    if v == old { continue; }
+                    z[j] = v;
+                    let b = bad_of(&z);
+                    evals += 1;
+                    if b < cur {
+                        cur = b;
+                        improved = true;
+                        break;
+                    }
+                    z[j] = old;
+                    if evals >= search_budget { break 'search; }
+                }
+                if cur == 0 { break 'search; }
+            }
+            if !improved {
+                // Kick: perturb 3 random free digits and continue from there.
+                for _ in 0..3 {
+                    let j = srng.below(nf);
+                    z[j] = srng.below(pr as usize) as u8;
+                }
+                cur = bad_of(&z);
+                evals += 1;
+            }
+        }
+        if std::env::var_os("FMM_LIFT_DEBUG").is_some() {
+            eprintln!("lift-debug: free-digit search ({} free, support_only={support_only}): {evals} evals, {cur} violated step-2 rows left", nf);
+        }
+        if cur == 0 {
+            searched = Some(z);
+        }
+    }
     'att: for attempt in 0..attempts.max(1) {
         if attempt > 0 {
             a.copy_from_slice(&a_init);
@@ -700,7 +811,9 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
             c.copy_from_slice(&c_init);
             sum.copy_from_slice(&sum_init);
         }
-        let free_digit: Vec<u8> = free_cols
+        let free_digit: Vec<u8> = if attempt == 1 && searched.is_some() {
+            searched.clone().unwrap()
+        } else { free_cols
             .iter()
             .map(|&f| {
                 if attempt == 0 || !rng.coin() {
@@ -727,7 +840,7 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
                     pr - 1 // target v0 - p
                 }
             })
-            .collect();
+            .collect() };
         // Hensel lift mod p -> p^k using sparse forward tape + back-substitution.
         let mut modulus: i128 = pi;
         // 3^24 = 282_429_536_481, 5^16 = 152_587_890_625 (balanced |v| <= 1.41e11, safe in i128)
@@ -745,6 +858,10 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
                 break;
             }
             if zero_pos.iter().any(|&pos| (-(sum[pos] / modulus)).rem_euclid(pi) != 0) {
+                if std::env::var_os("FMM_LIFT_DEBUG").is_some() {
+                    let bad = zero_pos.iter().filter(|&&pos| (-(sum[pos] / modulus)).rem_euclid(pi) != 0).count();
+                    eprintln!("lift-debug: attempt {attempt} step {step}: {bad} of {} zero-Jacobian rows inconsistent (support_only={support_only}, free={}, checks={})", zero_pos.len(), free_cols.len(), check_rows.len());
+                }
                 continue 'att;
             }
             for (row_id, &pos) in active_pos.iter().enumerate() {
@@ -763,6 +880,10 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
                 }
             }
             if check_rows.iter().any(|&id| rhs[id] != 0) {
+                if std::env::var_os("FMM_LIFT_DEBUG").is_some() {
+                    let bad = check_rows.iter().filter(|&&id| rhs[id] != 0).count();
+                    eprintln!("lift-debug: attempt {attempt} step {step}: {bad} of {} dependent rows inconsistent (support_only={support_only}, free={}, zero_rows={})", check_rows.len(), free_cols.len(), zero_pos.len());
+                }
                 continue 'att;
             }
             dv.fill(0);
