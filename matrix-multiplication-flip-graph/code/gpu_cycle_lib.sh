@@ -77,6 +77,19 @@ PY
 
 scheme_rank() { grep -cE '^[0-9]+:' "$1"; }
 
+# vstruct op n file: verify-struct output ("rank= nnz= maxden= mismatches=0"). Rectangular formats (op contains x, e.g.
+# ug4x8, D003 Track 2 panels) are not in verify-struct; they use fmm verify (exact over Z) and report maxden=1. Their
+# rational (_q) lifts are skipped.
+vstruct() {
+  local op="$1" n="$2" f="$3" o r nnz
+  if [[ "$op" != *x* ]]; then "$FMM" verify-struct "$op" "$n" "$f"; return; fi
+  o=$("$FMM" verify "$f" 2>/dev/null) || return 1
+  [[ "$o" == OK* && "$o" == *" over Z"* ]] || return 1
+  r=$(sed -nE 's/.*: rank ([0-9]+) .*/\1/p' <<< "$o")
+  nnz=$(grep -E '^[0-9]+:' "$f" | cut -d: -f2- | tr -cd '+-' | wc -c)
+  echo "rank=$r nnz=$nnz maxden=1 mismatches=0"
+}
+
 verify_starts() {
   local sf
   shopt -s nullglob
@@ -102,7 +115,7 @@ find_best_zt_in_dir() {
   shopt -s nullglob
   for f in "$jdir"/${fmt}_r*.scheme.txt; do
     grep -Eq '^(# field=ZT|ring=ZT)' "$f" || continue
-    out=$("$FMM" verify-struct "$op" "$n" "$f" 2>/dev/null || true)
+    out=$(vstruct "$op" "$n" "$f" 2>/dev/null || true)
     [[ "$out" == *"mismatches=0"* ]] || continue
     r=$(awk '{for(i=1;i<=NF;i++) if($i~/^rank=/){sub(/^rank=/,"",$i); print $i; exit}}' <<< "$out")
     nnz=$(awk '{for(i=1;i<=NF;i++) if($i~/^nnz=/){sub(/^nnz=/,"",$i); print $i; exit}}' <<< "$out")
@@ -150,7 +163,7 @@ scan_winners() {
     if [[ "$f" != */lifted/* ]]; then
       grep -Eq '^(# field=ZT|ring=ZT)' "$f" || continue
     fi
-    out=$("$FMM" verify-struct "$op" "$n" "$f" 2>/dev/null || true)
+    out=$(vstruct "$op" "$n" "$f" 2>/dev/null || true)
     [[ "$out" == *"mismatches=0"* ]] || continue
     r=$(awk '{for(i=1;i<=NF;i++) if($i~/^rank=/){sub(/^rank=/,"",$i); print $i; exit}}' <<< "$out")
     nnz=$(awk '{for(i=1;i<=NF;i++) if($i~/^nnz=/){sub(/^nnz=/,"",$i); print $i; exit}}' <<< "$out")
