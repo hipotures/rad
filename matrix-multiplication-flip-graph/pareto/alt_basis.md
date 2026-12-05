@@ -65,3 +65,14 @@ The method is a Karstadt-Schwartz style basis change with greedy unimodular elem
      1. search with the objective `core + w * basis`, where w is chosen for the target (0 for packed/fused, 1 for one-shot);
      2. cost the basis with CSE rather than as an operation count;
      3. benchmark against a packed reference kernel before claiming speed-ups.
+
+## Step 2B: priced basis change (`--weight W`, D003)
+
+`--weight W` charges W additions per elementary basis operation. A move must save more than W nonzeros, and restarts are ranked by `core + W * ops`. W = 1 is a one-level algorithm; W ~ 1/2 corresponds to amortizing the basis change over two recursion levels (or fusing it into panel packing). 8 restarts; every result was verified exactly.
+
+| scheme | baseline CSE | W = 0: core / ops | W = 0.5: core / ops / total | W = 1: core / ops / total |
+|---|---|---|---|---|
+| ug4_r34_a103_g167 | 103 | 84 / 37 | 84 / 37 / 102.5 | 92 / 23 / 115 |
+| uu6_r49_a155_g217 | 158 | 120 / 62 | 121 / 59 / 150.5 | 140 / 27 / 167 |
+
+The break-even is at W ~ 0.5. At one level (W = 1) the core plus the basis change still costs more than the plain scheme. With two-level amortization uu6 49 gains about 5% (150.5 vs 158), while ug4 34 only breaks even.
