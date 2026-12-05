@@ -23,9 +23,9 @@
 
 ## Operator Status & Escalation
 - `applied_directive_id`: `D003` *(adopted 2026-12-05 by agent-4090 during v130)*
-- `last_cycle`: `141` (`v140`, stage2 from mod-4 frontier files at pd0): **uk8 190 -> 188 Q** (maxden 10441515, from the 188 gen4 files; jobs 02/04) and **wt8 148 -> 147 Z** (job 09, Z[1/3] twins in 08/10), both `verify-struct` mismatches=0. Stage2 from `stuck_step_k` gen4 frontier files works where at-r-drop alone did not (C137-C140).
-- `active_run`: `v142` (stage2 from the uk8 187 mod-4 files of v140/03, ranked by FMM_LIFT_DEBUG: 7-31 violated 2-adic rows; + uk8 188 / wt8 147 at-r-drop pd0).
-- `cycles_since_rank_drop`: `0` *(C141: uk8 190 -> 188, wt8 148 -> 147; since D002: -48 ranks over 16 formats)*
+- `last_cycle`: `143` (`v142`, stage2 from uk8 187 mod-4 frontier files): **uk8 188 -> 187 Q** (maxden 891, job 03; verify-struct mismatches=0). C141 (v140): uk8 190 -> 188 Q (maxden 3741 after DEN_DROP), wt8 148 -> 147 Z. C142 (v141): F5 pd2 0 drops.
+- `active_run`: `v143` (stage2 from 8 uk8 187 stuck_step_3 frontier files + uk8 187 at-r/at-r-drop, target 186). **User (2026-12-05 12:10Z): no new launches; finish v143, verify, stop.**
+- `cycles_since_rank_drop`: `0` *(C143: uk8 188 -> 187; since D002: -49 ranks over 15 formats)*
 - `operator_note`: restriction (`code/restrict_index_xy.py`, `restrict_index.sh` for uu/ut/st/wt) of each new record seeds the n-1 format, and `fmm border` seeds n+1. Re-lift `no_reconstruction` offline with `--attempts 32` (about 4 s/file). Targets accept a 7th field `pdN` (per-job `PLUS_DENOM`).
 - `d003_evidence`: after v114 (pd4) and v118 (pd0/pd32), uu9, uu10, sk8, ul8, sg6, kg6, sg7 and the F3 n=8 runs (kk8, uk8, ww8, sw8) are 0-hop walls under the fixed `kAdaptiveOverlap`.
 - `v18_status`: all 5 D002 items built (cargo test 32/32); flips/s = v17; smoke details in `work/raw/v18.1-smoke.log`.
