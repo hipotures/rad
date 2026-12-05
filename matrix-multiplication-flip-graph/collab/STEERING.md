@@ -23,9 +23,9 @@
 
 ## Operator Status & Escalation
 - `applied_directive_id`: `D003` *(adopted 2026-12-05 by agent-4090 during v130)*
-- `last_cycle`: `138` (`v137`): **uk8 190 -> 188 over F2 with 17 r188 + 3455 r189 general mod-4 candidates, all 2-adic `stuck_step_2`** (best Track 1 lead; needs a rank-deficiency-aware 2-adic step 2), wt8 148 -> 145 (F2, 3 mod-4 at 147). C137 (v136): wt7 105 -> 97 and kk7 135 -> 133 over F2 only (0 mod-4). C136 (v135): sw8 238 over F3 unliftable. Track 2 fronts added C135-C138: uu6, ut6, us6, uw6, uk6, kk6.
-- `active_run`: `v138` (F3 sweep of 12 n=7 records + sw6/sg6 at-r), then `v139` queued on its PID (uk8 at-r-drop x2 for more r188 candidates, wt8, ut8, uu8, kt8, ss8, sk8 at-r-drop + wg6/kg6 at-r). GPU never idle; `df -i` checked before each launch.
-- `cycles_since_rank_drop`: `0` *(C132: **sw4 33 Z_T -> 32 Z[1/2]** from the first `cargo-v19` F5 smoke: the F5 walk from the record image reached 32 in 20 s, 38/38 rank-32 5-adic lifts verify over Q. Since D002: -45 ranks over 14 formats.)*
+- `last_cycle`: `141` (`v140`, stage2 from mod-4 frontier files at pd0): **uk8 190 -> 188 Q** (maxden 10441515, from the 188 gen4 files; jobs 02/04) and **wt8 148 -> 147 Z** (job 09, Z[1/3] twins in 08/10), both `verify-struct` mismatches=0. Stage2 from `stuck_step_k` gen4 frontier files works where at-r-drop alone did not (C137-C140).
+- `active_run`: `v141` (F5 pd2 on cargo-v19.1, 14 targets + coupled ug4x8 73 / ug3x6 34 relays). User (2026-12-05): stop after this stage if no rank drop; C141 dropped, so the user decides whether to continue after v141.
+- `cycles_since_rank_drop`: `0` *(C141: uk8 190 -> 188, wt8 148 -> 147; since D002: -48 ranks over 16 formats)*
 - `operator_note`: restriction (`code/restrict_index_xy.py`, `restrict_index.sh` for uu/ut/st/wt) of each new record seeds the n-1 format, and `fmm border` seeds n+1. Re-lift `no_reconstruction` offline with `--attempts 32` (about 4 s/file). Targets accept a 7th field `pdN` (per-job `PLUS_DENOM`).
 - `d003_evidence`: after v114 (pd4) and v118 (pd0/pd32), uu9, uu10, sk8, ul8, sg6, kg6, sg7 and the F3 n=8 runs (kk8, uk8, ww8, sw8) are 0-hop walls under the fixed `kAdaptiveOverlap`.
 - `v18_status`: all 5 D002 items built (cargo test 32/32); flips/s = v17; smoke details in `work/raw/v18.1-smoke.log`.
