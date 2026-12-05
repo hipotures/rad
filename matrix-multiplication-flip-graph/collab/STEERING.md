@@ -23,7 +23,7 @@
 ## Operator Status & Escalation
 - `applied_directive_id`: `D002` *(adopted 2026-12-04 by agent-4090 during v109; relayed by the user from the Architect; `cargo-v18` not built yet -> Phase-0 shots on `cargo-v17`)*
 - `last_cycle`: `130` (`v129`, `2026-12-05T01:35Z`)
-- `active_run`: **none. GPU paused** per `fallback_policy: pause_on_escalation` (no nnz loops). Waiting for the Architect's D003 decision.
+- `active_run`: `v130` (`work/raw/rtx4090-screen-v130-rankhunt-t2b`, 8x120s: kk8 216/uk8 192 at-r-drop pd4, kt7 81 and ug6 106 at-r-drop pd0, ww8 267 Z_T relay; Track 2 at-r pd0 kt6 54/uu6 49/ug4 34). **User override 2026-12-05: no pause on escalation, GPU cycles continue non-stop** while D003 stays open.
 - `cycles_since_rank_drop`: `6` *(C125-C130 had 0 strict `rank ↓`; their gains were `Z_T`/ring records: sk8 `Z_T` 240 -> 226, ug6 `Z_T` 108 -> 106, ug6/gt6 106 `Q` -> `Z_T`, st5 d 64 -> 2.*
   - *C130 (v129): the restriction seeds uu8/uu7/ul6/uw6/us7/uk7 at pd0 made no hop below the record, the same outcome as pd4 in v125.*
   - *Since D002: -44 ranks over 13 formats.)*
