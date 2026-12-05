@@ -386,6 +386,12 @@ __device__ __forceinline__ int zeq(S64 u, S64 v) {
   return (u.p == v.p && u.n == v.n) ? 1 : ((u.p == v.n && u.n == v.p) ? -1 : 0);
 }
 
+// v19.1: u * k for the +-1 rings (k = +-1); the F5V overload above reduces k mod 5.
+template <typename F>
+__device__ __forceinline__ F zmul(F u, int k) { return k > 0 ? u : zneg(u); }
+// Inverse of a balanced unit: +-1 -> itself, +-2 -> -+2 (2 * 3 = 1 mod 5, 3 = -2).
+__device__ __forceinline__ int zinv(int k) { return k == 2 ? -2 : (k == -2 ? 2 : k); }
+
 // ---- F5 factors (ring = 3, D003): balanced coefficients {-2,-1,0,1,2}, one-hot bit planes ----
 // p: +1, n: -1, p2: +2, n2: -2 (up to 64 entries per mode). The walk reuses the F3 kernel path
 // (kZT + kF3) unchanged: probes match factors up to sign (u and -u), flips and merges use the
@@ -414,11 +420,23 @@ __device__ __forceinline__ F5V zneg(F5V u) { return F5V{u.n, u.p, u.n2, u.p2}; }
 __device__ __forceinline__ int znnz(F5V u) { return __popcll(u.p) + __popcll(u.n) + __popcll(u.p2) + __popcll(u.n2); }
 __device__ __forceinline__ bool f5eq(F5V u, F5V v) { return u.p == v.p && u.n == v.n && u.p2 == v.p2 && u.n2 == v.n2; }
 __device__ __forceinline__ int zeq(F5V u, F5V v) { return f5eq(u, v) ? 1 : (f5eq(u, zneg(v)) ? -1 : 0); }
+// v19.1 (C141): scalar multiples mod 5. mul2 maps +1 -> +2, +2 -> -1, -1 -> -2, -2 -> +1.
+__device__ __forceinline__ F5V f5mul2(F5V u) { return F5V{u.n2, u.p2, u.p, u.n}; }
+// u * k for k in balanced {+-1, +-2} or any int (reduced mod 5); k = 0 mod 5 never occurs.
+__device__ __forceinline__ F5V zmul(F5V u, int k) {
+  switch (((k % 5) + 5) % 5) {
+    case 1: return u;
+    case 4: return zneg(u);
+    case 2: return f5mul2(u);
+    default: return zneg(f5mul2(u));
+  }
+}
+// v19.1 projective canonical form: scale so that the lowest non-zero entry is +1 (u ~ 2u ~ -u ~ -2u).
+// canon = sgn * u with sgn in balanced {+-1, +-2}: +1 -> 1, -1 -> -1, +2 -> 3 = -2, -2 -> 2.
 __device__ __forceinline__ F5V zcanon(F5V u, int& sgn) {
   const uint64_t nz = u.p | u.n | u.p2 | u.n2, low = nz & (0ULL - nz);
-  const bool fl = ((u.n | u.n2) & low) != 0;
-  sgn = fl ? -1 : 1;
-  return fl ? zneg(u) : u;
+  sgn = (u.p & low) ? 1 : (u.n & low) ? -1 : (u.p2 & low) ? -2 : 2;
+  return zmul(u, sgn);
 }
 // Disjoint support split a = u + v with u the larger of the parts of a equal to +b or to -b.
 __device__ __forceinline__ bool zsplit(F5V a, F5V b, F5V& u, F5V& v) {
@@ -1254,7 +1272,9 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
 #endif
       int e = (d + 1 + o) % 3, f = (d + 2 - o) % 3;
       if constexpr (kZT) {
-        const int sigma = __shfl_sync(kFull, sg, x) * __shfl_sync(kFull, sg, y);
+        // canon = sg * u, so u_x = (sg_y / sg_x) u_y and the flip x[e] += lam * (sg_x / sg_y) * y[e] keeps
+        // the sum (v19.1; for +-1 rings zinv is the identity and this is the old sg_x * sg_y).
+        const int sigma = __shfl_sync(kFull, sg, x) * zinv(__shfl_sync(kFull, sg, y));
 #ifdef FMM_ZT_FAST
         // One shuffle per orientation: x receives y[e], y receives x[f]. With kDualOrient (16384),
         // also evaluate the swapped orientation (f,e) to rescue single-orientation ZT overflows
@@ -1262,7 +1282,10 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
         const bool is_x = lane == x, is_y = lane == y;
         const F me = t.get(s, e), mf = t.get(s, f), md = t.get(s, d);
         const uint32_t rl = xs(ws);
-        const int lam = (rl & 1u) ? 1 : -1;
+        int lam = (rl & 1u) ? 1 : -1;
+        if constexpr (std::is_same<F, F5V>::value) {
+          if (rl & 2u) lam *= 2;  // v19.1: F5 flips use lam in {+-1, +-2}
+        }
         const uint32_t both = (1u << x) | (1u << y);
         F best_nv = zero_f<F>(), best_got = zero_f<F>();
         int best_oi = -1, best_d = 1 << 20;
@@ -1274,11 +1297,11 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
           F c0 = zero_f<F>(), c1 = zero_f<F>();
           bool o0 = false, o1 = false;
           if (is_x) {  // x[e] += lam*sigma*y[e]
-            o0 = sadd<kF3>(a_x, sigma * lam > 0 ? g : zneg(g), c0);
-            o1 = sadd<kF3>(a_x, sigma * lam > 0 ? zneg(g) : g, c1);
+            o0 = sadd<kF3>(a_x, zmul(g, sigma * lam), c0);
+            o1 = sadd<kF3>(a_x, zmul(g, -sigma * lam), c1);
           } else if (is_y) {  // y[f] -= lam*x[f]
-            o0 = sadd<kF3>(a_y, lam > 0 ? zneg(g) : g, c0);
-            o1 = sadd<kF3>(a_y, lam > 0 ? g : zneg(g), c1);
+            o0 = sadd<kF3>(a_y, zmul(g, -lam), c0);
+            o1 = sadd<kF3>(a_y, zmul(g, lam), c1);
           }
           const bool ok0 = (__ballot_sync(kFull, o0) & both) == both;
           const bool ok1 = (__ballot_sync(kFull, o1) & both) == both;
@@ -1348,13 +1371,17 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
         }
 #else
         const Tri<F> tx = bcast_term<F>(t, sx, x), ty = bcast_term<F>(t, sy, y);
-        int lam = (xs(ws) & 1u) ? 1 : -1;
+        const uint32_t rlam = xs(ws);
+        int lam = (rlam & 1u) ? 1 : -1;
+        if constexpr (std::is_same<F, F5V>::value) {
+          if (rlam & 2u) lam *= 2;  // v19.1: F5 flips use lam in {+-1, +-2} (other rings: same draw, bit-identical)
+        }
         bool ok = false;
         F nxe = zero_f<F>(), nyf = zero_f<F>();
         for (int tl = 0; tl < 2 && !ok; ++tl, lam = -lam) {
           // x[e] += lam*sigma*y[e];  y[f] -= lam*x[f]
-          ok = sadd<kF3>(tx.get(e), sigma * lam > 0 ? ty.get(e) : zneg(ty.get(e)), nxe) &&
-               sadd<kF3>(ty.get(f), lam > 0 ? zneg(tx.get(f)) : tx.get(f), nyf);
+          ok = sadd<kF3>(tx.get(e), zmul(ty.get(e), sigma * lam), nxe) &&
+               sadd<kF3>(ty.get(f), zmul(tx.get(f), -lam), nyf);
         }
         if (!ok) continue;  // not ternary for either lambda: probe again
         if (lane == x) t.set(s, e, nxe);
