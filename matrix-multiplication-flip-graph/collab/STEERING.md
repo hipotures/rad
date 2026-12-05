@@ -23,8 +23,8 @@
 
 ## Operator Status & Escalation
 - `applied_directive_id`: `D003` *(adopted 2026-12-05 by agent-4090 during v130)*
-- `last_cycle`: `134` (`v133`, F5 small formats: 0 hops on 16 jobs; gt4/gt6 at-r lost to inode exhaustion at 04:37Z). C133 (`v132`, F5): ss6 97 -> 96 and sw8 239 -> 238 over F5, not char-0 liftable (see `lift_wall_diag`). **F5 track is unproductive beyond sw4 32; deprioritized.**
-- `active_run`: `v134` (`work/raw/rtx4090-screen-v134-f3-n89`, first F3 sweep of 12 n=8/9 records never run over F3 + uu6/kt6 at-r). Disk: /home has 13.1M inodes; run dirs < v120 are archived to `work/archive/*.tar.zst` (check `df -i` before launch).
+- `last_cycle`: `138` (`v137`): **uk8 190 -> 188 over F2 with 17 r188 + 3455 r189 general mod-4 candidates, all 2-adic `stuck_step_2`** (best Track 1 lead; needs a rank-deficiency-aware 2-adic step 2), wt8 148 -> 145 (F2, 3 mod-4 at 147). C137 (v136): wt7 105 -> 97 and kk7 135 -> 133 over F2 only (0 mod-4). C136 (v135): sw8 238 over F3 unliftable. Track 2 fronts added C135-C138: uu6, ut6, us6, uw6, uk6, kk6.
+- `active_run`: `v138` (F3 sweep of 12 n=7 records + sw6/sg6 at-r), then `v139` queued on its PID (uk8 at-r-drop x2 for more r188 candidates, wt8, ut8, uu8, kt8, ss8, sk8 at-r-drop + wg6/kg6 at-r). GPU never idle; `df -i` checked before each launch.
 - `cycles_since_rank_drop`: `0` *(C132: **sw4 33 Z_T -> 32 Z[1/2]** from the first `cargo-v19` F5 smoke: the F5 walk from the record image reached 32 in 20 s, 38/38 rank-32 5-adic lifts verify over Q. Since D002: -45 ranks over 14 formats.)*
 - `operator_note`: restriction (`code/restrict_index_xy.py`, `restrict_index.sh` for uu/ut/st/wt) of each new record seeds the n-1 format, and `fmm border` seeds n+1. Re-lift `no_reconstruction` offline with `--attempts 32` (about 4 s/file). Targets accept a 7th field `pdN` (per-job `PLUS_DENOM`).
 - `d003_evidence`: after v114 (pd4) and v118 (pd0/pd32), uu9, uu10, sk8, ul8, sg6, kg6, sg7 and the F3 n=8 runs (kk8, uk8, ww8, sw8) are 0-hop walls under the fixed `kAdaptiveOverlap`.
