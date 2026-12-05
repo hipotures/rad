@@ -937,18 +937,26 @@ fn hensel_attempt(
         if all_zero {
             break;
         }
-        for &pos in zero_pos {
-            if (sum[pos] >> k) & 1 == 1 {
-                return HenselOutcome::Stuck { step: k };
-            }
-        }
+        let zero_bad = zero_pos.iter().filter(|&&pos| (sum[pos] >> k) & 1 == 1).count();
         for (i, &pos) in active_pos.iter().enumerate() {
             rhs[i] = ((sum[pos] >> k) & 1) as u8;
         }
         for &(dst, src) in ops {
             rhs[dst as usize] ^= rhs[src as usize];
         }
-        if check_rows.iter().any(|&i| rhs[i] != 0) {
+        let dep_bad = check_rows.iter().filter(|&&i| rhs[i] != 0).count();
+        if zero_bad + dep_bad > 0 {
+            // v19.1 (C141): FMM_LIFT_DEBUG prints the full 2-adic obstruction at the stuck step (both the
+            // zero-Jacobian positions and the dependent rows), to tell real char-0 basins (few violated rows)
+            // from char-2 artifacts (hundreds+).
+            if std::env::var_os("FMM_LIFT_DEBUG").is_some() {
+                eprintln!(
+                    "lift-debug(2-adic): step {k}: {zero_bad} of {} zero-Jacobian + {dep_bad} of {} dependent rows violated (attempt={attempt}, free={})",
+                    zero_pos.len(),
+                    check_rows.len(),
+                    free.len()
+                );
+            }
             return HenselOutcome::Stuck { step: k };
         }
         d.fill(false);
