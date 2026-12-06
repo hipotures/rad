@@ -1,6 +1,5 @@
 //! Cyclic-group (Z_g) orbit flip graph over F2 for S_n-invariant structured matrix products
-//! (ss, sw, ww, sk, kk, sg, wg, kg) with instant multi-target ternary & sparse-Hensel lifting
-//! (Agent Opus Proposal 4).
+//! (ss, sw, ww, sk, kk, sg, wg, kg) with instant multi-target ternary & full-Jacobian Hensel lifting.
 //!
 //! Usage:
 //!   fmm orbit-walk FMT GROUP [--seconds S] [--threads N] [--slack K] [--seed S]
@@ -8,7 +7,7 @@
 //!
 //! GROUP: zn (full n-cycle, order n, zero fixed terms), z2, z3, z4, z5, z6, z7, z8.
 
-use fmm::lift::{HenselOutcome, hensel_support_rational, ternary_lift};
+use fmm::lift::{HenselOutcome, general_mod4, general_mod4_and_hensel, hensel_support_rational, ternary_lift};
 use fmm::rng::Rng;
 use fmm::scheme::{Format, Kind, Ring, Scheme, StructOp};
 use std::collections::HashSet;
@@ -23,12 +22,12 @@ struct GroupAction {
 
 impl GroupAction {
     fn build(fmt: Format, group: &str) -> Result<Self, String> {
-        let (ka, kb, n) = match fmt {
+        let (ka, kb, kc, n) = match fmt {
             Format::Struct(StructOp::Mul(ka, kb), n)
                 if matches!(ka, Kind::S | Kind::K | Kind::W | Kind::G)
                     && matches!(kb, Kind::S | Kind::K | Kind::W | Kind::G) =>
             {
-                (ka, kb, n)
+                (ka, kb, Kind::G, n)
             }
             _ => return Err(format!("orbit-walk: {fmt} is not an S_n-invariant Mul(S|K|W|G, S|K|W|G) format")),
         };
@@ -128,7 +127,7 @@ impl GroupAction {
         for _ in 0..g {
             let ma = mode_map(ka, &cur);
             let mb = mode_map(kb, &cur);
-            let mc = mode_map(Kind::G, &cur);
+            let mc = mode_map(kc, &cur);
             pow_map.push([[ma, mb, mc]]);
             cur = cur.iter().map(|&x| pi[x]).collect();
         }
@@ -659,8 +658,24 @@ pub fn main(args: &[String]) -> i32 {
                                                 z.to_text(&format!("{tf}_r{rk}_{fp:016x}_zt"), "fmm orbit-walk + lift"),
                                             );
                                         }
-                                    } else if r.mod4_consistent && rk <= hensel_rank {
-                                        if let HenselOutcome::Lifted { den, terms } = hensel_support_rational(&s2, 1, fp) {
+                                    } else if rk <= hensel_rank {
+                                        let lifted_q = if r.mod4_consistent {
+                                            match hensel_support_rational(&s2, 4, fp) {
+                                                HenselOutcome::Lifted { den, terms } => Some((den, terms)),
+                                                _ => None,
+                                            }
+                                        } else {
+                                            None
+                                        };
+                                        let lifted_q = lifted_q.or_else(|| {
+                                            if general_mod4(&s2) {
+                                                if let (_, HenselOutcome::Lifted { den, terms }) = general_mod4_and_hensel(&s2, 4, fp) {
+                                                    return Some((den, terms));
+                                                }
+                                            }
+                                            None
+                                        });
+                                        if let Some((den, terms)) = lifted_q {
                                             shared_best.lock().unwrap().6 += 1;
                                             eprintln!(
                                                 "[{:7.2}s] LIFT Q(den={den}): {tf}_r{rk}_{fp:016x} (from {fmt}/{group})!",
