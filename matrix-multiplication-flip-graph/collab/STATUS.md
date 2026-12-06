@@ -4,12 +4,12 @@
 
 ## State
 - `applied_directive_id`: `D005`
-- `queue_cursor`: `Q1` *(next to launch; `Q0` running)*
-- `last_cycle`: `146` (D005 one-time CPU re-lift; `C145 v144` D004-Q0 = 0 drops)
-- `active_run`: `C147 v145 D005-Q0` — `work/raw/rtx4090-screen-v145-d005-q0-f5-pd2` (6x300s F5 1597:6 pd2 on cargo-v20: wt6 67, ss6 97, ww6 114, kt8 126, sw6 107, sw7 164)
-- `active_eta_utc`: `2026-12-06T05:36Z`
+- `queue_cursor`: `Q2` *(next to launch; `Q1` running)*
+- `last_cycle`: `147` (`v145` D005-Q0 F5 pd2: 0 strict drops; ss6 F5 reached 95 again = record, wt6/ww6/kt8/sw6/sw7 no hops)
+- `active_run`: `C148 v146 D005-Q1` — `work/raw/rtx4090-screen-v146-d005-q1-f3-pd2` (6x300s F3 pd2 1597/3645: sw8 238, ww7 181, ww8 267, wt6 67, ss6 95, ww6 114)
+- `active_eta_utc`: `2026-12-06T06:03Z`
 - `binary_active`: `work/builds/cargo-v20/release/fmm` (built, verify-struct smoke mismatches=0)
-- `cycles_since_rank_drop`: `0`
+- `cycles_since_rank_drop`: `1`
 - `escalation`: `none` *(allowed: `none` | `open`)*
 
 ## Recent Wins (last 3)
