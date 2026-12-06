@@ -4,12 +4,12 @@
 
 ## State
 - `applied_directive_id`: `D010`
-- `queue_cursor`: `Q1` *(next to launch; D010 `Q0` running)*
-- `last_cycle`: `174` (`v172` D009-Q1 wrap 2 seeded F3 135019:6: 0 hops on all 6)
-- `active_run`: `C175 v173 D010-Q0` — `work/raw/rtx4090-screen-v173-d010-q0-sub1` (sub1 199791:8: ug6 102, ug7 159, ug8 222, kk8 216, ul6 76, uk6 79)
-- `active_eta_utc`: `2026-12-06T20:00Z`
+- `queue_cursor`: `Q2` *(next to launch; `Q1` running)*
+- `last_cycle`: `175` (`v173` D010-Q0 sub1: 0 drops; kk8 F2 214 0 mod4; others 0 hops)
+- `active_run`: `C176 v174 D010-Q1` — `work/raw/rtx4090-screen-v174-d010-q1-f3` (seeded F3 135019:6: wt6 66, wt7 104, sw7 159, ww7 159, sw8 232, ww8 232)
+- `active_eta_utc`: `2026-12-06T20:30Z`
 - `binary_active`: `work/builds/cargo-v24/release/fmm` (full CUDA build 9m38s; cargo test --lib 32/32; smoke mismatches=0). GPU idle ~10 min during build.
-- `cycles_since_rank_drop`: `0` *(reset on D010 adoption; D009 ended at 4)*
+- `cycles_since_rank_drop`: `1`
 - `escalation`: `none` *(allowed: `none` | `open`)*
 
 ## Recent Wins (last 3)
