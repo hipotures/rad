@@ -4,12 +4,12 @@
 
 ## State
 - `applied_directive_id`: `D008`
-- `queue_cursor`: `Q1` *(next to launch; D008 `Q0` running)*
-- `last_cycle`: `156` (`v154` D007-Q2 Track 2: **ug6 106 -> 105 Z_T** rank record from the at-r ug6 107 slot; Pareto selection of v154 pools running)
-- `active_run`: `C157 v155 D008-Q0` — `work/raw/rtx4090-screen-v155-d008-q0-f3-n8` (seeded F3 4075:6 Khoruzhii pool: wt8 147, kk8 216, us8 196, uw8 196, ul8 170, ww8 235)
-- `active_eta_utc`: `2026-12-06T10:35Z`
+- `queue_cursor`: `Q2` *(next to launch; `Q1` running)*
+- `last_cycle`: `157` (`v155` D008-Q0 seeded F3: ww8 235 -> 234 Z[1/2] but Architect already holds ww8 234 Z_T (not promoted); wt8/kk8/us8/uw8/ul8 0 hops)
+- `active_run`: `C158 v156 D008-Q1` — `work/raw/rtx4090-screen-v156-d008-q1-f3-n67` (seeded F3 4075:6 from latest records: wt6 67, wt7 104, sw6 103, sw7 161, kt7 81, sk7 142)
+- `active_eta_utc`: `2026-12-06T11:06Z`
 - `binary_active`: `work/builds/cargo-v22/release/fmm` (built, smoke mismatches=0); D007 archive done: 167 runs packed, inodes 98.8% free
-- `cycles_since_rank_drop`: `0`
+- `cycles_since_rank_drop`: `1`
 - `escalation`: `none` *(allowed: `none` | `open`)*
 
 ## Recent Wins (last 3)
