@@ -56,6 +56,10 @@ def ug_table(n):
     return [(sym_idx(n, i, j), j * n + k, i * n + k, 1) for i in range(n) for j in range(i, n) for k in range(n)]
 
 
+def gt_table(n):
+    return [(i * n + j, k * n + j, sym_idx(n, i, k), 1) for i in range(n) for k in range(i, n) for j in range(n)]
+
+
 def cse_program(mat, ncols):
     """Best greedy pair-CSE program for the rows of mat: (temps, rows) with temps t = x_i + q x_j."""
     orig = cse_audit.rows_of(mat)
@@ -260,23 +264,56 @@ int main(void) {
         print(f"| {n} | {m} | {t} | {e} |")
 
 
-def bench_ug(n, blocks, paths):
-    table = ug_table(n)
-    dA, dB, dC = n * (n + 1) // 2, n * n, n * n
-    rows = []
-    for k in blocks:
-        funcs, labels = [], []
-        for idx, p in enumerate(paths):
-            s = load(p)
-            assert (s[3], s[4], s[5]) == (dA, dB, dC), f"{p}: not a ug{n} scheme"
-            funcs.append(emit_block(f"sch{idx}", s))
-            funcs.append(emit_block(f"str{idx}", s, stream=True))
-            labels.append((Path(p).name, s[6]))
-        naive = ["static void naive(double *const *a, double *const *b, double *const *c, double *ws) {",
-                 "  (void)ws;", f"  for (int k = 0; k < {dC}; ++k) zero(c[k]);"]
-        naive += [f"  gemm_acc(c[{kk}], a[{i}], b[{j}]);" for i, j, kk, _ in table]
-        naive.append("}")
-        src = [C_COMMON, f"#define K {k}\n#define KK (K * K)", r"""
+AVX2_GEMM_C = r"""
+#include <immintrin.h>
+static void zero(double *restrict d) { memset(d, 0, sizeof(double) * KK); }
+static void scal(double *restrict d, const double *restrict s, double q) {
+  if (q == 1.0) { memcpy(d, s, sizeof(double) * KK); return; }
+  for (int i = 0; i < KK; ++i) d[i] = q * s[i];
+}
+static void axpy(double *restrict d, const double *restrict s, double q) {
+  if (q == 1.0) { for (int i = 0; i < KK; ++i) d[i] += s[i]; return; }
+  if (q == -1.0) { for (int i = 0; i < KK; ++i) d[i] -= s[i]; return; }
+  for (int i = 0; i < KK; ++i) d[i] += q * s[i];
+}
+static void lin2(double *restrict d, const double *restrict s, double p, const double *restrict t, double q) {
+  if (p == 1.0 && q == 1.0) { for (int i = 0; i < KK; ++i) d[i] = s[i] + t[i]; return; }
+  if (p == 1.0 && q == -1.0) { for (int i = 0; i < KK; ++i) d[i] = s[i] - t[i]; return; }
+  for (int i = 0; i < KK; ++i) d[i] = p * s[i] + q * t[i];
+}
+static void gemm_acc(double *restrict c, const double *restrict a, const double *restrict b) {
+  const int PB = 64;
+  for (int p0 = 0; p0 < K; p0 += PB) {
+    int p1 = p0 + PB < K ? p0 + PB : K;
+    for (int i = 0; i < K; i += 4) {
+      for (int j = 0; j < K; j += 8) {
+        __m256d c00 = _mm256_loadu_pd(&c[(i + 0) * K + j + 0]), c01 = _mm256_loadu_pd(&c[(i + 0) * K + j + 4]);
+        __m256d c10 = _mm256_loadu_pd(&c[(i + 1) * K + j + 0]), c11 = _mm256_loadu_pd(&c[(i + 1) * K + j + 4]);
+        __m256d c20 = _mm256_loadu_pd(&c[(i + 2) * K + j + 0]), c21 = _mm256_loadu_pd(&c[(i + 2) * K + j + 4]);
+        __m256d c30 = _mm256_loadu_pd(&c[(i + 3) * K + j + 0]), c31 = _mm256_loadu_pd(&c[(i + 3) * K + j + 4]);
+        for (int p = p0; p < p1; ++p) {
+          __m256d b0 = _mm256_loadu_pd(&b[p * K + j + 0]);
+          __m256d b1 = _mm256_loadu_pd(&b[p * K + j + 4]);
+          __m256d a0 = _mm256_broadcast_sd(&a[(i + 0) * K + p]);
+          c00 = _mm256_fmadd_pd(a0, b0, c00); c01 = _mm256_fmadd_pd(a0, b1, c01);
+          __m256d a1 = _mm256_broadcast_sd(&a[(i + 1) * K + p]);
+          c10 = _mm256_fmadd_pd(a1, b0, c10); c11 = _mm256_fmadd_pd(a1, b1, c11);
+          __m256d a2 = _mm256_broadcast_sd(&a[(i + 2) * K + p]);
+          c20 = _mm256_fmadd_pd(a2, b0, c20); c21 = _mm256_fmadd_pd(a2, b1, c21);
+          __m256d a3 = _mm256_broadcast_sd(&a[(i + 3) * K + p]);
+          c30 = _mm256_fmadd_pd(a3, b0, c30); c31 = _mm256_fmadd_pd(a3, b1, c31);
+        }
+        _mm256_storeu_pd(&c[(i + 0) * K + j + 0], c00); _mm256_storeu_pd(&c[(i + 0) * K + j + 4], c01);
+        _mm256_storeu_pd(&c[(i + 1) * K + j + 0], c10); _mm256_storeu_pd(&c[(i + 1) * K + j + 4], c11);
+        _mm256_storeu_pd(&c[(i + 2) * K + j + 0], c20); _mm256_storeu_pd(&c[(i + 2) * K + j + 4], c21);
+        _mm256_storeu_pd(&c[(i + 3) * K + j + 0], c30); _mm256_storeu_pd(&c[(i + 3) * K + j + 4], c31);
+      }
+    }
+  }
+}
+"""
+
+PLAIN_GEMM_C = r"""
 static void zero(double *restrict d) { memset(d, 0, sizeof(double) * KK); }
 static void scal(double *restrict d, const double *restrict s, double q) { for (int i = 0; i < KK; ++i) d[i] = q * s[i]; }
 static void axpy(double *restrict d, const double *restrict s, double q) { for (int i = 0; i < KK; ++i) d[i] += q * s[i]; }
@@ -284,7 +321,29 @@ static void lin2(double *restrict d, const double *restrict s, double p, const d
 static void gemm_acc(double *restrict c, const double *restrict a, const double *restrict b) {
   for (int i = 0; i < K; ++i) for (int p = 0; p < K; ++p) { const double s = a[i * K + p]; for (int j = 0; j < K; ++j) c[i * K + j] += s * b[p * K + j]; }
 }
-""", "\n".join(naive)] + funcs + [f"""
+"""
+
+
+def bench_block(kind, n, blocks, paths, kernel="plain", include_stream=False):
+    table = ug_table(n) if kind == "ug" else gt_table(n)
+    dA, dB, dC = (n * (n + 1) // 2, n * n, n * n) if kind == "ug" else (n * n, n * n, n * (n + 1) // 2)
+    rows = []
+    for k in blocks:
+        if kernel == "avx2" and k % 8 != 0:
+            raise ValueError(f"--kernel avx2 requires k divisible by 8 (got {k})")
+        funcs, labels = [], []
+        for idx, p in enumerate(paths):
+            s = load(p)
+            assert (s[3], s[4], s[5]) == (dA, dB, dC), f"{p}: not a {kind}{n} scheme"
+            funcs.append(emit_block(f"sch{idx}", s))
+            if include_stream:
+                funcs.append(emit_block(f"str{idx}", s, stream=True))
+            labels.append((Path(p).name, s[6]))
+        naive = ["static void naive(double *const *a, double *const *b, double *const *c, double *ws) {",
+                 "  (void)ws;", f"  for (int k = 0; k < {dC}; ++k) zero(c[k]);"]
+        naive += [f"  gemm_acc(c[{kk}], a[{i}], b[{j}]);" for i, j, kk, _ in table]
+        naive.append("}")
+        src = [C_COMMON, f"#define K {k}\n#define KK (K * K)", AVX2_GEMM_C if kernel == "avx2" else PLAIN_GEMM_C, "\n".join(naive)] + funcs + [f"""
 #define DA {dA}
 #define DB {dB}
 #define DC {dC}
@@ -297,7 +356,7 @@ static void bench(const char *name, int muls, fn f) {{
   double best = 1e30;
   for (int rep = 0; rep < 5; ++rep) {{
     double t0 = now(); int it = 0;
-    do {{ f(A, B, C, WS); ++it; }} while (now() - t0 < 0.05);
+    do {{ f(A, B, C, WS); ++it; }} while (now() - t0 < 0.08);
     double dt = (now() - t0) / it;
     if (dt < best) best = dt;
   }}
@@ -306,7 +365,8 @@ static void bench(const char *name, int muls, fn f) {{
     double d = fabs((double)(C[c][i] - CR[c][i])); if (d > err) err = d;
     double m = fabs((double)CR[c][i]); if (m > mx) mx = m;
   }}
-  printf("%s\\t%d\\t%.3f\\t%.3e\\n", name, muls, best * 1e6, err / mx);
+  double gflops = (2.0 * {len(table)} * (double)K * (double)K * (double)K) / (best * 1e9);
+  printf("%s\\t%d\\t%.3f\\t%.2f\\t%.3e\\n", name, muls, best * 1e6, gflops, err / mx);
 }}
 int main(void) {{
   for (int i = 0; i < DA; ++i) {{ A[i] = malloc(sizeof(double) * KK); for (int t = 0; t < KK; ++t) A[i][t] = urand(); }}
@@ -321,27 +381,30 @@ int main(void) {{
 """]
         for idx, (label, r) in enumerate(labels):
             src.append(f'  bench("{label}", {r}, sch{idx});')
-            src.append(f'  bench("{label} (stream)", {r}, str{idx});')
+            if include_stream:
+                src.append(f'  bench("{label} (stream)", {r}, str{idx});')
         src.append("  return 0;\n}\n")
-        out = run_c("\n".join(src), f"bench_ug{n}_k{k}")
+        out = run_c("\n".join(src), f"bench_{kind}{n}_{kernel}_k{k}")
         for line in out.strip().splitlines():
             rows.append((k, *line.split("\t")))
-    print("| block k | scheme | block mults | us / product | rel. error (FP64) |\n|---|---|---|---|---|")
-    for k, name, m, t, e in rows:
-        print(f"| {k} | {name} | {m} | {t} | {e} |")
+    print("| block k | scheme | block mults | us / product | eff. GFLOP/s | rel. error (FP64) |\n|---|---|---|---|---|---|")
+    for k, name, m, t, gf, e in rows:
+        print(f"| {k} | {name} | {m} | {t} | {gf} | {e} |")
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("kind", choices=["oct", "ug"])
+    ap.add_argument("kind", choices=["oct", "ug", "gt"])
     ap.add_argument("rest", nargs="+")
     ap.add_argument("--blocks", default="4,8,16,32,64")
+    ap.add_argument("--kernel", choices=["plain", "avx2"], default="plain")
+    ap.add_argument("--stream", action="store_true")
     args = ap.parse_args()
     if args.kind == "oct":
         bench_oct(args.rest)
     else:
         n = int(args.rest[0])
-        bench_ug(n, [int(b) for b in args.blocks.split(",")], args.rest[1:])
+        bench_block(args.kind, n, [int(b) for b in args.blocks.split(",")], args.rest[1:], args.kernel, args.stream)
     return 0
 
 
