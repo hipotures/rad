@@ -88,3 +88,29 @@ Generated on an idle Ryzen 9 5950X (`taskset -c 15`, `code/bench_pareto.py --ker
 
 - **First real `ug6` AVX2/FMA crossover:** `ug6_r106_a415_g195` beats naive by **`1.038x`** (`40.72` vs `39.23 GFLOP/s`) at `k = 384` (`N = 2304`) with essentially identical accuracy (**`1.07x`** of naive FP64 error: `4.03e-15` vs `3.75e-15`). `ug6_r107_a384_g200` also crosses over (`1.024x`).
 - **Why Track 2 polishing of rank 105 matters:** Unpolished `ug6_r105_a439_g501` edges out `r106_a415` at `k = 128, 256` (`116.4` vs `117.5 ms`), but loses at `k = 384` (`377.8` vs `350.4 ms`, `7.0e-15` vs `4.0e-15` error) because its higher addition count and CSE temporary footprint spill L3. Similarly, the raw `gt6_r105_zt` isotwin (`472` CSE adds) hits exact `1.00x` break-even at `k = 384`. Dedicated `at-r` Pareto polishing of `ug6 105` and `gt6 105` toward `<400` adds / `<200` G should push both cleanly past `1.05x` at `k = 384`.
+
+## Step 2E: C169/C172 Polished `ug6` & `gt6` `104`/`105` + Raw `103` AVX2/FMA Crossover (`k = 64..384`, 2026-12-06)
+
+Generated on an idle Ryzen 9 5950X (`taskset -c 15`, `code/bench_pareto.py --kernel avx2 --blocks 64,128,256,384`) evaluating the C169/C172 Track 2 polished `ug6`/`gt6` rank-104 and rank-105 fronts alongside the brand-new unpolished rank-103 `Z_T` records (`ug6_r103_zt`, `gt6_r103_zt`, Wave-27).
+
+### Block TRMM `ug6` (`U_{6x6} * G_{6x6}`, naive = 126 GEMMs vs rank 103..106)
+
+| block k | total N | naive (us / GFLOP/s) | `r106_a415_g195` | `r105_a420_g317` | `r104_a425_g413` | `r103_zt` (raw) | best speedup | rel. error naive / r105_a420 / r104_a425 / r103_zt |
+|---|---|---|---|---|---|---|---|---|
+| 64 | 384 | 1166 / 56.6 | 1514 / 43.6 | 1562 / 42.3 | 1683 / 39.3 | 1565 / 42.2 | 0.77x | 1.7e-15 / 2.3e-15 / 2.6e-15 / 5.2e-15 |
+| 128 | 768 | 13194 / 40.1 | 16595 / 31.9 | 16531 / 32.0 | **16291 / 32.4** | 16323 / 32.4 | 0.81x | 2.3e-15 / 3.0e-15 / 4.2e-15 / 7.2e-15 |
+| 256 | 1536 | 110269 / 38.3 | 118493 / 35.7 | 114428 / 37.0 | **108827 / 38.9** | 116422 / 36.3 | **1.013x** | 2.7e-15 / 4.6e-15 / 5.0e-15 / 8.8e-15 |
+| 384 | 2304 | 344180 / 41.5 | 373488 / 38.2 | 354847 / 40.2 | **345739 / 41.3** | 362899 / 39.3 | 0.995x | 3.8e-15 / 5.1e-15 / 6.5e-15 / 1.0e-14 |
+
+### Block SYRK `gt6` (`G_{6x6} * G_{6x6}^T`, naive = 126 GEMMs vs rank 103..105)
+
+| block k | total N | naive (us / GFLOP/s) | `r105_a430_g354` | `r105_a450_g302` | `r104_a446_g534` | `r103_zt` (raw) | best speedup | rel. error naive / r105_a430 / r104_a446 / r103_zt |
+|---|---|---|---|---|---|---|---|---|
+| 64 | 384 | 1125 / 58.7 | 1525 / 43.3 | 1516 / 43.6 | 1535 / 43.1 | 1635 / 40.4 | 0.74x | 1.5e-15 / 2.3e-15 / 2.4e-15 / 3.9e-15 |
+| 128 | 768 | 12871 / 41.1 | **15100 / 35.0** | 15122 / 35.0 | 15899 / 33.2 | 17778 / 29.7 | 0.85x | 2.7e-15 / 3.3e-15 / 3.6e-15 / 6.0e-15 |
+| 256 | 1536 | 109875 / 38.5 | **107499 / 39.3** | 118124 / 35.8 | 111148 / 38.0 | 111325 / 38.0 | **1.022x** | 3.7e-15 / **4.2e-15** / 5.6e-15 / 8.9e-15 |
+| 384 | 2304 | 349297 / 40.9 | 345684 / 41.3 | 346220 / 41.2 | **341080 / 41.8** | 356746 / 40.0 | **1.024x** | 3.6e-15 / 5.7e-15 / 7.1e-15 / 1.1e-14 |
+
+- **First `k = 256` (`N = 1536`) AVX2/FMA crossovers for both `ug6` and `gt6`:** Polishing `ug6 104` to `a425_g413` moved the `ug6` crossover down from `k = 384` to **`k = 256` (`1.013x`, `38.85` vs `38.34 GFLOP/s`)**, dominating all higher-rank `ug6` schemes across `k = 128..384`.
+- **First real `gt6` AVX2/FMA crossover:** `gt6_r105_a430_g354` beats naive at `k = 256` (**`1.022x`**, `1.15x` naive error) and `k = 384` (`1.010x`), while **`gt6_r104_a446_g534` hits `1.024x` (`41.83` vs `40.85 GFLOP/s`) at `k = 384`**.
+- **Unpolished `103 Z_T` baseline:** Raw `ug6_r103_zt` / `gt6_r103_zt` (`nnz=1835`) lag polished `r104` by 4.5-5% at `k = 384` with `~2.8-3.0x` naive FP64 error, validating `D010-Q2` Track 2 polishing of rank-103 `Z_T` as the next practical win.
