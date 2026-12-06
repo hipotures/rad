@@ -21,3 +21,8 @@ __pycache__/
 
 # Authored static visualisation pages (the root whitelist only permits *.html under research/).
 !/code/viz/*.html
+
+# Local per-agent role overrides (never commit; Claude reads .claude/settings.local.json, agy reads GEMINI.md).
+/.claude/
+/.claude/**
+/GEMINI.md
