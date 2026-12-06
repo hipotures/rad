@@ -783,15 +783,20 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
         }
     };
 
-    // v20 (Architect R&D): build exact p-adic rational targets (mod p^(max_steps+1)) for free columns,
+    let min_attempts: u32 = if pr == 5 { 3 } else { 2 };
+    // v20/v21 (Architect R&D): build exact p-adic rational targets (mod p^(max_steps+1)) for free columns,
     // so every step 1..=max_steps pins free variables to a genuine rational slice (e.g. Z[1/2], Z[1/3], Z)
     // instead of forcing dv[f]=0 at step>=2 (which destroyed +-1/2 and +-1/3 lifts into irrational p-adic branches!).
+    // In full-Jacobian mode on later attempts, also allow sparse +-p perturbations on v0 == 0 free columns.
     let make_slice_targets = |kind: u32, rng: &mut Rng| -> Vec<i128> {
         free_cols
             .iter()
             .map(|&f| {
                 let v0 = init_val_of(f);
                 if v0 == 0 {
+                    if !support_only && kind >= min_attempts + 2 && rng.below(20) == 0 {
+                        return if rng.coin() { pi } else { -pi };
+                    }
                     return 0i128;
                 }
                 match (pr, kind) {
@@ -982,9 +987,15 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
             searched_targets = Some(decoded);
         }
     }
-    let min_attempts = if pr == 5 { 3 } else { 2 };
-    let total_attempts = attempts.max(min_attempts) + u32::from(searched_targets.is_some());
-    'att: for attempt in 0..total_attempts {
+    let base_attempts = attempts.max(min_attempts) + u32::from(searched_targets.is_some());
+    // v21: if any attempt lifts >= 4 steps (smooth p-adic branch), adaptively escalate up to 16
+    // cheap tries reusing the same Gaussian factorization (rescues steps=15 recon_fails schemes).
+    let max_attempts = base_attempts.max(16);
+    let mut limit_attempts = base_attempts;
+    'att: for attempt in 0..max_attempts {
+        if attempt >= limit_attempts {
+            break;
+        }
         if attempt > 0 {
             a.copy_from_slice(&a_init);
             b.copy_from_slice(&b_init);
@@ -1082,6 +1093,9 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
             }
             modulus = next_mod;
             out.lifted_steps = out.lifted_steps.max(step);
+            if step >= 4 {
+                limit_attempts = max_attempts;
+            }
         }
 
         // Multi-precision rational reconstruction (`modulus`, `modulus/9`, `modulus/81`, ...) so

@@ -32,7 +32,7 @@ ROOT = Path(__file__).resolve().parent.parent
 CATALOG_PATH = ROOT / "rank-catalog.json"
 RESULTS_DIR = ROOT / "runs/20261129T1003Z-structured-formats-n6/results"
 CYCLES_JSONL = ROOT / "collab/cycles.jsonl"
-DEFAULT_FMM = ROOT / "work/builds/cargo-v20/release/fmm"
+DEFAULT_FMM = ROOT / "work/builds/cargo-v21/release/fmm"
 
 RING_PRIO = {"Z_T": 0, "Z": 1, "Z[1/2]": 2, "Z[1/3]": 3}
 
@@ -488,10 +488,24 @@ def _zt_record(fmt: str, fallback: int) -> int:
         cat = int((e.get("best_zt") or e.get("best_overall") or {}).get("rank", fallback))
     except Exception:  # noqa: BLE001
         pass
-    res = [int(m.group(1)) for p in RESULTS_DIR.glob(f"{fmt}_r*_zt.scheme.txt")
-           if (m := re.match(rf"^{re.escape(fmt)}_r(\d+)_zt\.scheme\.txt$", p.name))]
+    res = [int(m.group(1)) for p in RESULTS_DIR.glob(f"{fmt}_r*zt.scheme.txt")
+           if (m := re.match(rf"^{re.escape(fmt)}_r(\d+)(?:_[a-zA-Z0-9]+)?_zt\.scheme\.txt$", p.name))]
     cands = [x for x in [cat, min(res) if res else None] if x is not None]
     return min(cands) if cands else fallback
+
+
+def _resolve_result_src(fmt: str, rank: int, zt_only: bool = False) -> str:
+    """Resolve record scheme path under $RES, supporting suffixed records (e.g. _rec12_zt, _isotwin_zt)."""
+    sufs = ("zt",) if zt_only else ("zt", "z", "q")
+    for suf in sufs:
+        exact = RESULTS_DIR / f"{fmt}_r{rank}_{suf}.scheme.txt"
+        if exact.exists():
+            return f"$RES/{exact.name}"
+    for suf in sufs:
+        matches = sorted(RESULTS_DIR.glob(f"{fmt}_r{rank}_*_{suf}.scheme.txt"))
+        if matches:
+            return f"$RES/{matches[0].name}"
+    return f"$RES/{fmt}_r{rank}_zt.scheme.txt"
 
 
 def cmd_launch(args: argparse.Namespace) -> int:
@@ -521,11 +535,12 @@ def cmd_launch(args: argparse.Namespace) -> int:
             continue
         seen_starts.add(key)
         f, r = sp["fmt"], sp["r"]
+        resolved_src = _resolve_result_src(f, r)
         if sp["mode"] in ("f3", "f5"):
             # F3/F5 image of the record (a denominator divisible by p has no image: the job is then skipped)
             rg = sp["mode"]
             start_lines.append(
-                f'src="$RES/{f}_r{r}_zt.scheme.txt"; '
+                f'src="{resolved_src}"; '
                 f'[[ -e "$src" ]] || src="$RES/{f}_r{r}_z.scheme.txt"; '
                 f'[[ -e "$src" ]] || src="$RES/{f}_r{r}_q.scheme.txt"; '
                 f'[[ -e "$DIR/starts/{f}_r{r}.{rg}.txt" ]] || q_to_{rg} "$src" "$DIR/starts/{f}_r{r}.{rg}.txt" "{f}" "{f}_r{r}_{rg}" '
@@ -533,7 +548,7 @@ def cmd_launch(args: argparse.Namespace) -> int:
             )
             continue
         start_lines.append(
-            f'src="$RES/{f}_r{r}_zt.scheme.txt"; '
+            f'src="{resolved_src}"; '
             f'[[ -e "$src" ]] || src="$RES/{f}_r{r}_z.scheme.txt"; '
             f'[[ -e "$src" ]] || src="$RES/{f}_r{r}_q.scheme.txt"; '
             f'[[ -e "$DIR/starts/{f}_r{r}.f2.txt" ]] || q_to_f2 "$src" "$DIR/starts/{f}_r{r}.f2.txt" "{f}" "{f}_r{r}"'
@@ -552,7 +567,7 @@ def cmd_launch(args: argparse.Namespace) -> int:
         hmin = max(1, r - (args.hmin_delta_drop if mode == "at-r-drop" else args.hmin_delta))
         if mode == "zt-relay":
             # fmt:n:r:zt-relay:flags:slack[:@start]; without @start the Z_T record file of rank r is used
-            sfile = sp["start_override"] or f"$RES/{f}_r{r}_zt.scheme.txt"
+            sfile = sp["start_override"] or _resolve_result_src(f, r, zt_only=True)
             if not sfile.startswith(("/", "$")):
                 sfile = f"$ROOT/{sfile}"
             win = _zt_record(f, r) - 1
@@ -564,9 +579,11 @@ def cmd_launch(args: argparse.Namespace) -> int:
             continue
         if mode in ("f3", "f5"):
             # F3/F5 search from the record image, harvesting R-1 (p-adic Hensel lift, F3/F5 harvester).
-            # D003 F5 kernels refuse group reductions (flags bit 1).
+            # D003 F5 kernels refuse group reductions (flags bit 1) and cap slots at S=8 (256 terms).
             if mode == "f5" and fl & 2:
                 raise SystemExit(f"f5 target {f}:{r}: flags {fl} has bit 1 (group reductions), not supported for F5")
+            if mode == "f5" and r + sl + 1 > 256:
+                raise SystemExit(f"f5 target {f}:{r} (slack {sl}): r+slack+1={r + sl + 1} exceeds F5 GPU capacity 256")
             sfile = sp["start_override"] or f"$DIR/starts/{f}_r{r}.{mode}.txt"
             if not sfile.startswith(("/", "$")):
                 sfile = f"$ROOT/{sfile}"

@@ -78,7 +78,7 @@ impl Harvester {
     const PER_RANK: usize = 4000;
 
     #[allow(clippy::too_many_arguments)]
-    fn new(dir: std::path::PathBuf, threads: usize, budget: u64, hensel_rank: usize, hensel_attempts: u32, ternary_only: bool, lift_targets: Vec<(Format, usize)>) -> Self {
+    fn new(dir: std::path::PathBuf, threads: usize, budget: u64, hensel_rank: usize, hensel_attempts: u32, quad_max: usize, ternary_only: bool, lift_targets: Vec<(Format, usize)>) -> Self {
         std::fs::create_dir_all(dir.join("lifted")).unwrap_or_else(|e| die(e.to_string()));
         std::fs::create_dir_all(dir.join("mod4")).unwrap_or_else(|e| die(e.to_string()));
         let log = Arc::new(Mutex::new(
@@ -87,10 +87,13 @@ impl Harvester {
         let shared = Arc::new((Mutex::new(HarvestQueue::default()), std::sync::Condvar::new()));
         let stats = Arc::new(Mutex::new([0u64; 7]));
         let tested_by_rank = Arc::new(Mutex::new(std::collections::BTreeMap::<usize, [u64; 4]>::new()));
+        // Per-(format, rank) quadratic step-2 rescue tracker: (tried, lifted).
+        let quad_state = Arc::new(Mutex::new(std::collections::HashMap::<(Format, usize), (usize, usize)>::new()));
         let targets = Arc::new(lift_targets);
         let workers = (0..threads)
             .map(|_| {
-                let (shared, log, dir, stats, by_rank, targets) = (shared.clone(), log.clone(), dir.clone(), stats.clone(), tested_by_rank.clone(), targets.clone());
+                let (shared, log, dir, stats, by_rank, quad_state, targets) =
+                    (shared.clone(), log.clone(), dir.clone(), stats.clone(), tested_by_rank.clone(), quad_state.clone(), targets.clone());
                 std::thread::spawn(move || {
                     loop {
                         let (s, t) = {
@@ -242,13 +245,44 @@ impl Harvester {
                                         } else {
                                             h
                                         };
+                                        // v21: automatic 2nd-order quadratic Newton rescue on stuck_step_2
+                                        // (bounded per (tgt_fmt, rank) by quad_max and stops once >= 2 lifts exist at that rank).
+                                        let mut quad_rescued = false;
+                                        let h = if quad_max > 0 && matches!(h, fmm::lift::HenselOutcome::Stuck { step: 2, obs } if obs > 0) {
+                                            let do_quad = {
+                                                let mut qs = quad_state.lock().unwrap();
+                                                let e = qs.entry((tgt_fmt, s2.rank())).or_insert((0, 0));
+                                                if e.0 < quad_max && e.1 < 2 {
+                                                    e.0 += 1;
+                                                    true
+                                                } else {
+                                                    false
+                                                }
+                                            };
+                                            if do_quad {
+                                                let (qh, _) = fmm::lift::hensel_quad_lift(&s2, false, 2048, 32, 2, fp);
+                                                if matches!(qh, fmm::lift::HenselOutcome::Lifted { .. }) {
+                                                    quad_rescued = true;
+                                                    let mut qs = quad_state.lock().unwrap();
+                                                    qs.entry((tgt_fmt, s2.rank())).or_insert((0, 0)).1 += 1;
+                                                    qh
+                                                } else {
+                                                    h
+                                                }
+                                            } else {
+                                                h
+                                            }
+                                        } else {
+                                            h
+                                        };
                                         let obs = match &h {
                                             fmm::lift::HenselOutcome::Stuck { obs, .. } => *obs as i64,
                                             _ => 0,
                                         };
                                         let h = hensel_outcome_json(&s2, h, Some(&dir.join("lifted")), &name2);
                                         if h.starts_with("\"lifted") {
-                                            eprintln!("[{t:9.3}s] RATIONAL LIFT: {name2} {h}");
+                                            let tag = if quad_rescued { " (quad)" } else { "" };
+                                            eprintln!("[{t:9.3}s] RATIONAL LIFT{tag}: {name2} {h}");
                                         }
                                         (h, obs)
                                     }
@@ -411,6 +445,7 @@ struct Opts {
     lift_budget: u64,
     hensel_rank: usize,
     hensel_attempts: u32,
+    quad_max: usize,
     ternary_only: bool,
     lift_as: Vec<(Format, Option<usize>)>,
     trace: Option<std::path::PathBuf>,
@@ -445,6 +480,7 @@ fn parse_opts(args: &[String]) -> Opts {
         lift_budget: 1 << 20,
         hensel_rank: 0,
         hensel_attempts: 4,
+        quad_max: 8,
         ternary_only: false,
         lift_as: Vec::new(),
         trace: None,
@@ -483,6 +519,7 @@ fn parse_opts(args: &[String]) -> Opts {
             "--lift-budget" => o.lift_budget = num(val()),
             "--hensel-rank" => o.hensel_rank = num(val()) as usize,
             "--hensel-attempts" => o.hensel_attempts = num(val()).max(1) as u32,
+            "--quad-max" => o.quad_max = num(val()) as usize,
             "--ternary-only" => o.ternary_only = true,
             "--lift-as" => {
                 o.lift_as = val()
@@ -1022,7 +1059,7 @@ fn gpu_main(args: &[String]) {
             die("--harvest needs an F2 or F3 search");
         }
         let dir = o.out.clone().unwrap_or_else(|| die("--harvest needs --out DIR"));
-        Harvester::new(dir, o.lift_threads, o.lift_budget, o.hensel_rank, o.hensel_attempts, o.ternary_only, lift_targets)
+        Harvester::new(dir, o.lift_threads, o.lift_budget, o.hensel_rank, o.hensel_attempts, o.quad_max, o.ternary_only, lift_targets)
     });
     let mut seen = std::collections::HashSet::new();
     let mut stopped = false;

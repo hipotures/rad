@@ -7,7 +7,7 @@
 //!
 //! GROUP: zn (full n-cycle, order n, zero fixed terms), z2, z3, z4, z5, z6, z7, z8.
 
-use fmm::lift::{HenselOutcome, general_mod4, general_mod4_and_hensel, hensel_support_rational, ternary_lift};
+use fmm::lift::{HenselOutcome, general_mod4, general_mod4_and_hensel, hensel_quad_lift, hensel_support_rational, ternary_lift};
 use fmm::rng::Rng;
 use fmm::scheme::{Format, Kind, Ring, Scheme, StructOp};
 use std::collections::HashSet;
@@ -669,8 +669,14 @@ pub fn main(args: &[String]) -> i32 {
                                         };
                                         let lifted_q = lifted_q.or_else(|| {
                                             if general_mod4(&s2) {
-                                                if let (_, HenselOutcome::Lifted { den, terms }) = general_mod4_and_hensel(&s2, 4, fp) {
-                                                    return Some((den, terms));
+                                                match general_mod4_and_hensel(&s2, 4, fp) {
+                                                    (_, HenselOutcome::Lifted { den, terms }) => return Some((den, terms)),
+                                                    (true, HenselOutcome::Stuck { step: 2, obs }) if obs > 0 => {
+                                                        if let (HenselOutcome::Lifted { den, terms }, _) = hensel_quad_lift(&s2, false, 2048, 32, 2, fp) {
+                                                            return Some((den, terms));
+                                                        }
+                                                    }
+                                                    _ => {}
                                                 }
                                             }
                                             None
