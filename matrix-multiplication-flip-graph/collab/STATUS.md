@@ -4,10 +4,10 @@
 
 ## State
 - `applied_directive_id`: `D008`
-- `queue_cursor`: `Q3` *(next to launch; `Q2` wrap 2 running)*
-- `last_cycle`: `164` (`v162` D008-Q1 wrap 2 seeded F3: 0 hops on wt6/wt7/sw6/sw7 159/kt7/sk7)
-- `active_run`: `C165 v163 D008-Q2 (wrap 2, Track 2)` — `work/raw/rtx4090-screen-v163-d008-q2-pareto-w2` (at-r 3183:6: ug4 34, gt4 34, ug6 107, uu6 49, ul6 76, kt6 54)
-- `active_eta_utc`: `2026-12-06T14:41Z`
+- `queue_cursor`: `Q4` *(next to launch; `Q3` wrap 2 running)*
+- `last_cycle`: `165` (`v163` D008-Q2 wrap 2 Track 2: nnz-only ug4/gt4/uu6/ul6/kt6 -> pareto selection)
+- `active_run`: `C166 v164 D008-Q3 (wrap 2)` — `work/raw/rtx4090-screen-v164-d008-q3-n910-w2` (F2 at-r-drop + live quad: ut9 141, uu9 141, ut10 188, uu10 188, kt9 180, wt9 201)
+- `active_eta_utc`: `2026-12-06T15:13Z`
 - `binary_active`: `work/builds/cargo-v22/release/fmm` (built, smoke mismatches=0); D007 archive done: 167 runs packed, inodes 98.8% free
 - `cycles_since_rank_drop`: `2`
 - `escalation`: `none` *(allowed: `none` | `open`)*
