@@ -4,18 +4,18 @@
 
 ## State
 - `applied_directive_id`: `D008`
-- `queue_cursor`: `Q5` *(next to launch; `Q4` running)*
-- `last_cycle`: `160` (`v158` D008-Q3: **ut9 142 -> 141 Q** (live quad); uu9/ut10/uu10 0 hops; kt9 179 / wt9 199 F2, 0 mod4)
-- `active_run`: `C161 v159 D008-Q4` — `work/raw/rtx4090-screen-v159-d008-q4-f5` (F5 4073:6: kt8 126, sk8 215, ss8 220, ss7 151, ss6 95 + F3 4075:6 sw8 232 [record now 232 Z_T, not 235])
-- `active_eta_utc`: `2026-12-06T12:38Z`
+- `queue_cursor`: `Q0` *(next to launch, wrap +1000 seeds; `Q5` running)*
+- `last_cycle`: `161` (`v159` D008-Q4 seeded F5: **ss7 151 -> 150 Q**; kt8/sk8/ss8/ss6 F5 + sw8 232 F3 0 hops)
+- `active_run`: `C162 v160 D008-Q5` (Track 2) — `work/raw/rtx4090-screen-v160-d008-q5-pareto` (at-r 3183:6 capped: ug6 106, gt6 106, st6 63, sw4 33, wt5 41, kk5 45)
+- `active_eta_utc`: `2026-12-06T13:08Z`
 - `binary_active`: `work/builds/cargo-v22/release/fmm` (built, smoke mismatches=0); D007 archive done: 167 runs packed, inodes 98.8% free
 - `cycles_since_rank_drop`: `0`
 - `escalation`: `none` *(allowed: `none` | `open`)*
 
 ## Recent Wins (last 3)
+- `C161 (v159)`: `ss7 151 -> 150 Q` (nnz 2543, seeded F5 4073:6; 45 mod25 / 20 lifted). Restriction ss6 105 (rec 95).
 - `C160 (v158)`: `ut9 142 -> 141 Q` (nnz 2402, F2 at-r-drop + live quad). Restriction ut8 116 (rec 103).
 - `C158 (v156)`: `sw7 161 -> 159 Z[1/2]` (-2, nnz 2011, seeded F3 4075:6 Khoruzhii pool; 913/913 lifted). Restriction sw6 109 (rec 103).
-- `C156 (v154)`: `ug6 106 -> 105 Z_T` (nnz 1225; Track 2 at-r slot on cargo-v22, verify-struct mismatches=0). Restriction ug5 77 (no ug5 catalog entry).
 
 ## Top Walls (max 3 terse lines; updated on escalation or new wall)
 1. `us8 195` (C151): 90 F2 mod4 (min_obs=1) all stuck_step_2; offline lift-quad 28 files -> 0 lifts (16 no_reconstruction, 12 stuck_step_4..15).
