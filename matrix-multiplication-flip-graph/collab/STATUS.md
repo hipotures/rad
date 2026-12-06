@@ -4,18 +4,18 @@
 
 ## State
 - `applied_directive_id`: `D008`
-- `queue_cursor`: `Q2` *(next to launch; `Q1` running)*
-- `last_cycle`: `157` (`v155` D008-Q0 seeded F3: ww8 235 -> 234 Z[1/2] but Architect already holds ww8 234 Z_T (not promoted); wt8/kk8/us8/uw8/ul8 0 hops)
-- `active_run`: `C158 v156 D008-Q1` — `work/raw/rtx4090-screen-v156-d008-q1-f3-n67` (seeded F3 4075:6 from latest records: wt6 67, wt7 104, sw6 103, sw7 161, kt7 81, sk7 142)
-- `active_eta_utc`: `2026-12-06T11:06Z`
+- `queue_cursor`: `Q3` *(next to launch; `Q2` running)*
+- `last_cycle`: `158` (`v156` D008-Q1 seeded F3: **sw7 161 -> 159 Z[1/2]**; wt6/wt7/sw6/kt7/sk7 0 hops)
+- `active_run`: `C159 v157 D008-Q2` (Track 2) — `work/raw/rtx4090-screen-v157-d008-q2-pareto` (at-r 3183:6: ug4 34, gt4 34, ug6 107, uu6 49, ul6 76, kt6 54)
+- `active_eta_utc`: `2026-12-06T11:36Z`
 - `binary_active`: `work/builds/cargo-v22/release/fmm` (built, smoke mismatches=0); D007 archive done: 167 runs packed, inodes 98.8% free
-- `cycles_since_rank_drop`: `1`
+- `cycles_since_rank_drop`: `0`
 - `escalation`: `none` *(allowed: `none` | `open`)*
 
 ## Recent Wins (last 3)
+- `C158 (v156)`: `sw7 161 -> 159 Z[1/2]` (-2, nnz 2011, seeded F3 4075:6 Khoruzhii pool; 913/913 lifted). Restriction sw6 109 (rec 103).
 - `C156 (v154)`: `ug6 106 -> 105 Z_T` (nnz 1225; Track 2 at-r slot on cargo-v22, verify-struct mismatches=0). Restriction ug5 77 (no ug5 catalog entry).
 - `C155 (v153)`: `ww5 65 -> 64 Z[1/2]` (nnz 873, f3-naive 4075:6 from naive start; 39k mod3 / 39k lifted). Restriction ww4 45 (no ww4 catalog entry).
-- `C153 (v151)`: `uu9 142 -> 141 Q` (nnz 2214, F2 at-r-drop + v21 live quad-rescue). Restriction uu8 116 (rec 103) — no n-1 gain.
 
 ## Top Walls (max 3 terse lines; updated on escalation or new wall)
 1. `us8 195` (C151): 90 F2 mod4 (min_obs=1) all stuck_step_2; offline lift-quad 28 files -> 0 lifts (16 no_reconstruction, 12 stuck_step_4..15).
