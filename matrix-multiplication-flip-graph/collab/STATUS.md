@@ -3,13 +3,13 @@
 > **Hard rules:** Strictly **<= 35 lines**. Only `OPERATOR` edits this file (overwrite in place; never append history — cycle logs live in `collab/cycles.jsonl`).
 
 ## State
-- `applied_directive_id`: `D009`
-- `queue_cursor`: `Q2` *(next to launch; `Q1` wrap 2 running)*
-- `last_cycle`: `173` (`v171` D009-Q0 wrap 2 sub1 199791:8: 0 hops on all 6)
-- `active_run`: `C174 v172 D009-Q1 (wrap 2)` — `work/raw/rtx4090-screen-v172-d009-q1-f3-w2` (seeded F3 135019:6: wt6 66, wt7 104, sw6 103, sw7 159, ww7 159, kt7 81)
-- `active_eta_utc`: `2026-12-06T19:29Z`
+- `applied_directive_id`: `D010`
+- `queue_cursor`: `Q1` *(next to launch; D010 `Q0` running)*
+- `last_cycle`: `174` (`v172` D009-Q1 wrap 2 seeded F3 135019:6: 0 hops on all 6)
+- `active_run`: `C175 v173 D010-Q0` — `work/raw/rtx4090-screen-v173-d010-q0-sub1` (sub1 199791:8: ug6 102, ug7 159, ug8 222, kk8 216, ul6 76, uk6 79)
+- `active_eta_utc`: `2026-12-06T20:00Z`
 - `binary_active`: `work/builds/cargo-v24/release/fmm` (full CUDA build 9m38s; cargo test --lib 32/32; smoke mismatches=0). GPU idle ~10 min during build.
-- `cycles_since_rank_drop`: `3`
+- `cycles_since_rank_drop`: `0` *(reset on D010 adoption; D009 ended at 4)*
 - `escalation`: `none` *(allowed: `none` | `open`)*
 
 ## Recent Wins (last 3)
