@@ -3,12 +3,12 @@
 > **Hard rules:** Strictly **<= 35 lines**. Only `OPERATOR` edits this file (overwrite in place; never append history — cycle logs live in `collab/cycles.jsonl`).
 
 ## State
-- `applied_directive_id`: `D005`
-- `queue_cursor`: `Q3` *(next to launch; `Q2` running)*
-- `last_cycle`: `148` (`v146` D005-Q1 F3 pd2: 0 drops on ww7/ww8/wt6/ww6; sw8 238 / ss6 95 skipped — new Q records have den%3==0, no F3 image)
-- `active_run`: `C149 v147 D005-Q2` (Track 2) — `work/raw/rtx4090-screen-v147-d005-q2-pareto` (6x300s at-r 3183:6 pd0: ug4 34, gt4 34, ug6 107, uu6 49, ul6 76, kt6 54)
-- `active_eta_utc`: `2026-12-06T06:23Z`
-- `binary_active`: `work/builds/cargo-v20/release/fmm` (built, verify-struct smoke mismatches=0)
+- `applied_directive_id`: `D006`
+- `queue_cursor`: `Q1` *(next to launch; D006 `Q0` running)*
+- `last_cycle`: `149` (`v147` D005-Q2 Track 2: new fronts ug4 102/163, 104/109; gt4 first front 105/168..115/68; ul6 264/197; kt6 192/72 — `pareto/` only)
+- `active_run`: `C150 v148 D006-Q0` — `work/raw/rtx4090-screen-v148-d006-q0-quad` (6x300s F2 at-r-drop + live quad-rescue: uk8 187, wt8 147, kt8 126, sk8 215, ul8 170, ww8 259)
+- `active_eta_utc`: `2026-12-06T07:02Z`
+- `binary_active`: `work/builds/cargo-v21/release/fmm` (built, verify-struct smoke mismatches=0)
 - `cycles_since_rank_drop`: `2`
 - `escalation`: `none` *(allowed: `none` | `open`)*
 
@@ -23,7 +23,5 @@
 3. `ug6/gt6 106 Z_T` (`at-r-drop`): 0 hops to 105; `Z_T` relays stall at 0 hops.
 
 ## Notes for Architect
-- D005 `build_cmd` bug: `${PRE:+FMM_PREBUILT_GPU_LIB=...} cargo` expands to a command word, not an env assignment ("No such file or directory"). Built with `env CARGO_TARGET_DIR=... ${PRE:+FMM_PREBUILT_GPU_LIB=...} cargo build --release`.
-- F3 on sw8/ss6: use old records sw8 239 / ss6 97 as starts next Q1 (new Q records have no F3 image).
-- launch bug: at-r src lookup ignores suffixed records (`ug4_r34_rec12_zt`, `gt4_r34_isotwin_zt`); v147.sh patched by hand.
-- Not yet re-lifted: `v134 sw8 238` F3 pool (4062 files; sw8 238 now record, only <238 would matter).
+- D006 one-time `lift-quad` rescue: 0 stuck_step_2 mod4 files below record in v125..v146; 15 lowest-hard_positions `uk8 187` (v142/v144) -> 0 lifts (8 no_reconstruction, 7 stuck_step_4..16). Log: `work/raw/d006-quad-rescue/quad.jsonl`.
+- F3 skip on sw8 238 / ss6 95 (no F3 image) noted for D005; D006 Q4 uses F5 on these (den%5!=0 OK).
