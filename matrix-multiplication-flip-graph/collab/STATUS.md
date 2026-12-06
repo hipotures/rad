@@ -4,12 +4,12 @@
 
 ## State
 - `applied_directive_id`: `D007`
-- `queue_cursor`: `Q1` *(next to launch; D007 `Q0` running)*
-- `last_cycle`: `153` (`v151` D006-Q3 n=9..10: **uu9 142 -> 141 Q** (live quad); uu10 187 mod4 x181 stuck_step_2/3; kt9 179 / kt10 242 / wt9 199 / wt10 263 F2, 0 mod4)
-- `active_run`: `C154 v152 D007-Q0` — `work/raw/rtx4090-screen-v152-d007-q0-n8` (F2 at-r-drop 3183:6: uk8 187, wt8 147, kt8 126, sk8 215, ul8 170, kk8 216)
-- `active_eta_utc`: `2026-12-06T09:03Z`
+- `queue_cursor`: `Q2` *(next to launch; `Q1` running)*
+- `last_cycle`: `154` (`v152` D007-Q0 n=8 at-r-drop: 0 drops; wt8 F2 145, kt8 125, kk8 214, 0 mod4)
+- `active_run`: `C155 v153 D007-Q1` — `work/raw/rtx4090-screen-v153-d007-q1-f3naive` (f3-naive 4075:6: wt6 67, sw5 60, ss5 58, ww5 66, sw6 107, kt6 51)
+- `active_eta_utc`: `2026-12-06T09:33Z`
 - `binary_active`: `work/builds/cargo-v22/release/fmm` (built, smoke mismatches=0); D007 archive done: 167 runs packed, inodes 98.8% free
-- `cycles_since_rank_drop`: `0`
+- `cycles_since_rank_drop`: `1`
 - `escalation`: `none` *(allowed: `none` | `open`)*
 
 ## Recent Wins (last 3)
