@@ -3,13 +3,13 @@
 > **Hard rules:** Strictly **<= 35 lines**. Only `OPERATOR` edits this file (overwrite in place; never append history — cycle logs live in `collab/cycles.jsonl`).
 
 ## State
-- `applied_directive_id`: `D008`
-- `queue_cursor`: `Q4` *(next to launch; `Q3` wrap 2 running)*
-- `last_cycle`: `165` (`v163` D008-Q2 wrap 2 Track 2: nnz-only ug4/gt4/uu6/ul6/kt6 -> pareto selection)
-- `active_run`: `C166 v164 D008-Q3 (wrap 2)` — `work/raw/rtx4090-screen-v164-d008-q3-n910-w2` (F2 at-r-drop + live quad: ut9 141, uu9 141, ut10 188, uu10 188, kt9 180, wt9 201)
-- `active_eta_utc`: `2026-12-06T15:13Z`
-- `binary_active`: `work/builds/cargo-v22/release/fmm` (built, smoke mismatches=0); D007 archive done: 167 runs packed, inodes 98.8% free
-- `cycles_since_rank_drop`: `2`
+- `applied_directive_id`: `D009`
+- `queue_cursor`: `Q1` *(next to launch; D009 `Q0` running)*
+- `last_cycle`: `166` (`v164` D008-Q3 wrap 2: 0 drops; ut10 187 mod4 x147 stuck_step_2/3; kt9 179 / wt9 199 F2 0 mod4)
+- `active_run`: `C167 v165 D009-Q0` — `work/raw/rtx4090-screen-v165-d009-q0-sub1` (F2 sub1 199791:8 BigBurst+AnchorDrift: ug6 104, ug7 164, ug8 222, ww8 232, ul6 76, uk6 79)
+- `active_eta_utc`: `2026-12-06T15:53Z`
+- `binary_active`: `work/builds/cargo-v24/release/fmm` (full CUDA build 9m38s; cargo test --lib 32/32; smoke mismatches=0). GPU idle ~10 min during build.
+- `cycles_since_rank_drop`: `3`
 - `escalation`: `none` *(allowed: `none` | `open`)*
 
 ## Recent Wins (last 3)
