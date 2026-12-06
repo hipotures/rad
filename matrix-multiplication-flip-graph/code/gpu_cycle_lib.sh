@@ -314,7 +314,8 @@ run_seeded_f3() {
   jline=$("$FMM" gpu \
     --ring "$rg" --format "$fmt" --start "$start_file" \
     --harvest "$harvest" --harvest-min "$hmin" $extra \
-    --lift-threads "$thr" --pool-delta "${POOL_DELTA:-0}" --pool-every "${POOL_EVERY:-5}" --plateau "${PLATEAU:-100000}" --plus-denom "${PLUS_DENOM:-0}" \
+    --lift-threads "$thr" --pool-delta "${POOL_DELTA:-2}" --pool-every "${POOL_EVERY:-5}" --plateau "${PLATEAU:-20000}" --plus-denom "${PLUS_DENOM:-0}" \
+    --max-mod4-files "${MAX_MOD4_FILES:-200}" --max-lifted-files "${MAX_LIFTED_FILES:-1000}" \
     --flags "$flags" --walks "$walks" --slack "$slack" \
     --seconds "$secs" --seed "$seed" --out "$jdir" \
     2> "$jdir/stderr.log" | tail -n 1 || true)
