@@ -114,3 +114,28 @@ Generated on an idle Ryzen 9 5950X (`taskset -c 15`, `code/bench_pareto.py --ker
 - **First `k = 256` (`N = 1536`) AVX2/FMA crossovers for both `ug6` and `gt6`:** Polishing `ug6 104` to `a425_g413` moved the `ug6` crossover down from `k = 384` to **`k = 256` (`1.013x`, `38.85` vs `38.34 GFLOP/s`)**, dominating all higher-rank `ug6` schemes across `k = 128..384`.
 - **First real `gt6` AVX2/FMA crossover:** `gt6_r105_a430_g354` beats naive at `k = 256` (**`1.022x`**, `1.15x` naive error) and `k = 384` (`1.010x`), while **`gt6_r104_a446_g534` hits `1.024x` (`41.83` vs `40.85 GFLOP/s`) at `k = 384`**.
 - **Unpolished `103 Z_T` baseline:** Raw `ug6_r103_zt` / `gt6_r103_zt` (`nnz=1835`) lag polished `r104` by 4.5-5% at `k = 384` with `~2.8-3.0x` naive FP64 error, validating `D010-Q2` Track 2 polishing of rank-103 `Z_T` as the next practical win.
+
+## Step 2F: C177 Polished `ug6` & `gt6` `103`–`105` AVX2/FMA Benchmark (`k = 64..384`, 2026-12-06)
+
+Generated on an idle Ryzen 9 5950X (`taskset -c 15`, `code/bench_pareto.py --kernel avx2 --blocks 64,128,256,384`) evaluating the C177 Track 2 fronts including the first polished rank-103 `Z_T` cores (`ug6_r103_a481_g1002`, `gt6_r103_a518_g950`) and the improved `ug6_r104_a418_g404` / `ug6_r105_a435_g297` champions.
+
+### Block TRMM `ug6` (`U_{6x6} * G_{6x6}`, naive = 126 GEMMs vs C177 rank 103..105)
+
+| block k | total N | naive (us / GFLOP/s) | `r105_a435_g297` | `r104_a418_g404` | `r103_a481_g1002` | best speedup | rel. error naive / r105 / r104 / r103 |
+|---|---|---|---|---|---|---|---|
+| 64 | 384 | 1233 / 53.6 | 1556 / 42.5 | 1671 / 39.5 | 1720 / 38.4 | 0.79x | 1.7e-15 / 2.2e-15 / 2.8e-15 / 4.7e-15 |
+| 128 | 768 | 12717 / 41.6 | 16525 / 32.0 | **16061 / 32.9** | 16541 / 32.0 | 0.79x | 2.3e-15 / 3.1e-15 / 3.7e-15 / 5.9e-15 |
+| 256 | 1536 | 118962 / 35.5 | 123313 / 34.3 | **120965 / 35.0** | 126183 / 33.5 | 0.98x | 2.7e-15 / 4.5e-15 / 5.9e-15 / 8.6e-15 |
+| 384 | 2304 | 362831 / 39.3 | 359163 / 39.7 | **344949 / 41.4** | 358490 / 39.8 | **1.052x** | 3.8e-15 / 5.4e-15 / 6.3e-15 / 1.1e-14 |
+
+### Block SYRK `gt6` (`G_{6x6} * G_{6x6}^T`, naive = 126 GEMMs vs C177 rank 103..105)
+
+| block k | total N | naive (us / GFLOP/s) | `r105_a441_g344` | `r104_a448_g432` | `r103_a518_g950` | best ratio | rel. error naive / r105 / r104 / r103 |
+|---|---|---|---|---|---|---|---|
+| 64 | 384 | 1191 / 55.5 | 1613 / 40.9 | 1664 / 39.7 | 1784 / 37.0 | 0.74x | 1.5e-15 / 1.9e-15 / 2.6e-15 / 3.8e-15 |
+| 128 | 768 | 12112 / 43.6 | 15925 / 33.2 | 16276 / 32.5 | 17187 / 30.8 | 0.76x | 2.7e-15 / 3.3e-15 / 3.8e-15 / 6.4e-15 |
+| 256 | 1536 | 112897 / 37.5 | 116991 / 36.1 | 117066 / 36.1 | 129268 / 32.7 | 0.97x | 3.7e-15 / 4.8e-15 / 5.6e-15 / 7.8e-15 |
+| 384 | 2304 | 347807 / 41.0 | 360984 / 39.5 | 365846 / 39.0 | **356302 / 40.1** | 0.98x | 3.6e-15 / 5.3e-15 / 7.0e-15 / 1.1e-14 |
+
+- **New all-time `ug6` AVX2/FMA champion (`1.052x`):** `ug6_r104_a418_g404` beats naive by **`1.052x`** at `k = 384` (`344.9` vs `362.8 ms`, `41.37` vs `39.33 GFLOP/s`), improving on Step 2D's `r106_a415` (`1.038x`).
+- **First rank-103 `ug6` AVX2 crossover:** Even at `481` CSE adds, `ug6_r103_a481_g1002` already beats naive at `k = 384` (`1.012x`), while `ug6_r105_a435_g297` hits `1.010x` with `1.45x` naive error (`5.44e-15`). Further polishing of `ug6/gt6 103` from `481/518` adds toward `<420` adds / `<400` G should push rank-103 past `1.06x`.
