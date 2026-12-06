@@ -7,13 +7,14 @@ The selection works as follows:
 - the front over (adds CSE, G, maxden) is kept.
 
 Dominated files are pruned per format. The rank counts as a fourth axis, so a lower rank is never dominated by a higher one.
-The 62 front schemes (all formats) in `pareto/schemes/FMT/FMT_rR_a<adds>_g<G>_d<maxden>.scheme.txt` all verify (`mismatches=0`).
+The 66 front schemes (all formats) in `pareto/schemes/FMT/FMT_rR_a<adds>_g<G>_d<maxden>.scheme.txt` all verify (`mismatches=0`).
 They live only in `pareto/`. The one exception is `ug6_r107_zt` (C126), which is also a Track 1 `Z_T` record (108 -> 107) and was promoted by `cycle_ops.py promote`.
 
 | fmt | R | pool | baseline adds CSE / G | front: adds CSE / G (all `Z_T` or `Z`, d=1) |
 |---|---|---|---|---|
-| ug4 | 34 | 433k files (v33, v125 Track 2 job 15) + v130/08 (183k lifts, top 300 audited) + v147/01 (605k mod4, 343k lifts, top 300 audited) + v150/01 (601k mod4, 349k lifts, top 300) | 128 / 193.0 | **101 / 70** (dominates all earlier points) |
-| gt4 | 34 | v147/02 (513k mod4, 293k lifts, top 300 audited) + v150/02 (495k mod4, 281k lifts, top 300) | 133 / 204.0 | 105 / 168; 107 / 116; 109 / 84; 112 / 76; 115 / 68 |
+| ug4 | 34 | 433k files (v33, v125 Track 2 job 15) + v130/08 (183k lifts, top 300 audited) + v147/01 (605k mod4, 343k lifts, top 300 audited) + v150/01 (601k mod4, 349k lifts, top 300) + v154/01 (630k mod4, v22 caps) | 128 / 193.0 | 100 / 173; **101 / 70** |
+| gt4 | 34 | v147/02 (513k mod4, 293k lifts, top 300 audited) + v150/02 (495k mod4, 281k lifts, top 300) + v154/02 (525k mod4, v22 caps) | 133 / 204.0 | 105 / 168; 107 / 96; 109 / 84; 112 / 76; 115 / 68 |
+| ug6 | 105 | v154/03 (C156 Track 1 `Z_T` record 106 -> 105; rank-105 lifts, top 300) | - (new rank) | 439 / 501; 448 / 375; 450 / 357 |
 | ug6 | 106 | 4,529 files (v126-v127): 2,000 lowest-nnz of 2,851 unique; + v132/11 (3.7k files, top 300) + v150/03 (rank-106 lifts, top 300) | 627 / 35977.6 (106 `Q`, d<=4096) | **417 / 198** (dominates 420 / 273 ... 446 / 222) |
 | ug6 | 107 | 30,230 lifts (v125-v126): 2,000 of 17,785 unique + v147/03, v150/03 (9.5k lifts each, top 300) | - (new rank) | 384 / 200; 386 / 138; 398 / 135 |
 | ug6 | 108 | 18,020 lifts (v125 Track 2 jobs 13-14): 2,000 of 11,760 unique | 411 / 220.0 | 386 / 130; 401 / 118 |
@@ -43,8 +44,9 @@ They live only in `pareto/`. The one exception is `ug6_r107_zt` (C126), which is
 2. **ug4 34.** The new pool (184k lifts) moves the front from 108 / 182 to **103 / 167**, with G down to 83 at 115 additions. The baseline was 128 / 193.
 3. **v147 (D005-Q2, C149):** ug4 34 front moves to 102 / 163 and 104 / 109; first gt4 34 front (105 / 168 ... 115 / 68 vs baseline 133 / 204); ul6 76 gains 264 / 197 and 273 / 191; kt6 54 gains 192 / 72. ug6 107 and uu6 49 pools (v147/03-04) gave no new front point.
 4. **v150 (D006-Q2, C152, partial — jobs 04-06 lost to ENOSPC):** ug4 34 collapses to one point **101 / 70** (G -16% vs 115 / 83 at 14 fewer adds; baseline 128 / 193); ug6 106 `Z_T` **417 / 198**; gt4 107 / 116; ug6 107 398 / 135.
-5. **uu6 49, ul6 76, kt6 54 (older pools):** the fronts come from old pools. Against the baseline they save 4-7% of the additions, and kt6 54 at 193 / 66 is better on both axes.
-6. **The minimum nnz is not the minimum CSE.** For example, the ug6 107 min-nnz scheme (nnz 1042) needs 412 additions, while the front scheme (nnz 1060) needs 384. Picking by `adds_cse` is therefore needed.
-7. **ug6 106 `Z_T` (C127, a Track 1 ring-up; gt6 106 `Z_T` is its isotwin).** This is the first rank-106 scheme without odd denominators.
+5. **v154 (D007-Q2, C156, cargo-v22 capped pools):** first **ug6 105 `Z_T`** front (439 / 501 ... 450 / 357) — one multiplication fewer than 106 (417 / 198) at +22 adds; ug4 adds 100 / 173; gt4 107 / 96 replaces 107 / 116. uu6, ul6, kt6, ug6 106/107 pools gave no new front point.
+6. **uu6 49, ul6 76, kt6 54 (older pools):** the fronts come from old pools. Against the baseline they save 4-7% of the additions, and kt6 54 at 193 / 66 is better on both axes.
+7. **The minimum nnz is not the minimum CSE.** For example, the ug6 107 min-nnz scheme (nnz 1042) needs 412 additions, while the front scheme (nnz 1060) needs 384. Picking by `adds_cse` is therefore needed.
+8. **ug6 106 `Z_T` (C127, a Track 1 ring-up; gt6 106 `Z_T` is its isotwin).** This is the first rank-106 scheme without odd denominators.
    - Front: **437 additions after CSE / G 362**, against 627 / 35,978 for the old 106 `Q` (d<=4096) and 0 non-dyadic multiplications instead of 99.
    - For practical 6x6 TRMM, 107 `Z_T` (384-386 additions, G 136-200) is still cheaper per flop than 106 `Z_T`, because the second saved multiplication costs about 50 more additions.
