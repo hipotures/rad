@@ -305,16 +305,16 @@ run_seeded_f2() {
 run_seeded_f3() {
   local jid="$1" op="$2" n="$3" fmt="$4" start_file="$5" start_rank="$6"
   local harvest="$7" hmin="$8" flags="$9" walks="${10}" slack="${11}"
-  local secs="${12}" seed="${13}" thr="${14}" win_thresh="${15}"
+  local secs="${12}" seed="${13}" thr="${14}" win_thresh="${15}" extra="${16:-}"
   local jdir="$DIR/jobs/$jid"
   mkdir -p "$jdir"
   local rg="${SEEDED_RING:-f3}"
-  echo "[$(ts)] START $jid (seeded-$rg fmt=$fmt start=$start_rank harvest=$harvest hmin=$hmin flags=$flags walks=$walks slack=$slack secs=$secs seed=$seed thr=$thr)"
+  echo "[$(ts)] START $jid (seeded-$rg fmt=$fmt start=$start_rank harvest=$harvest hmin=$hmin flags=$flags walks=$walks slack=$slack secs=$secs seed=$seed thr=$thr extra=$extra)"
   local jline
   jline=$("$FMM" gpu \
-    --ring "$rg" --start "$start_file" \
-    --harvest "$harvest" --harvest-min "$hmin" \
-    --lift-threads "$thr" --pool-delta 0 --plateau 100000 --plus-denom "${PLUS_DENOM:-0}" \
+    --ring "$rg" --format "$fmt" --start "$start_file" \
+    --harvest "$harvest" --harvest-min "$hmin" $extra \
+    --lift-threads "$thr" --pool-delta "${POOL_DELTA:-0}" --pool-every "${POOL_EVERY:-5}" --plateau "${PLATEAU:-100000}" --plus-denom "${PLUS_DENOM:-0}" \
     --flags "$flags" --walks "$walks" --slack "$slack" \
     --seconds "$secs" --seed "$seed" --out "$jdir" \
     2> "$jdir/stderr.log" | tail -n 1 || true)
@@ -327,14 +327,17 @@ run_seeded_f3() {
   lifted=$(parse_json_field "$jline" lifted 0)
   fps=$(parse_json_field "$jline" flips_per_s 0)
   wins=$(scan_winners "$jid" "$jdir" "$op" "$n" "$fmt" "$win_thresh")
-  printf "%s\tseeded-$rg\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t0\t%s\t%s\t%s\n" \
+  printf "%s\tseeded-$rg\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n" \
     "$jid" "$fmt" "$start_rank" "$best_r" "$tested" "$gen4" "$tern4" "$lifted" "$fps" \
-    "$flags" "$slack" "$secs" "$seed" "$wins" >> "$SUMMARY"
+    "$flags" "$slack" "${PLUS_DENOM:-0}" "$secs" "$seed" "$wins" >> "$SUMMARY"
   echo "[$(ts)] DONE  $jid best=$best_r tested=$tested mod9=$gen4 lifted=$lifted fps=$fps winners=$wins"
 }
 
-# D003: F5 search (cargo-v19); same harvest/lift flow as F3 (5-adic Hensel in f3lift.rs).
+# D003: F5 search (cargo-v19+); same harvest/lift flow as F3 (5-adic Hensel in f3lift.rs).
 run_seeded_f5() { SEEDED_RING=f5 run_seeded_f3 "$@"; }
+
+# D007: Khoruzhii-style naive-start F3 descent (pd=0, plateau=20000, pool-delta=2, pool-every=5).
+run_naive_f3() { POOL_DELTA=2 POOL_EVERY=5 PLATEAU=20000 PLUS_DENOM=0 SEEDED_RING=f3 run_seeded_f3 "$@"; }
 
 LAST_RELAY_FILE=""
 LAST_RELAY_RANK=999999

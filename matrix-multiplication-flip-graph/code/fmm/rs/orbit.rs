@@ -22,14 +22,20 @@ struct GroupAction {
 
 impl GroupAction {
     fn build(fmt: Format, group: &str) -> Result<Self, String> {
-        let (ka, kb, kc, n) = match fmt {
+        if group == "z1" {
+            let dims = fmt.dims();
+            let pow_map = vec![[[(0..dims[0]).collect(), (0..dims[1]).collect(), (0..dims[2]).collect()]]];
+            return Ok(GroupAction { g: 1, pow_map });
+        }
+        let (ka, kb, kc, n, gt_inner_only) = match fmt {
             Format::Struct(StructOp::Mul(ka, kb), n)
                 if matches!(ka, Kind::S | Kind::K | Kind::W | Kind::G)
                     && matches!(kb, Kind::S | Kind::K | Kind::W | Kind::G) =>
             {
-                (ka, kb, Kind::G, n)
+                (ka, kb, Kind::G, n, false)
             }
-            _ => return Err(format!("orbit-walk: {fmt} is not an S_n-invariant Mul(S|K|W|G, S|K|W|G) format")),
+            Format::Struct(StructOp::T(Kind::G), n) => (Kind::G, Kind::G, Kind::S, n, true),
+            _ => return Err(format!("orbit-walk: {fmt} is not an S_n-invariant Mul(S|K|W|G) or gt format")),
         };
 
         let (g, pi): (usize, Vec<usize>) = match group {
@@ -125,9 +131,17 @@ impl GroupAction {
         let mut pow_map = Vec::with_capacity(g);
         let mut cur: Vec<usize> = (0..n).collect();
         for _ in 0..g {
-            let ma = mode_map(ka, &cur);
-            let mb = mode_map(kb, &cur);
-            let mc = mode_map(kc, &cur);
+            let (ma, mb, mc) = if gt_inner_only {
+                let mut m = vec![0; n * n];
+                for r in 0..n {
+                    for c in 0..n {
+                        m[r * n + c] = r * n + cur[c];
+                    }
+                }
+                (m.clone(), m, (0..n * (n + 1) / 2).collect())
+            } else {
+                (mode_map(ka, &cur), mode_map(kb, &cur), mode_map(kc, &cur))
+            };
             pow_map.push([[ma, mb, mc]]);
             cur = cur.iter().map(|&x| pi[x]).collect();
         }
@@ -551,8 +565,8 @@ pub fn main(args: &[String]) -> i32 {
     if let Some(d) = &out_dir {
         let _ = std::fs::create_dir_all(d.join("lifted"));
     }
-    if group == "znx2" {
-        return run_znx2(fmt, seconds, threads, slack, stale_lim, seed0, hensel_rank, lift_targets, out_dir);
+    if group == "rev2" || group.ends_with("x2") {
+        return run_znx2(fmt, &group, seconds, threads, slack, stale_lim, seed0, hensel_rank, lift_targets, out_dir);
     }
     let act = match GroupAction::build(fmt, &group) {
         Ok(a) => Arc::new(a),
@@ -750,30 +764,130 @@ pub fn main(args: &[String]) -> i32 {
     0
 }
 
-/// Order-2n symmetry group Z_n x Z_2 for symmetric/skew-square products (ss, ww, kk):
-/// Z_n acts by simultaneous cyclic index shift, and Z_2 acts by transpose involution
-/// tau(a, b, c) = (b, a, c^T), which commutes with Z_n.
+/// Order-`2g` `Z_g x Z_2` action: cyclic `Z_g` plus a commuting swap-involution `tau(a, b, c) = (inv(b), inv(a), c_trans(c))`.
+/// Supports:
+/// - `ss/ww/kk` with `znx2` (and `z2x2`, `z3x2`, ...)
+/// - `gt` with `rev2`, `z2x2`, `z3x2`, ..., `znx2` (cyclic on inner index `j`, anti-diagonal rev on outer `(i, k)`)
+/// - `st/kt/wt/uu` with `rev2` (anti-diagonal reflection + swap `A <-> B`)
+/// - `ul` with `rev2` (transpose + swap `A <-> B`)
 struct Znx2Action {
-    n: usize,
+    g: usize,
     zn: GroupAction,
+    ab_inv: Option<Vec<usize>>,
     c_trans: Vec<usize>,
 }
 
 impl Znx2Action {
-    fn build(fmt: Format) -> Result<Self, String> {
-        let n = match fmt {
-            Format::Struct(StructOp::Mul(ka, kb), n)
-                if ka == kb && matches!(ka, Kind::S | Kind::W | Kind::K) => n,
-            _ => return Err(format!("orbit-walk znx2: {fmt} must be ss/ww/kk")),
+    fn build(fmt: Format, group: &str) -> Result<Self, String> {
+        let base_grp = if group == "rev2" {
+            "z1"
+        } else if let Some(prefix) = group.strip_suffix("x2") {
+            prefix
+        } else {
+            return Err(format!("orbit-walk: invalid x2 group {group}"));
         };
-        let zn = GroupAction::build(fmt, "zn")?;
-        let mut c_trans = vec![0usize; n * n];
-        for r in 0..n {
-            for c in 0..n {
-                c_trans[r * n + c] = c * n + r;
+        let ut = |n: usize, i: usize, j: usize| {
+            let (lo, hi) = (i.min(j), i.max(j));
+            lo * (2 * n - lo - 1) / 2 + hi
+        };
+        let sk = |n: usize, i: usize, j: usize| {
+            let (lo, hi) = (i.min(j), i.max(j));
+            lo * (2 * n - lo - 1) / 2 + (hi - lo - 1)
+        };
+        let (ab_inv, c_trans) = match fmt {
+            Format::Struct(StructOp::Mul(ka, kb), n)
+                if ka == kb && matches!(ka, Kind::S | Kind::W | Kind::K) =>
+            {
+                let mut ct = vec![0usize; n * n];
+                for r in 0..n {
+                    for c in 0..n {
+                        ct[r * n + c] = c * n + r;
+                    }
+                }
+                (None, ct)
             }
+            Format::Struct(StructOp::Mul(Kind::U, Kind::L), n) if base_grp == "z1" => {
+                let mut ct = vec![0usize; n * n];
+                for r in 0..n {
+                    for c in 0..n {
+                        ct[r * n + c] = c * n + r;
+                    }
+                }
+                (None, ct)
+            }
+            Format::Struct(StructOp::T(Kind::G), n) => {
+                let mut ab = vec![0usize; n * n];
+                for r in 0..n {
+                    for c in 0..n {
+                        ab[r * n + c] = (n - 1 - r) * n + c;
+                    }
+                }
+                let mut ct = vec![0usize; n * (n + 1) / 2];
+                for r in 0..n {
+                    for c in r..n {
+                        ct[ut(n, r, c)] = ut(n, n - 1 - c, n - 1 - r);
+                    }
+                }
+                (Some(ab), ct)
+            }
+            Format::Struct(StructOp::T(kx), n)
+                if base_grp == "z1" && matches!(kx, Kind::S | Kind::W | Kind::K) =>
+            {
+                let ab = match kx {
+                    Kind::S | Kind::W => {
+                        let mut m = vec![0usize; n * (n + 1) / 2];
+                        for r in 0..n {
+                            for c in r..n {
+                                m[ut(n, r, c)] = ut(n, n - 1 - c, n - 1 - r);
+                            }
+                        }
+                        m
+                    }
+                    Kind::K => {
+                        let mut m = vec![0usize; n * (n - 1) / 2];
+                        for r in 0..n {
+                            for c in (r + 1)..n {
+                                m[sk(n, r, c)] = sk(n, n - 1 - c, n - 1 - r);
+                            }
+                        }
+                        m
+                    }
+                    _ => unreachable!(),
+                };
+                let mut ct = vec![0usize; n * (n + 1) / 2];
+                for r in 0..n {
+                    for c in r..n {
+                        ct[ut(n, r, c)] = ut(n, n - 1 - c, n - 1 - r);
+                    }
+                }
+                (Some(ab), ct)
+            }
+            Format::UpperTri(n) if base_grp == "z1" => {
+                let mut m = vec![0usize; n * (n + 1) / 2];
+                for r in 0..n {
+                    for c in r..n {
+                        m[ut(n, r, c)] = ut(n, n - 1 - c, n - 1 - r);
+                    }
+                }
+                (Some(m.clone()), m)
+            }
+            _ => return Err(format!("orbit-walk {group}: unsupported format {fmt}")),
+        };
+        let zn = GroupAction::build(fmt, base_grp)?;
+        let g = zn.g;
+        Ok(Znx2Action { g, zn, ab_inv, c_trans })
+    }
+
+    #[inline]
+    fn inv_ab(&self, mut mask: u64) -> u64 {
+        let Some(mp) = &self.ab_inv else { return mask; };
+        let mut out = 0u64;
+        while mask != 0 {
+            let b = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            out |= 1u64 << mp[b];
         }
-        Ok(Znx2Action { n, zn, c_trans })
+        out
     }
 
     #[inline]
@@ -790,30 +904,46 @@ impl Znx2Action {
     #[inline]
     fn apply_g(&self, s: usize, sw: bool, t: [u64; 3]) -> [u64; 3] {
         let u = self.zn.apply_term(s, t);
-        if sw { [u[1], u[0], self.trans_c(u[2])] } else { u }
+        if sw { [self.inv_ab(u[1]), self.inv_ab(u[0]), self.trans_c(u[2])] } else { u }
     }
 
     #[inline]
     fn orbit_size_2n(&self, t: [u64; 3]) -> usize {
         let mut stab = 0usize;
         for sw in [false, true] {
-            for s in 0..self.n {
+            for s in 0..self.g {
                 if self.apply_g(s, sw, t) == t {
                     stab += 1;
                 }
             }
         }
-        (2 * self.n) / stab.max(1)
+        (2 * self.g) / stab.max(1)
     }
 
-    /// Canonical rep of mode 2 under Z_n x Z_2: (min_img, s_star, sw_star).
+    /// Canonical rep of mode 0/1 under Z_g x Z_2: (min_img, s_star, sw_star).
+    #[inline]
+    fn canon_ab(&self, v: u64) -> (u64, u8, bool) {
+        let mut best = v;
+        let mut bs = 0u8;
+        let mut bsw = false;
+        let vi = self.inv_ab(v);
+        for s in 0..self.g {
+            let v0 = self.zn.apply(s, 0, v);
+            if v0 < best { best = v0; bs = s as u8; bsw = false; }
+            let v1 = self.zn.apply(s, 0, vi);
+            if v1 < best { best = v1; bs = s as u8; bsw = true; }
+        }
+        (best, bs, bsw)
+    }
+
+    /// Canonical rep of mode 2 under Z_g x Z_2: (min_img, s_star, sw_star).
     #[inline]
     fn canon_c(&self, c: u64) -> (u64, u8, bool) {
         let mut best = c;
         let mut bs = 0u8;
         let mut bsw = false;
         let ct = self.trans_c(c);
-        for s in 0..self.n {
+        for s in 0..self.g {
             let v0 = self.zn.apply(s, 2, c);
             if v0 < best { best = v0; bs = s as u8; bsw = false; }
             let v1 = self.zn.apply(s, 2, ct);
@@ -823,16 +953,16 @@ impl Znx2Action {
     }
 
     fn expand(&self, fmt: Format, free: &[[u64; 3]], sym: &[[u64; 3]]) -> Scheme {
-        let mut terms = Vec::with_capacity(free.len() * 2 * self.n + sym.len() * self.n);
+        let mut terms = Vec::with_capacity(free.len() * 2 * self.g + sym.len() * self.g);
         for &t in free {
             for sw in [false, true] {
-                for s in 0..self.n {
+                for s in 0..self.g {
                     terms.push(self.apply_g(s, sw, t));
                 }
             }
         }
         for &h in sym {
-            for s in 0..self.n {
+            for s in 0..self.g {
                 terms.push(self.zn.apply_term(s, h));
             }
         }
@@ -850,7 +980,7 @@ impl Znx2Action {
             }
             let mut imgs = Vec::new();
             for sw in [false, true] {
-                for s in 0..self.n {
+                for s in 0..self.g {
                     let img = self.apply_g(s, sw, t);
                     if !imgs.contains(&img) {
                         imgs.push(img);
@@ -858,11 +988,11 @@ impl Znx2Action {
                     }
                 }
             }
-            if imgs.len() == 2 * self.n {
+            if imgs.len() == 2 * self.g {
                 free.push(t);
-            } else if imgs.len() == self.n {
-                let rep = imgs.iter().copied().find(|x| x[0] == x[1] && x[2] == self.trans_c(x[2]))
-                    .ok_or_else(|| format!("znx2: size-n orbit without tau-fixed rep: {t:?}"))?;
+            } else if imgs.len() == self.g {
+                let rep = imgs.iter().copied().find(|x| x[1] == self.inv_ab(x[0]) && x[2] == self.trans_c(x[2]))
+                    .ok_or_else(|| format!("znx2: size-g orbit without tau-fixed rep: {t:?}"))?;
                 sym.push(rep);
             } else {
                 return Err(format!("znx2: unsupported naive orbit size {}", imgs.len()));
@@ -874,11 +1004,11 @@ impl Znx2Action {
     }
 }
 
-type Znx2Canon = ((u64, u8, u8), (u64, u8, u8), (u64, u8, bool));
+type Znx2Canon = ((u64, u8, bool), (u64, u8, bool), (u64, u8, bool));
 
 #[inline]
 fn znx2_canon_of(act: &Znx2Action, t: [u64; 3]) -> Znx2Canon {
-    (act.zn.canon_vec(0, t[0]), act.zn.canon_vec(0, t[1]), act.canon_c(t[2]))
+    (act.canon_ab(t[0]), act.canon_ab(t[1]), act.canon_c(t[2]))
 }
 
 fn znx2_settle(
@@ -888,7 +1018,7 @@ fn znx2_settle(
     sym: &mut Vec<[u64; 3]>,
     dirty: &mut Vec<usize>,
 ) {
-    let n = act.n;
+    let n = act.g;
     while let Some(i) = dirty.pop() {
         if i >= free.len() { continue; }
         let ti = free[i];
@@ -982,24 +1112,26 @@ fn znx2_step(
     dirty: &mut Vec<usize>,
     rng: &mut Rng,
 ) -> bool {
-    let n = act.n;
+    let n = act.g;
     for _ in 0..16 {
         if !sym.is_empty() && !free.is_empty() && (rng.next_u64() % 6) == 0 {
             let h = (rng.next_u64() as usize) % sym.len();
-            let ha = sym[h][0];
-            let (hcv, hs_u8, _) = act.zn.canon_vec(0, ha);
             let p0 = (rng.next_u64() as usize) % free.len();
             for step in 0..free.len() {
                 let p = (p0 + step) % free.len();
                 let cp = fcanon[p];
                 for m in 0..2 {
+                    let hm = sym[h][m];
                     let cm = if m == 0 { cp.0 } else { cp.1 };
-                    if cm.0 != hcv { continue; }
-                    let s = (hs_u8 as usize + n - cm.1 as usize) % n;
-                    if free[p][m] != act.zn.apply(s, 0, ha) { continue; }
+                    if cm.0 != act.canon_ab(hm).0 { continue; }
+                    let (hcv, hs_u8, _) = act.zn.canon_vec(0, hm);
+                    let (fcv, fs_u8, _) = act.zn.canon_vec(0, free[p][m]);
+                    if fcv != hcv { continue; }
+                    let s = (hs_u8 as usize + n - fs_u8 as usize) % n;
+                    if free[p][m] != act.zn.apply(s, 0, hm) { continue; }
                     let other = 1 - m;
                     let mut np = free[p];
-                    np[other] ^= np[m];
+                    np[other] ^= act.zn.apply(s, 0, sym[h][other]);
                     let ok_p = np[other] == 0 || {
                         let sz = act.orbit_size_2n(np);
                         sz == 2 * n || ((2 * n) / sz) % 2 == 0
@@ -1056,18 +1188,21 @@ fn znx2_step(
                 for sw in [try_sw, !try_sw] {
                     let src_c = if (mode == 0) ^ sw { cq.0 } else { cq.1 };
                     if src_c.0 != target_c.0 { continue; }
-                    let base_s = (src_c.1 as usize + n - target_c.1 as usize) % n;
-                    let stab = target_c.2 as usize;
-                    let s = if stab < n {
-                        let nv = n / stab;
-                        (base_s + ((rng.next_u64() as usize) % nv) * stab) % n
-                    } else {
-                        base_s
-                    };
+                    let s = (src_c.1 as usize + n - target_c.1 as usize) % n;
                     let qb = act.apply_g(s, sw, free[q]);
                     if qb[mode] == free[p][mode] {
                         hit = Some((q, s, sw, qb));
                         break;
+                    }
+                    if n > 1 {
+                        for s2 in 0..n {
+                            let qb2 = act.apply_g(s2, sw, free[q]);
+                            if qb2[mode] == free[p][mode] {
+                                hit = Some((q, s2, sw, qb2));
+                                break;
+                            }
+                        }
+                        if hit.is_some() { break; }
                     }
                 }
                 if hit.is_some() { break; }
@@ -1103,7 +1238,7 @@ fn znx2_plus(
     dirty: &mut Vec<usize>,
     rng: &mut Rng,
 ) -> bool {
-    let n = act.n;
+    let n = act.g;
     if sym.len() >= 2 && (rng.next_u64() & 3) == 0 {
         let i = (rng.next_u64() as usize) % sym.len();
         let mut j = (rng.next_u64() as usize) % (sym.len() - 1);
@@ -1112,12 +1247,13 @@ fn znx2_plus(
         let a1 = sym[i][0];
         let c1 = sym[i][2];
         let a2s = act.zn.apply(s, 0, sym[j][0]);
+        let b2s = act.zn.apply(s, 0, sym[j][1]);
         let na1 = a1 ^ a2s;
         let nc2 = sym[j][2] ^ act.zn.apply((n - s) % n, 2, c1);
-        let nf = [a1, a2s, c1];
+        let nf = [a1, b2s, c1];
         if na1 == 0 || act.orbit_size_2n(nf) != 2 * n { return false; }
-        let nh1 = [na1, na1, c1];
-        let nh2 = [sym[j][0], sym[j][0], nc2];
+        let nh1 = [na1, act.inv_ab(na1), c1];
+        let nh2 = [sym[j][0], sym[j][1], nc2];
         if act.zn.term_orbit_size(nh1) != n || (nc2 != 0 && act.zn.term_orbit_size(nh2) != n) { return false; }
         sym[i] = nh1;
         sym[j] = nh2;
@@ -1159,6 +1295,7 @@ fn znx2_plus(
 #[allow(clippy::too_many_arguments)]
 fn run_znx2(
     fmt: Format,
+    group: &str,
     seconds: f64,
     threads: usize,
     slack: usize,
@@ -1168,7 +1305,7 @@ fn run_znx2(
     lift_targets: Vec<(Format, usize)>,
     out_dir: Option<std::path::PathBuf>,
 ) -> i32 {
-    let act = match Znx2Action::build(fmt) {
+    let act = match Znx2Action::build(fmt, group) {
         Ok(a) => Arc::new(a),
         Err(e) => { eprintln!("{e}"); return 2; }
     };
@@ -1176,10 +1313,11 @@ fn run_znx2(
         Ok(x) => x,
         Err(e) => { eprintln!("{e}"); return 2; }
     };
-    let n = act.n;
+    let n = act.g;
+    let grp_name = group.to_string();
     let init_rank = init_free.len() * 2 * n + init_sym.len() * n;
     eprintln!(
-        "orbit-walk: fmt={fmt} group=znx2 (|G|={}) init_free={} init_sym={} init_rank={init_rank} threads={threads} secs={seconds}",
+        "orbit-walk: fmt={fmt} group={grp_name} (|G|={}) init_free={} init_sym={} init_rank={init_rank} threads={threads} secs={seconds}",
         2 * n, init_free.len(), init_sym.len()
     );
     let shared_best = Arc::new(Mutex::new((
@@ -1327,7 +1465,7 @@ fn run_znx2(
     for h in handles { h.join().unwrap(); }
     let sb = shared_best.lock().unwrap();
     println!(
-        "{{\"fmt\":\"{fmt}\",\"group\":\"znx2\",\"g\":{},\"init_rank\":{init_rank},\"best_rank\":{},\"best_free\":{},\"best_sym\":{},\"flips\":{},\"tested\":{},\"lifted\":{},\"seconds\":{:.2}}}",
+        "{{\"fmt\":\"{fmt}\",\"group\":\"{grp_name}\",\"g\":{},\"init_rank\":{init_rank},\"best_rank\":{},\"best_free\":{},\"best_sym\":{},\"flips\":{},\"tested\":{},\"lifted\":{},\"seconds\":{:.2}}}",
         2 * n, sb.0, sb.1.len(), sb.2.len(), sb.4, sb.5, sb.6, t0.elapsed().as_secs_f64()
     );
     0

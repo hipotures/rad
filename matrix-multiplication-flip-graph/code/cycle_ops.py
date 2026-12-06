@@ -22,8 +22,11 @@ import csv
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
+import time
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
@@ -32,7 +35,7 @@ ROOT = Path(__file__).resolve().parent.parent
 CATALOG_PATH = ROOT / "rank-catalog.json"
 RESULTS_DIR = ROOT / "runs/20261129T1003Z-structured-formats-n6/results"
 CYCLES_JSONL = ROOT / "collab/cycles.jsonl"
-DEFAULT_FMM = ROOT / "work/builds/cargo-v21/release/fmm"
+DEFAULT_FMM = ROOT / "work/builds/cargo-v22/release/fmm"
 
 RING_PRIO = {"Z_T": 0, "Z": 1, "Z[1/2]": 2, "Z[1/3]": 3}
 
@@ -448,7 +451,7 @@ def _parse_target_spec(
         if not re.fullmatch(r"pd\d+", parts[6]):
             raise ValueError(f"7th field must be pdN (per-job PLUS_DENOM): {raw}")
         pd = int(parts[6][2:])
-    if mode not in ("sub1", "at-r", "at-r-drop", "stage2", "zt-relay", "f3", "f5"):
+    if mode not in ("sub1", "at-r", "at-r-drop", "stage2", "zt-relay", "f3", "f3-naive", "f5"):
         raise ValueError(f"Unsupported mode {mode!r} in {raw}")
     if mode == "stage2" and not start_override:
         raise ValueError(f"stage2 target requires :@<frontier_file>: {raw}")
@@ -528,7 +531,7 @@ def cmd_launch(args: argparse.Namespace) -> int:
     for sp in specs:
         if sp["start_override"]:
             continue
-        if sp["mode"] == "zt-relay":
+        if sp["mode"] in ("zt-relay", "f3-naive"):
             continue
         key = (sp["fmt"], sp["r"], sp["mode"] if sp["mode"] in ("f3", "f5") else "")
         if key in seen_starts:
@@ -577,6 +580,13 @@ def cmd_launch(args: argparse.Namespace) -> int:
                 f'"{args.relay_secs}" "{seed}" "{win}"'
             )
             continue
+        if mode == "f3-naive":
+            jid = f"{idx:02d}_{f}_{r}_f3naive_{fl}s{sl}{pdtag}"
+            job_lines.append(
+                f'{pdpre}run_naive_f3 "{jid}" "{op}" "{n}" "{f}" "{f}" "{r}" "{r - 1}" '
+                f'"{hmin}" "{fl}" "{walks}" "{sl}" "{args.secs}" "{seed}" "{args.threads}" "{r - 1}"'
+            )
+            continue
         if mode in ("f3", "f5"):
             # F3/F5 search from the record image, harvesting R-1 (p-adic Hensel lift, F3/F5 harvester).
             # D003 F5 kernels refuse group reductions (flags bit 1) and cap slots at S=8 (256 terms).
@@ -608,7 +618,11 @@ def cmd_launch(args: argparse.Namespace) -> int:
             mtag = "fr"
         # at-r-drop keeps --harvest R (unchanged GPU harvesting) but lifts only ranks <= R-1: in v100 ~99-100% of
         # the lift-thread CPU time went to rank-R schemes (gen4 + Hensel), which can never win in this mode.
-        extra = f"--lift-as {f}:{r - 1}" if mode == "at-r-drop" else ""
+        extra = (
+            f"--lift-as {f}:{r - 1}"
+            if mode == "at-r-drop"
+            else ("--max-mod4-files 50 --max-lifted-files 2000" if mode == "at-r" else "")
+        )
 
         if sp["start_override"]:
             sfile = sp["start_override"]
@@ -664,9 +678,228 @@ echo "[$(ts)] === CYCLE {args.cycle}/v{args.version} COMPLETE ==="
     timeout_s = args.timeout or max(
         1200, (len(specs) - n_relay) * (args.secs + 75) + n_relay * (args.relay_secs + 30) + 900
     )
+    raw_root = ROOT / "work/raw"
+    if raw_root.exists():
+        st = os.statvfs(raw_root)
+        if st.f_files > 0:
+            free_pct = 100.0 * st.f_favail / st.f_files
+            print(f"INODES: {st.f_favail:,}/{st.f_files:,} free ({free_pct:.1f}%)")
+            if free_pct < 20.0:
+                print(
+                    "WARN: free inodes < 20%! Run: python3 code/cycle_ops.py archive --all-old --keep-latest 2",
+                    file=sys.stderr,
+                )
     print(
         f"CMD: mkdir -p {run_dir_rel} && timeout {timeout_s} bash {script_path.relative_to(ROOT)} "
         f"> {run_dir_rel}/run.log 2>&1; python3 code/cycle_ops.py summary {run_dir_rel}"
+    )
+    return 0
+
+
+def _active_run_names() -> set[str]:
+    """Detect run directories referenced in collab/STATUS.md or active /proc/*/cmdline."""
+    active: set[str] = set()
+    status_path = ROOT / "collab/STATUS.md"
+    if status_path.exists():
+        text = status_path.read_text(encoding="utf-8", errors="ignore")
+        for m in re.finditer(r"work/raw/([a-zA-Z0-9_.-]+)", text):
+            active.add(m.group(1))
+    proc = Path("/proc")
+    if proc.is_dir():
+        for pid in proc.iterdir():
+            if not pid.name.isdigit():
+                continue
+            try:
+                cmd = (pid / "cmdline").read_bytes().decode("utf-8", errors="ignore")
+            except OSError:
+                continue
+            for m in re.finditer(r"work/raw/([a-zA-Z0-9_.-]+)", cmd):
+                active.add(m.group(1))
+    return active
+
+
+def _newest_mtime(path: Path) -> float:
+    best = path.stat().st_mtime
+    for child in ("run.log", "SUMMARY.tsv", "WINNERS.tsv"):
+        p = path / child
+        if p.exists():
+            best = max(best, p.stat().st_mtime)
+    jobs_dir = path / "jobs"
+    if jobs_dir.is_dir():
+        for j in jobs_dir.iterdir():
+            if not j.is_dir():
+                continue
+            for fn in ("stderr.log", "run.log", "summary.json", "lift.jsonl"):
+                p = j / fn
+                if p.exists():
+                    best = max(best, p.stat().st_mtime)
+    return best
+
+
+def _rank_from_name(name: str) -> int:
+    m = re.search(r"_r(\d+)_", name)
+    return int(m.group(1)) if m else 999999
+
+
+def _collect_archive_files(run_dir: Path, cap_subdir_files: int) -> tuple[list[str], int, int]:
+    """Walk run_dir and return (relative_paths_from_raw_root, total_entries, omitted_pool_files).
+
+    When cap_subdir_files > 0, oversized mod4/ and lifted/ pools (> cap files) keep only the
+    cap lowest-(rank, size) files so multi-million-file legacy Track 2 runs archive in seconds
+    instead of stalling tar while preserving all metadata and top low-rank/sparse schemes.
+    """
+    raw_root = run_dir.parent
+    rel_files: list[str] = []
+    total_entries = 0
+    omitted = 0
+
+    def walk_dir(d: Path) -> None:
+        nonlocal total_entries, omitted
+        total_entries += 1
+        is_pool = d.name in ("mod4", "lifted")
+        if is_pool and cap_subdir_files > 0:
+            entries = []
+            with os.scandir(d) as it:
+                for de in it:
+                    total_entries += 1
+                    if de.is_file(follow_symlinks=False):
+                        try:
+                            sz = de.stat(follow_symlinks=False).st_size
+                        except OSError:
+                            sz = 1 << 30
+                        entries.append((_rank_from_name(de.name), sz, de.name))
+            if len(entries) > cap_subdir_files:
+                entries.sort()
+                omitted += len(entries) - cap_subdir_files
+                entries = entries[:cap_subdir_files]
+            rel_prefix = d.relative_to(raw_root).as_posix()
+            for _, _, nm in entries:
+                rel_files.append(f"{rel_prefix}/{nm}")
+            return
+
+        with os.scandir(d) as it:
+            for de in it:
+                p = Path(de.path)
+                if de.is_dir(follow_symlinks=False):
+                    walk_dir(p)
+                else:
+                    total_entries += 1
+                    rel_files.append(p.relative_to(raw_root).as_posix())
+
+    walk_dir(run_dir)
+    return rel_files, total_entries, omitted
+
+
+def cmd_archive(args: argparse.Namespace) -> int:
+    raw_root = ROOT / "work/raw"
+    arch_root = ROOT / "work/archive"
+    if not raw_root.is_dir():
+        print("No work/raw directory found.")
+        return 0
+    arch_root.mkdir(parents=True, exist_ok=True)
+
+    active = _active_run_names()
+    now = time.time()
+    min_age_s = args.min_age_mins * 60.0
+
+    if args.all_old:
+        cands = [p for p in raw_root.iterdir() if p.is_dir()]
+        cands.sort(key=_newest_mtime, reverse=True)
+        targets = cands[args.keep_latest :]
+    else:
+        targets = []
+        for raw in args.run_dirs:
+            p = Path(raw)
+            if not p.is_absolute():
+                p = (ROOT / raw) if (ROOT / raw).exists() else (raw_root / raw)
+            if not p.is_dir():
+                print(f"SKIP missing dir: {raw}", file=sys.stderr)
+                continue
+            targets.append(p)
+
+    if not targets:
+        print("ARCHIVE: nothing eligible to archive.")
+        return 0
+
+    use_zstd = shutil.which("zstd") is not None
+    ext = ".tar.zst" if use_zstd else ".tar.gz"
+    archived = 0
+    reclaimed = 0
+
+    for d in targets:
+        if not args.force and d.name in active:
+            print(f"SKIP active: {d.name}")
+            continue
+        age_s = now - _newest_mtime(d)
+        if not args.force and age_s < min_age_s:
+            print(f"SKIP recent ({age_s / 60.0:.1f}m < {args.min_age_mins}m): {d.name}")
+            continue
+
+        dst = arch_root / f"{d.name}{ext}"
+        if dst.exists() and not args.force:
+            # Avoid clobbering an existing archive with the same run name.
+            ts_tag = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+            dst = arch_root / f"{d.name}_{ts_tag}{ext}"
+
+        rel_files, total_entries, omitted = _collect_archive_files(d, args.cap_subdir_files)
+        if args.dry_run:
+            print(
+                f"DRY-RUN {d.name}: {total_entries:,} entries -> {dst.relative_to(ROOT)} "
+                f"(pack {len(rel_files):,}, omit {omitted:,} redundant pool files)"
+            )
+            continue
+
+        tmp_dst = dst.with_name(dst.name + ".tmp")
+        if not rel_files:
+            rel_files = [d.name]
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", delete=False) as tf:
+            for rf in rel_files:
+                tf.write(rf + "\n")
+            list_path = tf.name
+        try:
+            tar_cmd = (
+                ["tar", "-C", str(d.parent), "-I", "zstd -T0 -3", "-cf", str(tmp_dst), "-T", list_path]
+                if use_zstd
+                else ["tar", "-C", str(d.parent), "-czf", str(tmp_dst), "-T", list_path]
+            )
+            res = subprocess.run(tar_cmd, capture_output=True, text=True)
+            if res.returncode != 0 or not tmp_dst.exists() or tmp_dst.stat().st_size == 0:
+                print(f"ERROR archiving {d.name}: {res.stderr.strip()}", file=sys.stderr)
+                if tmp_dst.exists():
+                    tmp_dst.unlink()
+                return 1
+            # Verify archive readability before deleting the unpacked source directory.
+            chk_cmd = (
+                ["tar", "-I", "zstd -d", "-tf", str(tmp_dst)]
+                if use_zstd
+                else ["tar", "-tzf", str(tmp_dst)]
+            )
+            chk = subprocess.run(chk_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+            if chk.returncode != 0:
+                print(f"ERROR verifying {tmp_dst.name}: {chk.stderr.strip()}", file=sys.stderr)
+                tmp_dst.unlink()
+                return 1
+            os.replace(tmp_dst, dst)
+        finally:
+            try:
+                os.unlink(list_path)
+            except OSError:
+                pass
+
+        shutil.rmtree(d)
+        mb = dst.stat().st_size / (1024 * 1024)
+        archived += 1
+        reclaimed += max(0, total_entries - 1)
+        print(
+            f"ARCHIVED {d.name}: {total_entries:,} entries -> {dst.relative_to(ROOT)} "
+            f"({mb:.2f} MiB, packed {len(rel_files):,}, omitted {omitted:,})"
+        )
+
+    st = os.statvfs(raw_root)
+    free_pct = (100.0 * st.f_favail / st.f_files) if st.f_files else 0.0
+    print(
+        f"DONE archive: runs={archived}, reclaimed~={reclaimed:,} inodes | "
+        f"INODES: {st.f_favail:,}/{st.f_files:,} free ({free_pct:.1f}%)"
     )
     return 0
 
@@ -707,7 +940,7 @@ def main() -> int:
         required=True,
         help="Comma-separated fmt:n:r[:mode[:flags[:slack[:@frontier_file]]]]; modes: at-r, at-r-drop, sub1, "
         "stage2 (needs @file), zt-relay (Z_T relay from the record or @file of rank r), f3 (F3 search, harvest R-1), "
-        "f5 (D003 F5 search, harvest R-1, cargo-v19; flags without bit 1)",
+        "f3-naive (Khoruzhii naive-start F3 pd=0 plateau=20000), f5 (F5 search, harvest R-1; flags without bit 1)",
     )
     pl.add_argument("--name", default="rank-hunt", help="Short run tag")
     pl.add_argument("--fmm", default=str(DEFAULT_FMM))
@@ -719,6 +952,21 @@ def main() -> int:
     pl.add_argument("--threads", type=int, default=12)
     pl.add_argument("--dry-run", action="store_true")
     pl.set_defaults(func=cmd_launch)
+
+    pa = sub.add_parser("archive", help="Pack completed work/raw/* runs into single work/archive/*.tar.{zst,gz} files")
+    pa.add_argument("run_dirs", nargs="*", help="Specific run directories under work/raw/ to archive")
+    pa.add_argument("--all-old", action="store_true", help="Archive all completed work/raw/* runs except the newest --keep-latest")
+    pa.add_argument("--keep-latest", type=int, default=2, help="Number of newest work/raw/* runs to leave unpacked with --all-old")
+    pa.add_argument("--min-age-mins", type=float, default=10.0, help="Skip runs modified within this many minutes")
+    pa.add_argument(
+        "--cap-subdir-files",
+        type=int,
+        default=500,
+        help="Max files kept per mod4/ or lifted/ subdir inside archive (0 = keep all; keeps lowest rank & smallest size)",
+    )
+    pa.add_argument("--force", action="store_true", help="Archive even if recent or listed as active")
+    pa.add_argument("--dry-run", action="store_true", help="Preview without creating archives or deleting dirs")
+    pa.set_defaults(func=cmd_archive)
 
     args = p.parse_args()
     return args.func(args)

@@ -78,7 +78,18 @@ impl Harvester {
     const PER_RANK: usize = 4000;
 
     #[allow(clippy::too_many_arguments)]
-    fn new(dir: std::path::PathBuf, threads: usize, budget: u64, hensel_rank: usize, hensel_attempts: u32, quad_max: usize, ternary_only: bool, lift_targets: Vec<(Format, usize)>) -> Self {
+    fn new(
+        dir: std::path::PathBuf,
+        threads: usize,
+        budget: u64,
+        hensel_rank: usize,
+        hensel_attempts: u32,
+        quad_max: usize,
+        max_mod4_files: usize,
+        max_lifted_files: usize,
+        ternary_only: bool,
+        lift_targets: Vec<(Format, usize)>,
+    ) -> Self {
         std::fs::create_dir_all(dir.join("lifted")).unwrap_or_else(|e| die(e.to_string()));
         std::fs::create_dir_all(dir.join("mod4")).unwrap_or_else(|e| die(e.to_string()));
         let log = Arc::new(Mutex::new(
@@ -89,11 +100,49 @@ impl Harvester {
         let tested_by_rank = Arc::new(Mutex::new(std::collections::BTreeMap::<usize, [u64; 4]>::new()));
         // Per-(format, rank) quadratic step-2 rescue tracker: (tried, lifted).
         let quad_state = Arc::new(Mutex::new(std::collections::HashMap::<(Format, usize), (usize, usize)>::new()));
+        // Per-(format, rank) disk-write budget to prevent inode exhaustion: (mod4_written, lifted_written, best_den, best_nnz).
+        let write_state = Arc::new(Mutex::new(std::collections::HashMap::<(Format, usize), (usize, usize, u64, u32)>::new()));
         let targets = Arc::new(lift_targets);
         let workers = (0..threads)
             .map(|_| {
-                let (shared, log, dir, stats, by_rank, quad_state, targets) =
-                    (shared.clone(), log.clone(), dir.clone(), stats.clone(), tested_by_rank.clone(), quad_state.clone(), targets.clone());
+                let (shared, log, dir, stats, by_rank, quad_state, write_state, targets) = (
+                    shared.clone(),
+                    log.clone(),
+                    dir.clone(),
+                    stats.clone(),
+                    tested_by_rank.clone(),
+                    quad_state.clone(),
+                    write_state.clone(),
+                    targets.clone(),
+                );
+                let write_state_m = write_state.clone();
+                let allow_mod4 = move |fmt: Format, rank: usize| -> bool {
+                    if max_mod4_files == 0 {
+                        return true;
+                    }
+                    let mut ws = write_state_m.lock().unwrap();
+                    let e = ws.entry((fmt, rank)).or_insert((0, 0, u64::MAX, u32::MAX));
+                    if e.0 < max_mod4_files {
+                        e.0 += 1;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                let write_state_l = write_state.clone();
+                let allow_lifted = move |fmt: Format, rank: usize, den: u64, nnz: u32| -> bool {
+                    let mut ws = write_state_l.lock().unwrap();
+                    let e = ws.entry((fmt, rank)).or_insert((0, 0, u64::MAX, u32::MAX));
+                    let strict = den < e.2 || nnz < e.3;
+                    if den < e.2 { e.2 = den; }
+                    if nnz < e.3 { e.3 = nnz; }
+                    if max_lifted_files == 0 || strict || (e.1 < max_lifted_files && (e.1 < 200 || nnz <= e.3.saturating_add(24))) {
+                        e.1 += 1;
+                        true
+                    } else {
+                        false
+                    }
+                };
                 std::thread::spawn(move || {
                     loop {
                         let (s, t) = {
@@ -157,18 +206,21 @@ impl Harvester {
                         if matches!(s.ring, Ring::F3 | Ring::F5) {
                             let r = fmm::f3lift::f3_support_lift_attempts(&s, hensel_attempts);
                             let any_mod9 = r.supp_mod9 || r.full_mod9;
-                            if any_mod9 {
+                            if any_mod9 && allow_mod4(s.fmt, s.rank()) {
                                 std::fs::write(dir.join("mod4").join(format!("{name}.scheme.txt")), s.to_text(&name, "fmm gpu f3 harvest"))
                                     .unwrap_or_else(|e| die(e.to_string()));
                             }
                             if let Some(q) = &r.rational {
-                                let kind = if r.exact_zt { "EXACT ZT" } else if r.full_mod9 && !r.supp_mod9 { "EXACT Q (FULL-JAC)" } else { "EXACT Q" };
-                                eprintln!("[{t:9.3}s] {kind} LIFT ({}): {name} max_den={}", s.ring.name(), r.max_den);
-                                std::fs::write(
-                                    dir.join("lifted").join(format!("{name}_q.txt")),
-                                    fmm::f3lift::format_rational_scheme(&s, q, &format!("{name}_q")),
-                                )
-                                .unwrap_or_else(|e| die(e.to_string()));
+                                let q_nnz = q.iter().map(|t| t[0].iter().chain(&t[1]).chain(&t[2]).filter(|&&(p, _)| p != 0).count()).sum::<usize>() as u32;
+                                if allow_lifted(s.fmt, s.rank(), r.max_den.unsigned_abs(), q_nnz) {
+                                    let kind = if r.exact_zt { "EXACT ZT" } else if r.full_mod9 && !r.supp_mod9 { "EXACT Q (FULL-JAC)" } else { "EXACT Q" };
+                                    eprintln!("[{t:9.3}s] {kind} LIFT ({}): {name} max_den={}", s.ring.name(), r.max_den);
+                                    std::fs::write(
+                                        dir.join("lifted").join(format!("{name}_q.txt")),
+                                        fmm::f3lift::format_rational_scheme(&s, q, &format!("{name}_q")),
+                                    )
+                                    .unwrap_or_else(|e| die(e.to_string()));
+                                }
                             }
                             let obs_i64 = if r.step2_obs == usize::MAX { -1 } else { r.step2_obs as i64 };
                             let line = format!(
@@ -209,8 +261,15 @@ impl Harvester {
                                         fmm::lift::HenselOutcome::Stuck { obs, .. } => *obs as i64,
                                         _ => 0,
                                     };
-                                    let h = hensel_outcome_json(&s2, out, Some(&dir.join("lifted")), &name2);
-                                    if h.starts_with("\"lifted") {
+                                    let lift_dir = match &out {
+                                        fmm::lift::HenselOutcome::Lifted { den, terms } => {
+                                            let nnz = terms.iter().map(|t| t[0].iter().chain(&t[1]).chain(&t[2]).filter(|&&(p, _)| p != 0).count()).sum::<usize>() as u32;
+                                            allow_lifted(tgt_fmt, s2.rank(), *den, nnz).then(|| dir.join("lifted"))
+                                        }
+                                        _ => None,
+                                    };
+                                    let h = hensel_outcome_json(&s2, out, lift_dir.as_deref(), &name2);
+                                    if h.starts_with("\"lifted") && lift_dir.is_some() {
                                         eprintln!("[{t:9.3}s] RATIONAL LIFT (support): {name2} {h}");
                                     }
                                     (h, obs)
@@ -279,8 +338,15 @@ impl Harvester {
                                             fmm::lift::HenselOutcome::Stuck { obs, .. } => *obs as i64,
                                             _ => 0,
                                         };
-                                        let h = hensel_outcome_json(&s2, h, Some(&dir.join("lifted")), &name2);
-                                        if h.starts_with("\"lifted") {
+                                        let lift_dir = match &h {
+                                            fmm::lift::HenselOutcome::Lifted { den, terms } => {
+                                                let nnz = terms.iter().map(|t| t[0].iter().chain(&t[1]).chain(&t[2]).filter(|&&(p, _)| p != 0).count()).sum::<usize>() as u32;
+                                                allow_lifted(tgt_fmt, s2.rank(), *den, nnz).then(|| dir.join("lifted"))
+                                            }
+                                            _ => None,
+                                        };
+                                        let h = hensel_outcome_json(&s2, h, lift_dir.as_deref(), &name2);
+                                        if h.starts_with("\"lifted") && lift_dir.is_some() {
                                             let tag = if quad_rescued { " (quad)" } else { "" };
                                             eprintln!("[{t:9.3}s] RATIONAL LIFT{tag}: {name2} {h}");
                                         }
@@ -290,14 +356,16 @@ impl Harvester {
                                 };
                                 (gen4, r, hj, obs_i64)
                             };
-                            if r.mod4_consistent || gen4 {
+                            if (r.mod4_consistent || gen4) && allow_mod4(tgt_fmt, s2.rank()) {
                                 std::fs::write(dir.join("mod4").join(format!("{name2}.scheme.txt")), s2.to_text(&name2, "fmm gpu harvest"))
                                     .unwrap_or_else(|e| die(e.to_string()));
                             }
                             if let Some(z) = &r.lifted {
-                                eprintln!("[{t:9.3}s] LIFT: {name2} has a ternary lift over Z");
-                                std::fs::write(dir.join("lifted").join(format!("{name2}_zt.scheme.txt")), z.to_text(&format!("{name2}_zt"), "fmm gpu harvest + lift"))
-                                    .unwrap_or_else(|e| die(e.to_string()));
+                                if allow_lifted(tgt_fmt, s2.rank(), 1, scheme_nnz(z)) {
+                                    eprintln!("[{t:9.3}s] LIFT: {name2} has a ternary lift over Z");
+                                    std::fs::write(dir.join("lifted").join(format!("{name2}_zt.scheme.txt")), z.to_text(&format!("{name2}_zt"), "fmm gpu harvest + lift"))
+                                        .unwrap_or_else(|e| die(e.to_string()));
+                                }
                             }
                             let line = format!(
                                 "{{\"t\":{t:.3},\"format\":\"{tgt_fmt}\",\"fingerprint\":\"{fp:016x}\",\"rank\":{},\"general_mod4\":{gen4},\"hensel\":{hj},\"obs\":{obs_i64},\"ternary_mod4\":{},\"vars\":{},\"dim\":{},\"hard_positions\":{},\"best_violations\":{},\"exhaustive\":{},\"lifted\":{},\"lift_ms\":{:.1}}}\n",
@@ -446,6 +514,8 @@ struct Opts {
     hensel_rank: usize,
     hensel_attempts: u32,
     quad_max: usize,
+    max_mod4_files: usize,
+    max_lifted_files: usize,
     ternary_only: bool,
     lift_as: Vec<(Format, Option<usize>)>,
     trace: Option<std::path::PathBuf>,
@@ -481,6 +551,8 @@ fn parse_opts(args: &[String]) -> Opts {
         hensel_rank: 0,
         hensel_attempts: 4,
         quad_max: 8,
+        max_mod4_files: 500,
+        max_lifted_files: 2000,
         ternary_only: false,
         lift_as: Vec::new(),
         trace: None,
@@ -520,6 +592,8 @@ fn parse_opts(args: &[String]) -> Opts {
             "--hensel-rank" => o.hensel_rank = num(val()) as usize,
             "--hensel-attempts" => o.hensel_attempts = num(val()).max(1) as u32,
             "--quad-max" => o.quad_max = num(val()) as usize,
+            "--max-mod4-files" => o.max_mod4_files = num(val()) as usize,
+            "--max-lifted-files" => o.max_lifted_files = num(val()) as usize,
             "--ternary-only" => o.ternary_only = true,
             "--lift-as" => {
                 o.lift_as = val()
@@ -1059,7 +1133,18 @@ fn gpu_main(args: &[String]) {
             die("--harvest needs an F2 or F3 search");
         }
         let dir = o.out.clone().unwrap_or_else(|| die("--harvest needs --out DIR"));
-        Harvester::new(dir, o.lift_threads, o.lift_budget, o.hensel_rank, o.hensel_attempts, o.quad_max, o.ternary_only, lift_targets)
+        Harvester::new(
+            dir,
+            o.lift_threads,
+            o.lift_budget,
+            o.hensel_rank,
+            o.hensel_attempts,
+            o.quad_max,
+            o.max_mod4_files,
+            o.max_lifted_files,
+            o.ternary_only,
+            lift_targets,
+        )
     });
     let mut seen = std::collections::HashSet::new();
     let mut stopped = false;
