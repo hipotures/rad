@@ -13,7 +13,7 @@ usage: python3 code/pareto_select.py FMT RANK DIR [DIR ...] [--maxden 4] [--top 
 3. Print the Pareto front over (adds_cse, G, maxden) among schemes with mismatches=0. With --copy-to, copy
    the front files there as FMT_rRANK_a<adds>_g<G>_d<maxden>.scheme.txt.
 
-Track 2 output never goes to results/ (see collab/STEERING.md pareto_track).
+Track 2 output never goes to results/ (see collab/DIRECTIVE.md Dual-Track Isolation).
 """
 from __future__ import annotations
 
