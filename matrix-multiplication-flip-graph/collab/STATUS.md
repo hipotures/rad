@@ -3,11 +3,11 @@
 > **Hard rules:** Strictly **<= 35 lines**. Only `OPERATOR` edits this file (overwrite in place; never append history — cycle logs live in `collab/cycles.jsonl`).
 
 ## State
-- `applied_directive_id`: `D003` *(pending adoption of `D004` on Operator restart)*
-- `queue_cursor`: `Q0`
-- `last_cycle`: `143` (`v142`, `2026-12-05T12:09:34Z`)
-- `active_run`: `none` *(check/promote `v143` if completed on 4090 disk before launching `Q0`)*
-- `active_eta_utc`: `none`
+- `applied_directive_id`: `D004`
+- `queue_cursor`: `Q1` *(next to launch; `Q0` running)*
+- `last_cycle`: `144` (`v143`, aborted at job 01 by user stop 2026-12-05; 0 jobs, nothing to promote)
+- `active_run`: `C145 v144 Q0` — `work/raw/rtx4090-screen-v144-q0-stage2-uk8-186` (6x300s: 4x uk8 187 stage2 on lowest-hard-position mod-4 frontier files from v142 + 2x wt8 147 at-r-drop 3183/68719)
+- `active_eta_utc`: `2026-12-06T05:01Z`
 - `binary_active`: `work/builds/cargo-v19.1/release/fmm`
 - `cycles_since_rank_drop`: `0`
 - `escalation`: `none` *(allowed: `none` | `open`)*
@@ -21,3 +21,6 @@
 1. `kt8 126` (`F2/mod4`): reaches F2 121-125, `0 gen4` at 120-125 in ~920k tests (`v124-v126`).
 2. `F3/F5 Hensel` (`wt6/ss6/sw8/kt8`): char-p drops have 100s-6000s step-2 violations; true-Q images stall at `lifted_steps=1` or fail rational recon.
 3. `ug6/gt6 106 Z_T` (`at-r-drop`): 0 hops to 105; `Z_T` relays `sk8 226` / `sw7` / `sw8` stall at 0 hops.
+
+## Notes
+- Frontier selection proxy: lowest `hard_positions` from `lift.jsonl` (debug `best_violations` not recorded in v142 pool).
