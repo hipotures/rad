@@ -622,6 +622,26 @@ fn parse_opts(args: &[String]) -> Opts {
     o
 }
 
+fn load_starts(spec: &str, ring: Ring) -> Vec<Scheme> {
+    let p = std::path::Path::new(spec);
+    if p.is_dir() {
+        let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(p)
+            .unwrap_or_else(|e| die(format!("{spec}: {e}")))
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|ext| ext == "txt"))
+            .collect();
+        files.sort();
+        if files.is_empty() {
+            die(format!("{spec}: no .txt scheme files found in directory"));
+        }
+        return files.iter().map(|f| load_start(&f.to_string_lossy(), ring)).collect();
+    }
+    if spec.contains(',') && !p.exists() {
+        return spec.split(',').filter(|s| !s.is_empty()).map(|s| load_start(s, ring)).collect();
+    }
+    vec![load_start(spec, ring)]
+}
+
 fn load_start(spec: &str, ring: Ring) -> Scheme {
     if let Ok(f) = Format::parse(spec) {
         return Scheme::naive_in(f, ring);
@@ -1078,11 +1098,14 @@ impl Trace {
 fn gpu_main(args: &[String]) {
     use fmm::gpu::{GpuParams, GpuSearch};
     let o = parse_opts(args);
-    let start = match (&o.start, o.format) {
-        (Some(s), _) => load_start(s, o.ring),
-        (None, Some(f)) => Scheme::naive_in(f, o.ring),
-        _ => die("need --start FILE|MxNxP or --format MxNxP"),
+    let starts = match (&o.start, o.format) {
+        (Some(s), _) => load_starts(s, o.ring),
+        (None, Some(f)) => vec![Scheme::naive_in(f, o.ring)],
+        _ => die("need --start FILE|DIR|F1,F2|MxNxP or --format MxNxP"),
     };
+    let start = &starts[0];
+    let min_start_rank = starts.iter().map(|s| s.rank()).min().unwrap();
+    let max_start_rank = starts.iter().map(|s| s.rank()).max().unwrap();
     if let Some(d) = &o.out {
         std::fs::create_dir_all(d).unwrap_or_else(|e| die(e.to_string()));
     }
@@ -1098,10 +1121,10 @@ fn gpu_main(args: &[String]) {
         plateau: o.params.plateau,
         seed: o.seed,
     };
-    let mut g = GpuSearch::new(&start, p).unwrap_or_else(|e| die(format!("gpu init: {e}")));
+    let mut g = GpuSearch::new_multi(&starts, p).unwrap_or_else(|e| die(format!("gpu init: {e}")));
     eprintln!(
-        "gpu: ring {} format {} start rank {} walks {} slots {} probes {} plateau {} plus-denom {} slack {} flags {} target {} seed {:#x}",
-        start.ring.name(), start.fmt, start.rank(), o.walks, g.slots, p.probes, p.plateau, p.plus_denom, p.slack, p.flags, p.target, p.seed
+        "gpu: ring {} format {} starts {} rank {}..{} walks {} slots {} probes {} plateau {} plus-denom {} slack {} flags {} target {} seed {:#x}",
+        start.ring.name(), start.fmt, starts.len(), min_start_rank, max_start_rank, o.walks, g.slots, p.probes, p.plateau, p.plus_denom, p.slack, p.flags, p.target, p.seed
     );
     let lift_targets: Vec<(Format, usize)> = if o.lift_as.is_empty() {
         vec![(start.fmt, o.harvest)]
@@ -1149,7 +1172,7 @@ fn gpu_main(args: &[String]) {
     let mut seen = std::collections::HashSet::new();
     let mut stopped = false;
     let t0 = Instant::now();
-    let mut best = start.rank();
+    let mut best = min_start_rank;
     let mut kernel_ms = 0f64;
     let mut last: fmm::gpu::GpuCounters;
     let mut launches = 0u64;
@@ -1158,7 +1181,8 @@ fn gpu_main(args: &[String]) {
     let mut pool_copies = 0u64;
     let mut trace = o.trace.as_ref().map(|path| {
         let f = std::fs::File::create(path).unwrap_or_else(|e| die(format!("{}: {e}", path.display())));
-        let mut t = Trace { w: std::io::BufWriter::new(f), prev: vec![start.rank() as i32; o.walks as usize], sample: o.trace_sample };
+        let init_prev = g.best_ranks().unwrap_or_else(|e| die(e));
+        let mut t = Trace { w: std::io::BufWriter::new(f), prev: init_prev, sample: o.trace_sample };
         t.line(format!(
             r#"{{"k":"start","format":"{}","ring":"{}","rank":{},"nnz":{},"walks":{},"sample":{},"seed":{},"flags":{},"probes":{},"slack":{},"plateau":{},"plus_denom":{},"pool_delta":{},"pool_every":{},"islands":{},"launch_steps":{},"launch_ramp":{},"s":"{}"}}"#,
             start.fmt, start.ring.name(), start.rank(), scheme_nnz(&start), o.walks, o.trace_sample, o.seed, p.flags, p.probes, p.slack,

@@ -111,7 +111,9 @@ constexpr uint32_t kCyclic = 4u, kSmem = 8u;
 // exact containment u == +-y[P] immediately fuses split + min-nnz flip with y (never self-merges);
 // partial overlap splits x=(u+v,xQ,xR) without calling settle between L1 and E.
 // kBigBurst (65536): on plateau at rank == best, burst 2..8 pluses (up to best+slack) instead of 1..4.
-constexpr uint32_t kShuffle = 16u, kBurstPlus = 32u, kAutoProbe = 64u, kSparseLam = 128u, kAnnealLam = 256u, kSparsePlus = 512u, kOverlapPlus = 1024u, kAdaptiveOverlap = 2048u, kSplitPlus = 4096u, kMinModeOverlap = 8192u, kDualOrient = 16384u, kTrueSplit = 32768u, kBigBurst = 65536u;
+// kAnchorDrift (131072): when rank == best, update best_terms on saddle crossings (rank drops from >best
+// to best) and before plus excursions, preventing reload() from collapsing all walks back to a single seed.
+constexpr uint32_t kShuffle = 16u, kBurstPlus = 32u, kAutoProbe = 64u, kSparseLam = 128u, kAnnealLam = 256u, kSparsePlus = 512u, kOverlapPlus = 1024u, kAdaptiveOverlap = 2048u, kSplitPlus = 4096u, kMinModeOverlap = 8192u, kDualOrient = 16384u, kTrueSplit = 32768u, kBigBurst = 65536u, kAnchorDrift = 131072u;
 
 struct Counters {
   unsigned long long flips, misses, plus, resets, reductions, groups;
@@ -929,13 +931,17 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
     }
   };
 
+  auto save_best = [&]() {
+#pragma unroll
+    for (int s = 0; s < S; ++s)
+#pragma unroll
+      for (int c = 0; c < 3; ++c) st.best_terms[base + (s * 3 + c) * 32 + lane] = t.at(s, c);
+  };
+
   auto improve = [&]() {
     if (rank < best) {
       best = rank;
-#pragma unroll
-      for (int s = 0; s < S; ++s)
-#pragma unroll
-        for (int c = 0; c < 3; ++c) st.best_terms[base + (s * 3 + c) * 32 + lane] = t.at(s, c);
+      save_best();
       if (lane == 0 && rank <= target) atomicExch(st.found, 1);
     }
   };
@@ -1208,9 +1214,11 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
   const bool anneal_lam = (p.flags & kAnnealLam) != 0;
   const bool dual_orient = (p.flags & kDualOrient) != 0;
   const bool big_burst = (p.flags & kBigBurst) != 0;
+  const bool anchor_drift = (p.flags & kAnchorDrift) != 0;
   uint32_t eff_probes = p.probes;
   uint32_t win_misses = 0;
   for (unsigned long long step = 0; step < steps; ++step) {
+    const int step_rank0 = rank;
     if (check_found && (step & 255u) == 0) {
       // one lane reads, the warp agrees (all lanes must leave together before collectives)
       int f = 0;
@@ -1477,7 +1485,10 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       ++cnt.misses;
       ++win_misses;
       ++since;
-      if (p.plus_denom && below(ws, p.plus_denom) == 0) do_plus();
+      if (p.plus_denom && below(ws, p.plus_denom) == 0) {
+        if (anchor_drift && rank == best) save_best();
+        do_plus();
+      }
     }
     if (auto_probe && (step & 511u) == 511u) {
       if (win_misses == 0 && eff_probes > 2u) --eff_probes;
@@ -1489,6 +1500,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       if (rank + 1 > best + slack) {
         reload();
       } else {
+        if (anchor_drift && rank == best) save_best();
         const int burst = (big_burst && rank == best)
                               ? (2 + static_cast<int>(below(ws, 7)))
                               : ((burst_plus && rank == best) ? (1 + static_cast<int>(below(ws, 4))) : 1);
@@ -1501,6 +1513,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       }
     }
     if (rank < best) improve();  // reductions can also happen inside a plus transition
+    else if (anchor_drift && rank == best && step_rank0 > best) save_best();
     if (best <= target) break;
   }
 
@@ -1752,15 +1765,23 @@ int fg_slots_for(const FgParams& p, uint32_t need) {
   return -1;
 }
 
-int fg_create(const FgParams* params, const uint64_t* start, uint32_t start_rank, void** out) {
+int fg_create(const FgParams* params, const uint64_t* starts, const uint32_t* start_ranks,
+              const uint32_t* start_offsets, uint32_t n_starts, void** out) {
+  if (n_starts == 0) {
+    snprintf(g_err, sizeof g_err, "fg_create requires at least one start scheme");
+    return 1;
+  }
   // Sleep instead of spinning while waiting for kernels: the host CPU is shared.
   cudaSetDeviceFlags(cudaDeviceScheduleBlockingSync);
   cudaGetLastError();  // the flag cannot be changed once a context exists; not fatal
+  uint32_t max_rank = 0;
+  for (uint32_t k = 0; k < n_starts; ++k)
+    if (start_ranks[k] > max_rank) max_rank = start_ranks[k];
   Handle* h = new Handle{};
   h->p = *params;
-  h->S = fg_slots_for(h->p, start_rank + h->p.slack + 1);
+  h->S = fg_slots_for(h->p, max_rank + h->p.slack + 1);
   if (h->S < 0) {
-    snprintf(g_err, sizeof g_err, "rank %u + slack %u exceeds the largest build capacity", start_rank, h->p.slack);
+    snprintf(g_err, sizeof g_err, "rank %u + slack %u exceeds the largest build capacity", max_rank, h->p.slack);
     delete h;
     return 1;
   }
@@ -1801,10 +1822,13 @@ int fg_create(const FgParams* params, const uint64_t* start, uint32_t start_rank
   CK(cudaMalloc(&h->warp_rng, W * 8));
   CK(cudaMalloc(&h->counters, W * sizeof(Counters)));
 
-  // term i -> lane i % 32, slot i / 32
+  // term i -> lane i % 32, slot i / 32 (round-robin across n_starts initial schemes)
   unsigned char* host = new unsigned char[h->cells * word]();
-  for (size_t w = 0; w < W; ++w)
-    for (uint32_t i = 0; i < start_rank; ++i)
+  for (size_t w = 0; w < W; ++w) {
+    const uint32_t si = static_cast<uint32_t>(w % n_starts);
+    const uint32_t sr = start_ranks[si];
+    const uint64_t* start = starts + start_offsets[si];
+    for (uint32_t i = 0; i < sr; ++i)
       for (int c = 0; c < 3; ++c) {
         const size_t lane = i % 32, slot = i / 32;
         const size_t idx = w * S * 3 * 32 + (slot * 3 + c) * 32 + lane;
@@ -1819,6 +1843,7 @@ int fg_create(const FgParams* params, const uint64_t* start, uint32_t start_rank
           reinterpret_cast<uint32_t*>(host)[idx] = static_cast<uint32_t>(start[3 * i + c]);
         }
       }
+  }
   CK(cudaMemcpy(h->terms, host, h->cells * word, cudaMemcpyHostToDevice));
   CK(cudaMemcpy(h->best_terms, host, h->cells * word, cudaMemcpyHostToDevice));
   delete[] host;
@@ -1827,7 +1852,7 @@ int fg_create(const FgParams* params, const uint64_t* start, uint32_t start_rank
   unsigned long long* lr = new unsigned long long[W * 32];
   unsigned long long* wr = new unsigned long long[W];
   for (size_t w = 0; w < W; ++w) {
-    ranks[w] = static_cast<int>(start_rank);
+    ranks[w] = static_cast<int>(start_ranks[w % n_starts]);
     wr[w] = splitmix(h->p.seed * 0x100000001B3ULL ^ (w << 1) ^ 1);
     for (int l = 0; l < 32; ++l) lr[w * 32 + l] = splitmix(h->p.seed ^ splitmix(w * 32 + l + 0x51ED));
   }

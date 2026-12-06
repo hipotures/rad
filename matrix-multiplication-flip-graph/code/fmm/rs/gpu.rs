@@ -38,7 +38,14 @@ pub struct GpuCounters {
 
 unsafe extern "C" {
     fn fg_last_error() -> *const c_char;
-    fn fg_create(p: *const GpuParams, start: *const u64, rank: u32, out: *mut *mut c_void) -> i32;
+    fn fg_create(
+        p: *const GpuParams,
+        starts: *const u64,
+        ranks: *const u32,
+        offsets: *const u32,
+        n_starts: u32,
+        out: *mut *mut c_void,
+    ) -> i32;
     fn fg_slots(h: *mut c_void) -> i32;
     fn fg_kernel_info(h: *mut c_void, out: *mut i32);
     fn fg_build_flags() -> i32;
@@ -84,53 +91,70 @@ pub struct StepResult {
 
 impl GpuSearch {
     /// `start` is reduced on the host first (same invariant as the kernel maintains).
-    pub fn new(start: &Scheme, mut p: GpuParams) -> Result<Self, String> {
-        let big = start.fmt.dims().iter().any(|&d| d > 32);
-        p.ring = match start.ring {
+    pub fn new(start: &Scheme, p: GpuParams) -> Result<Self, String> {
+        Self::new_multi(std::slice::from_ref(start), p)
+    }
+
+    /// Initialize walks round-robin from one or more schemes sharing the same `(fmt, ring)`.
+    pub fn new_multi(starts: &[Scheme], mut p: GpuParams) -> Result<Self, String> {
+        let first = starts.first().ok_or_else(|| "new_multi requires at least one scheme".to_string())?;
+        for s in starts.iter().skip(1) {
+            if s.fmt != first.fmt || s.ring != first.ring {
+                return Err(format!(
+                    "multi-start mismatch: expected ({}, {}), got ({}, {})",
+                    first.fmt, first.ring.name(), s.fmt, s.ring.name()
+                ));
+            }
+        }
+        let big = first.fmt.dims().iter().any(|&d| d > 32);
+        p.ring = match first.ring {
             Ring::F2 => 0,
             Ring::ZT => 1,
             Ring::F3 => 2,
             Ring::F5 => 3,
         };
         p.wide = u32::from(big);
-        let (flat, start_rank): (Vec<u64>, u32) = if start.ring == Ring::F5 {
-            // F5V words: +1, -1, +2, -2 masks per factor.
-            let mut v = Vec::with_capacity(start.rank() * 12);
-            for k in 0..start.rank() {
-                let (pos, neg, two) = (start.terms[k], start.neg[k], start.two_at(k));
-                for c in 0..3 {
-                    v.extend([pos[c] & !two[c], neg[c] & !two[c], pos[c] & two[c], neg[c] & two[c]]);
+        let mut flat: Vec<u64> = Vec::new();
+        let mut ranks: Vec<u32> = Vec::with_capacity(starts.len());
+        let mut offsets: Vec<u32> = Vec::with_capacity(starts.len());
+        for start in starts {
+            offsets.push(flat.len() as u32);
+            if start.ring == Ring::F5 {
+                // F5V words: +1, -1, +2, -2 masks per factor.
+                for k in 0..start.rank() {
+                    let (pos, neg, two) = (start.terms[k], start.neg[k], start.two_at(k));
+                    for c in 0..3 {
+                        flat.extend([pos[c] & !two[c], neg[c] & !two[c], pos[c] & two[c], neg[c] & two[c]]);
+                    }
                 }
-            }
-            (v, start.rank() as u32)
-        } else if start.ring == Ring::F2 {
-            let reduced = Walker::new(start, 0).terms;
-            let r = reduced.len() as u32;
-            (reduced.iter().flatten().copied().collect(), r)
-        } else if big {
-            let mut v = Vec::with_capacity(start.rank() * 6);
-            for (pos, neg) in start.terms.iter().zip(&start.neg) {
-                for c in 0..3 {
-                    v.push(pos[c]);
-                    v.push(neg[c]);
+                ranks.push(start.rank() as u32);
+            } else if start.ring == Ring::F2 {
+                let reduced = Walker::new(start, 0).terms;
+                ranks.push(reduced.len() as u32);
+                flat.extend(reduced.iter().flatten().copied());
+            } else if big {
+                for (pos, neg) in start.terms.iter().zip(&start.neg) {
+                    for c in 0..3 {
+                        flat.push(pos[c]);
+                        flat.push(neg[c]);
+                    }
                 }
-            }
-            (v, start.rank() as u32)
-        } else {
-            let mut v = Vec::with_capacity(start.rank() * 3);
-            for (pos, neg) in start.terms.iter().zip(&start.neg) {
-                for c in 0..3 {
-                    v.push((pos[c] as u32 as u64) | ((neg[c] as u32 as u64) << 32));
+                ranks.push(start.rank() as u32);
+            } else {
+                for (pos, neg) in start.terms.iter().zip(&start.neg) {
+                    for c in 0..3 {
+                        flat.push((pos[c] as u32 as u64) | ((neg[c] as u32 as u64) << 32));
+                    }
                 }
+                ranks.push(start.rank() as u32);
             }
-            (v, start.rank() as u32)
-        };
+        }
         let mut h = std::ptr::null_mut();
-        if unsafe { fg_create(&p, flat.as_ptr(), start_rank, &mut h) } != 0 {
+        if unsafe { fg_create(&p, flat.as_ptr(), ranks.as_ptr(), offsets.as_ptr(), starts.len() as u32, &mut h) } != 0 {
             return Err(err());
         }
         let slots = unsafe { fg_slots(h) } as usize;
-        Ok(GpuSearch { h, fmt: start.fmt, ring: start.ring, slots, walks: p.walks as usize })
+        Ok(GpuSearch { h, fmt: first.fmt, ring: first.ring, slots, walks: p.walks as usize })
     }
 
     pub fn step(&mut self, steps: u64) -> Result<StepResult, String> {
@@ -566,9 +590,9 @@ mod tests {
             g.copy_walks(&[(1, 0)]).unwrap();
             assert_eq!(g.best_scheme(1).unwrap().rank(), g.best_scheme(0).unwrap().rank());
         }
-        // v23: F5 supports full projective matching (u ~ +-2u) and group reductions (flags bit 1, e.g. 4075).
+        // v23/v24: F5 supports full projective matching (u ~ +-2u) and group reductions (flags bit 1; 3947 = tempered, no density heating).
         let start = Scheme::naive_in(Format::new(3, 3, 3).unwrap(), Ring::F5);
-        let mut g = GpuSearch::new(&start, GpuParams { walks: 64, flags: 4075, slack: 4, ..params(0, 500, 0) }).unwrap();
+        let mut g = GpuSearch::new(&start, GpuParams { walks: 64, flags: 3947, slack: 4, ..params(0, 500, 0) }).unwrap();
         let r = g.step(600_000).unwrap();
         assert!(r.counters.flips > 0, "F5+groups: expected flips");
         assert!(r.counters.groups > 0, "F5+groups: expected group reductions");
@@ -614,5 +638,35 @@ mod tests {
             g.copy_walks(&[(1, 0)]).unwrap();
             assert_eq!(g.best_scheme(1).unwrap().rank(), g.best_scheme(0).unwrap().rank());
         }
+    }
+
+    #[test]
+    fn gpu_anchor_drift_and_multi_start() {
+        use std::collections::HashSet;
+        // 1) Multi-start initializes distinct walks from distinct schemes (different ranks & fingerprints).
+        let f = Format::new(3, 3, 3).unwrap();
+        let naive_f3 = Scheme::naive_in(f, Ring::F3);
+        let mut g0 = GpuSearch::new(&naive_f3, GpuParams { walks: 32, flags: 4075, slack: 4, ..params(23, 500, 0) }).unwrap();
+        let bw = g0.step(80_000).unwrap().best_walk;
+        let r23 = g0.best_scheme(bw).unwrap();
+        assert!(r23.rank() < naive_f3.rank());
+        let mut gm = GpuSearch::new_multi(&[naive_f3.clone(), r23.clone()], GpuParams { walks: 16, flags: 4075 | 131072, slack: 4, ..params(0, 500, 0) }).unwrap();
+        let br0 = gm.best_ranks().unwrap();
+        assert_eq!(br0[0] as usize, naive_f3.rank());
+        assert_eq!(br0[1] as usize, r23.rank());
+        gm.step(20_000).unwrap();
+        for s in gm.all_schemes(true).unwrap() {
+            s.verify().unwrap();
+        }
+        // 2) kAnchorDrift (bit 17 = 131072) drifts best_terms across the equal-rank level set instead of staying frozen at S_0.
+        let s0_fp = r23.fingerprint();
+        let mut gd = GpuSearch::new(&r23, GpuParams { walks: 32, flags: 4075 | 131072, slack: 4, ..params(0, 500, 0) }).unwrap();
+        gd.step(40_000).unwrap();
+        let drifted: HashSet<u64> = gd.all_schemes(true).unwrap().into_iter().map(|s| {
+            s.verify().unwrap();
+            assert!(s.rank() <= r23.rank());
+            s.fingerprint()
+        }).collect();
+        assert!(drifted.len() > 1 || !drifted.contains(&s0_fp), "expected kAnchorDrift to diversify best_terms beyond single seed");
     }
 }
