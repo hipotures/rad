@@ -13,17 +13,34 @@
 use crate::rng::Rng;
 use crate::scheme::{Ring, Scheme, zt};
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct F3LiftResult {
     pub exact_zt: bool,
     pub supp_mod9: bool,
     pub full_mod9: bool,
     pub lifted_steps: u32,
+    pub step2_obs: usize,
     pub max_den: i64,
     pub recon_fails: usize,
     pub verify_failed: bool,
     /// Exact verified rational decomposition `terms[t][mode][entry] = (num, den)` with `den > 0`.
     pub rational: Option<Vec<[Vec<(i64, i64)>; 3]>>,
+}
+
+impl Default for F3LiftResult {
+    fn default() -> Self {
+        Self {
+            exact_zt: false,
+            supp_mod9: false,
+            full_mod9: false,
+            lifted_steps: 0,
+            step2_obs: usize::MAX,
+            max_den: 0,
+            recon_fails: 0,
+            verify_failed: false,
+            rational: None,
+        }
+    }
 }
 
 fn gcd_i128(mut a: i128, mut b: i128) -> i128 {
@@ -35,6 +52,42 @@ fn gcd_i128(mut a: i128, mut b: i128) -> i128 {
         b = t;
     }
     a
+}
+
+/// Modular inverse of `a` modulo `m` (assuming `gcd(a, m) == 1`, `m > 1`).
+fn inv_mod_i128(a: i128, m: i128) -> Option<i128> {
+    let (mut t, mut new_t) = (0i128, 1i128);
+    let (mut r, mut new_r) = (m, a.rem_euclid(m));
+    while new_r != 0 {
+        let q = r / new_r;
+        (t, new_t) = (new_t, t - q * new_t);
+        (r, new_r) = (new_r, r - q * new_r);
+    }
+    if r != 1 {
+        return None;
+    }
+    Some(t.rem_euclid(m))
+}
+
+/// Exact p-adic representation of `num / den` modulo `m_full`, balanced in `[-m_full/2, m_full/2]`.
+fn rat_mod_padic(num: i128, den: i128, m_full: i128) -> Option<i128> {
+    let inv = inv_mod_i128(den, m_full)?;
+    Some(balanced(num.rem_euclid(m_full) * inv, m_full))
+}
+
+/// Decode a `mod p^2` residue into its smallest congruent rational `num / den` (`|num|, den <= sqrt(p^2/2)`)
+/// and return its exact p-adic expansion modulo `m_full`.
+/// For p=5 (mod 25): uniquely decodes 0, ±1, ±2, ±3, ±1/2, ±1/3, ±2/3, ±3/2.
+/// For p=3 (mod 9): uniquely decodes 0, ±1, ±2, ±1/2.
+fn decode_p2_to_padic(v_p2: i128, p2: i128, pr: i128, m_full: i128) -> i128 {
+    if let Some((num, den)) = rat_recon(v_p2, p2) {
+        if (den as i128) % pr != 0 {
+            if let Some(val) = rat_mod_padic(num as i128, den as i128, m_full) {
+                return val;
+            }
+        }
+    }
+    balanced(v_p2, p2)
 }
 
 fn rat_add(a: (i128, i128), b: (i128, i128)) -> Option<(i128, i128)> {
@@ -180,7 +233,20 @@ pub fn verify_rational(s: &Scheme, q: &[[Vec<(i64, i64)>; 3]]) -> bool {
             }
         }
     }
-    (0..m).all(|pos| sums[pos].1 == 1 && sums[pos].0 == targets[pos])
+    let mut bad = 0usize;
+    let mut sample = Vec::new();
+    for pos in 0..m {
+        if !(sums[pos].1 == 1 && sums[pos].0 == targets[pos]) {
+            bad += 1;
+            if sample.len() < 5 {
+                sample.push((pos, sums[pos], targets[pos]));
+            }
+        }
+    }
+    if bad > 0 && std::env::var_os("FMM_LIFT_DEBUG").is_some() {
+        eprintln!("lift-debug: verify_rational failed: {bad} / {m} mismatches, sample={sample:?}");
+    }
+    bad == 0
 }
 
 /// Fast exact-Z check + sparse support-preserving 3-adic Hensel lift, with automatic fallback to
@@ -204,6 +270,8 @@ pub fn f3_support_lift_attempts(s: &Scheme, attempts: u32) -> F3LiftResult {
         }
         if alt.lifted_steps > best.lifted_steps {
             best = alt;
+        } else {
+            best.step2_obs = best.step2_obs.min(alt.step2_obs);
         }
     }
     // Full-Jacobian fallback: bounded by variable count so large n=9..10 schemes stay light on RAM.
@@ -215,6 +283,7 @@ pub fn f3_support_lift_attempts(s: &Scheme, attempts: u32) -> F3LiftResult {
         if full.rational.is_some() {
             return full;
         }
+        best.step2_obs = best.step2_obs.min(full.step2_obs);
         if full.full_mod9 {
             best.full_mod9 = true;
             if full.lifted_steps > best.lifted_steps {
@@ -228,6 +297,7 @@ pub fn f3_support_lift_attempts(s: &Scheme, attempts: u32) -> F3LiftResult {
                 if full_alt.rational.is_some() {
                     return full_alt;
                 }
+                best.step2_obs = best.step2_obs.min(full_alt.step2_obs);
             }
         }
     }
@@ -339,6 +409,7 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
         out.supp_mod9 = true;
         out.full_mod9 = true;
         out.lifted_steps = 20;
+        out.step2_obs = 0;
         out.max_den = 1;
         let dims = s.fmt.dims();
         let mut q = Vec::with_capacity(s.rank());
@@ -673,6 +744,10 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
         }
     }
 
+    // Back-substitution requires descending pivot-column order (each pivot row's tail only has c > lead).
+    // Insertion order is by row weight, NOT column order!
+    pivot_order.sort_unstable_by_key(|&(col, _)| col);
+
     if support_only {
         out.supp_mod9 = true;
     } else {
@@ -693,14 +768,94 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
     let (a_init, b_init, c_init, sum_init) = (a.clone(), b.clone(), c.clone(), sum.clone());
     let mut rng = Rng::new(s.fingerprint() ^ 0xf3f3_0000);
     let mut best_recon_fails = usize::MAX;
+    // 3^24 = 282_429_536_481, 5^16 = 152_587_890_625 (balanced |v| <= 1.41e11, safe in i128)
+    let max_steps: u32 = if pr == 3 { 23 } else { 15 };
+    let m_full: i128 = pi.pow(max_steps + 1);
+    let p2: i128 = pi * pi;
+    let padic_half = rat_mod_padic(1, 2, m_full).unwrap();
+    let padic_third = if pr == 5 { rat_mod_padic(1, 3, m_full).unwrap() } else { 0 };
+    let init_val_of = |col: usize| -> i128 {
+        let (mode, entry, tt) = vars[col];
+        match mode {
+            0 => a_init[entry * r + tt],
+            1 => b_init[entry * r + tt],
+            _ => c_init[entry * r + tt],
+        }
+    };
 
-    // v19 (D003) free-digit search: the step-2 obstruction is quadratic in the step-1 free digits z
-    // (the step-1 correction enters F at p^2), and with z = 0 only a few rows are usually violated.
-    // FMM_LIFT_SEARCH=<evals> runs a first-improvement local search over z in F_p^free minimizing the
-    // number of violated step-2 rows (zero-Jacobian rows + dependent rows); a z with 0 violations is
-    // used as the free digits of attempt 1.
+    // v20 (Architect R&D): build exact p-adic rational targets (mod p^(max_steps+1)) for free columns,
+    // so every step 1..=max_steps pins free variables to a genuine rational slice (e.g. Z[1/2], Z[1/3], Z)
+    // instead of forcing dv[f]=0 at step>=2 (which destroyed +-1/2 and +-1/3 lifts into irrational p-adic branches!).
+    let make_slice_targets = |kind: u32, rng: &mut Rng| -> Vec<i128> {
+        free_cols
+            .iter()
+            .map(|&f| {
+                let v0 = init_val_of(f);
+                if v0 == 0 {
+                    return 0i128;
+                }
+                match (pr, kind) {
+                    (_, 0) => v0, // integer slice (Z_T / Z)
+                    (5, 1) => match v0 {
+                        // Z[1/2] slice mod 5: +2 == -1/2, -2 == +1/2, +-1 stay +-1
+                        2 => -padic_half,
+                        -2 => padic_half,
+                        _ => v0,
+                    },
+                    (5, 2) => match v0 {
+                        // Z[1/3] slice mod 5: +2 == +1/3, -2 == -1/3, +-1 stay +-1
+                        2 => padic_third,
+                        -2 => -padic_third,
+                        _ => v0,
+                    },
+                    (3, 1) => match v0 {
+                        // Z[1/2] slice mod 3: +1 == -1/2 (if flipped), -1 == +1/2
+                        1 => -padic_half,
+                        -1 => padic_half,
+                        _ => v0,
+                    },
+                    (5, _) => {
+                        if !rng.coin() {
+                            v0
+                        } else {
+                            match v0 {
+                                2 => match rng.below(3) {
+                                    0 => -padic_half,
+                                    1 => padic_third,
+                                    _ => 2,
+                                },
+                                -2 => match rng.below(3) {
+                                    0 => padic_half,
+                                    1 => -padic_third,
+                                    _ => -2,
+                                },
+                                1 => if rng.coin() { 1 } else { -4 },
+                                -1 => if rng.coin() { -1 } else { 4 },
+                                _ => v0,
+                            }
+                        }
+                    }
+                    (_, _) => {
+                        if !rng.coin() {
+                            v0
+                        } else {
+                            match v0 {
+                                1 => if rng.coin() { -padic_half } else { -2 },
+                                -1 => if rng.coin() { padic_half } else { 2 },
+                                _ => v0,
+                            }
+                        }
+                    }
+                }
+            })
+            .collect()
+    };
+
+    // v19/v20 free-digit search: the step-2 obstruction is quadratic in the step-1 free digits z.
+    // FMM_LIFT_SEARCH=<evals> (or automatic small search when enabled) minimizes violated step-2 rows,
+    // and then decodes each free variable's mod p^2 value into its exact congruent rational target mod p^(max_steps+1)!
     let search_budget: usize = std::env::var("FMM_LIFT_SEARCH").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
-    let mut searched: Option<Vec<u8>> = None;
+    let mut searched_targets: Option<Vec<i128>> = None;
     if search_budget > 0 && !free_cols.is_empty() {
         // Step-1 right-hand side (independent of z).
         let mut rhs1 = vec![0u8; nrows];
@@ -722,7 +877,6 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
             }
         };
         replay(&mut rhs1);
-        let p2 = pi * pi;
         let bad_of = |z: &[u8]| -> usize {
             let mut dv = vec![0u8; n];
             for (&f, &dg) in free_cols.iter().zip(z) {
@@ -762,9 +916,24 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
             bad
         };
         let nf = free_cols.len();
+        // Start from the best of integer (0), Z[1/2] (1), and Z[1/3] (2) slices!
         let mut z = vec![0u8; nf];
         let mut cur = bad_of(&z);
         let mut evals = 1usize;
+        for init_kind in 1..=(if pr == 5 { 2 } else { 1 }) {
+            let tgts = make_slice_targets(init_kind, &mut rng);
+            let z_try: Vec<u8> = free_cols
+                .iter()
+                .zip(&tgts)
+                .map(|(&f, &tg)| (((tg - init_val_of(f)).rem_euclid(p2) / pi) % pi) as u8)
+                .collect();
+            let b = bad_of(&z_try);
+            evals += 1;
+            if b < cur {
+                cur = b;
+                z = z_try;
+            }
+        }
         let mut srng = Rng::new(s.fingerprint() ^ 0x5ea7_c4);
         'search: while cur > 0 && evals < search_budget {
             let mut improved = false;
@@ -801,69 +970,50 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
             eprintln!("lift-debug: free-digit search ({} free, support_only={support_only}): {evals} evals, {cur} violated step-2 rows left", nf);
         }
         if cur == 0 {
-            searched = Some(z);
+            let decoded: Vec<i128> = free_cols
+                .iter()
+                .zip(&z)
+                .map(|(&f, &dg)| {
+                    let d = if dg as i128 * 2 < pi { dg as i128 } else { dg as i128 - pi };
+                    let v_p2 = (init_val_of(f) + pi * d).rem_euclid(p2);
+                    decode_p2_to_padic(v_p2, p2, pi, m_full)
+                })
+                .collect();
+            searched_targets = Some(decoded);
         }
     }
-    'att: for attempt in 0..attempts.max(1) {
+    let min_attempts = if pr == 5 { 3 } else { 2 };
+    let total_attempts = attempts.max(min_attempts) + u32::from(searched_targets.is_some());
+    'att: for attempt in 0..total_attempts {
         if attempt > 0 {
             a.copy_from_slice(&a_init);
             b.copy_from_slice(&b_init);
             c.copy_from_slice(&c_init);
             sum.copy_from_slice(&sum_init);
         }
-        let free_digit: Vec<u8> = if attempt == 1 && searched.is_some() {
-            searched.clone().unwrap()
-        } else { free_cols
-            .iter()
-            .map(|&f| {
-                if attempt == 0 || !rng.coin() {
-                    return 0u8;
-                }
-                let (mode, entry, tt) = vars[f];
-                let v0 = match mode {
-                    0 => a_init[entry * r + tt],
-                    1 => b_init[entry * r + tt],
-                    _ => c_init[entry * r + tt],
-                };
-                if pr == 3 {
-                    // v0 = 1 -> target -2 (digit -1, encoded 2); v0 = -1 -> target 2 (digit +1); v0 = 0 -> 0
-                    match v0.rem_euclid(3) {
-                        1 => 2u8,
-                        2 => 1u8,
-                        _ => 0u8,
-                    }
-                } else if v0 == 0 {
-                    0u8
-                } else if rng.coin() {
-                    1u8 // target v0 + p
-                } else {
-                    pr - 1 // target v0 - p
-                }
-            })
-            .collect() };
+        let free_target: Vec<i128> = if attempt == 0 && searched_targets.is_some() {
+            searched_targets.clone().unwrap()
+        } else {
+            let kind = if searched_targets.is_some() { attempt - 1 } else { attempt };
+            make_slice_targets(kind, &mut rng)
+        };
         // Hensel lift mod p -> p^k using sparse forward tape + back-substitution.
         let mut modulus: i128 = pi;
-        // 3^24 = 282_429_536_481, 5^16 = 152_587_890_625 (balanced |v| <= 1.41e11, safe in i128)
-        let max_steps: u32 = if pr == 3 { 23 } else { 15 };
         let mut rhs = vec![0u8; nrows];
         let mut dv = vec![0u8; n];
 
         for step in 1..=max_steps {
             if step > 1 {
                 compute_residual_term_first(r, da, db, dc, &a, &b, &c, &targets, &mut sum, &mut ia, &mut ib, &mut ic);
+                debug_assert!(sum.iter().all(|&v| v % modulus == 0), "residual not divisible by modulus at step {step}");
             }
             // Early stop if exact Z already reached!
             if sum.iter().all(|&v| v == 0) {
                 out.lifted_steps = max_steps;
+                out.step2_obs = 0;
                 break;
             }
-            if zero_pos.iter().any(|&pos| (-(sum[pos] / modulus)).rem_euclid(pi) != 0) {
-                if std::env::var_os("FMM_LIFT_DEBUG").is_some() {
-                    let bad = zero_pos.iter().filter(|&&pos| (-(sum[pos] / modulus)).rem_euclid(pi) != 0).count();
-                    eprintln!("lift-debug: attempt {attempt} step {step}: {bad} of {} zero-Jacobian rows inconsistent (support_only={support_only}, free={}, checks={})", zero_pos.len(), free_cols.len(), check_rows.len());
-                }
-                continue 'att;
-            }
+            let z_bad = zero_pos.iter().filter(|&&pos| (-(sum[pos] / modulus)).rem_euclid(pi) != 0).count();
             for (row_id, &pos) in active_pos.iter().enumerate() {
                 rhs[row_id] = (-(sum[pos] / modulus)).rem_euclid(pi) as u8;
             }
@@ -879,18 +1029,30 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
                     if v != 0 { rhs[dst] = sub_mod(rhs[dst], mul_mod(f, v, pr), pr); }
                 }
             }
-            if check_rows.iter().any(|&id| rhs[id] != 0) {
+            let d_bad = check_rows.iter().filter(|&&id| rhs[id] != 0).count();
+            if z_bad + d_bad > 0 {
+                if step == 2 {
+                    out.step2_obs = out.step2_obs.min(z_bad + d_bad);
+                }
                 if std::env::var_os("FMM_LIFT_DEBUG").is_some() {
-                    let bad = check_rows.iter().filter(|&&id| rhs[id] != 0).count();
-                    eprintln!("lift-debug: attempt {attempt} step {step}: {bad} of {} dependent rows inconsistent (support_only={support_only}, free={}, zero_rows={})", check_rows.len(), free_cols.len(), zero_pos.len());
+                    eprintln!("lift-debug: attempt {attempt} step {step}: {z_bad} zero + {d_bad} dep rows inconsistent (support_only={support_only}, free={})", free_cols.len());
                 }
                 continue 'att;
             }
+            if step == 2 {
+                out.step2_obs = 0;
+            }
+            let next_mod = modulus * pi;
             dv.fill(0);
-            if step == 1 {
-                for (&f, &dg) in free_cols.iter().zip(&free_digit) {
-                    dv[f] = dg;
-                }
+            for (&f, &tgt) in free_cols.iter().zip(&free_target) {
+                let (mode, entry, tt) = vars[f];
+                let cur_v = match mode {
+                    0 => a[entry * r + tt],
+                    1 => b[entry * r + tt],
+                    _ => c[entry * r + tt],
+                };
+                let diff = (tgt - cur_v).rem_euclid(next_mod);
+                dv[f] = ((diff / modulus) % pi) as u8;
             }
             for &(pcol, row_id) in pivot_order.iter().rev() {
                 let mut v = rhs[row_id];
@@ -904,8 +1066,7 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
                 }
                 dv[pcol] = v;
             }
-            let next_mod = modulus * pi;
-            for pcol in pivot_order.iter().map(|&(pc, _)| pc).chain(if step == 1 { free_cols.clone() } else { Vec::new() }) {
+            for pcol in 0..n {
                 let dg = dv[pcol];
                 if dg == 0 {
                     continue;
@@ -958,7 +1119,11 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
                 q_terms.push([va, vb, vc]);
             }
             best_recon_fails = best_recon_fails.min(recon_fails);
-            let _ = attempt;
+            if std::env::var_os("FMM_LIFT_DEBUG").is_some() {
+                eprintln!(
+                    "lift-debug: attempt {attempt} recon_mod={recon_mod} recon_fails={recon_fails} max_den={max_den}"
+                );
+            }
             if recon_fails == 0 {
                 if verify_rational(s, &q_terms) {
                     out.recon_fails = 0;
@@ -1104,5 +1269,36 @@ mod tests {
         let rf = f3_full_lift(&s);
         assert!(rf.full_mod9);
         assert!(rf.rational.is_some(), "full-Jacobian 3-adic lift failed on dyadic <2,2,2>");
+    }
+
+    #[test]
+    fn pivot_order_sorted_and_f5_dyadic_lifts() {
+        // Construct a <2,2,2> Z[1/2] scheme whose mod-5 image has +-2 entries (representing +-1/2)
+        // and whose lightest-first rows produce out-of-column-order pivots; must lift cleanly mod 5 and mod 3.
+        let m = |v: &[usize]| v.iter().fold(0u64, |a, &i| a | 1u64 << i);
+        let z = |p: &[usize], n: &[usize]| (m(p), m(n));
+        let pairs = vec![
+            [z(&[0, 1], &[]), z(&[0, 2], &[]), z(&[], &[0])],
+            [z(&[0], &[1]), z(&[0], &[2]), z(&[], &[0])],
+            [z(&[0], &[]), z(&[1], &[]), z(&[1], &[])],
+            [z(&[1], &[]), z(&[3], &[]), z(&[1], &[])],
+            [z(&[2], &[]), z(&[0], &[]), z(&[2], &[])],
+            [z(&[3], &[]), z(&[2], &[]), z(&[2], &[])],
+            [z(&[2], &[]), z(&[1], &[]), z(&[3], &[])],
+            [z(&[3], &[]), z(&[3], &[]), z(&[3], &[])],
+        ];
+        // Mod 5: 1/2 = -2 (neg + two), so the first two terms carry +-1/2 on C[0].
+        let terms: Vec<[u64; 3]> = pairs.iter().map(|t| [t[0].0, t[1].0, t[2].0]).collect();
+        let neg: Vec<[u64; 3]> = pairs.iter().map(|t| [t[0].1, t[1].1, t[2].1]).collect();
+        let mut two = vec![[0u64; 3]; pairs.len()];
+        two[0][2] = 1;
+        two[1][2] = 1;
+        // Scale term 0 A by 2 and C by 3=-2 (so 2*3=1 mod 5 -> -1/2 * 2 * 3 = 1/2 mod 5 -> -2).
+        let s5 = Scheme { fmt: Format::new(2, 2, 2).unwrap(), ring: Ring::F5, terms, neg, two };
+        s5.verify().unwrap();
+        let r5 = f3_support_lift_attempts(&s5, 3);
+        assert!(r5.rational.is_some(), "expected exact Q lift of dyadic <2,2,2> mod 5: {r5:?}");
+        assert_eq!(r5.step2_obs, 0);
+        assert!(r5.max_den <= 4);
     }
 }

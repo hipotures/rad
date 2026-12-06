@@ -32,7 +32,7 @@ ROOT = Path(__file__).resolve().parent.parent
 CATALOG_PATH = ROOT / "rank-catalog.json"
 RESULTS_DIR = ROOT / "runs/20261129T1003Z-structured-formats-n6/results"
 CYCLES_JSONL = ROOT / "collab/cycles.jsonl"
-DEFAULT_FMM = ROOT / "work/builds/cargo-v19.1/release/fmm"
+DEFAULT_FMM = ROOT / "work/builds/cargo-v20/release/fmm"
 
 RING_PRIO = {"Z_T": 0, "Z": 1, "Z[1/2]": 2, "Z[1/3]": 3}
 
@@ -150,6 +150,7 @@ def lift_wall_stats(run_dir: Path) -> dict[str, dict]:
         hensel = Counter()
         min_r = None
         min_mod4_r = None
+        min_obs = None
         lifted = 0
         with jl.open(encoding="utf-8", errors="ignore") as f:
             for line in f:
@@ -161,16 +162,25 @@ def lift_wall_stats(run_dir: Path) -> dict[str, dict]:
                 if isinstance(rk, int):
                     if min_r is None or rk < min_r:
                         min_r = rk
-                    if obj.get("general_mod4") and (min_mod4_r is None or rk < min_mod4_r):
+                    if (obj.get("general_mod4") or obj.get("supp_mod9") or obj.get("full_mod9")) and (
+                        min_mod4_r is None or rk < min_mod4_r
+                    ):
                         min_mod4_r = rk
+                for ok_key in ("obs", "step2_obs"):
+                    ov = obj.get(ok_key)
+                    if isinstance(ov, int) and ov >= 0 and (min_obs is None or ov < min_obs):
+                        min_obs = ov
                 if obj.get("lifted"):
                     lifted += 1
                 else:
-                    h = obj.get("hensel") or "fail"
-                    hensel[h] += 1
+                    h = obj.get("hensel")
+                    if not h and obj.get("ring") in ("F3", "F5"):
+                        h = f"steps={obj.get('lifted_steps', 0)}"
+                    hensel[h or "fail"] += 1
         out[jdir.name] = {
             "min_r": min_r,
             "min_mod4_r": min_mod4_r,
+            "min_obs": min_obs,
             "lifted": lifted,
             "walls": dict(hensel.most_common(2)),
         }
@@ -258,7 +268,9 @@ def cmd_summary(args: argparse.Namespace) -> int:
             top_fail = ",".join(f"{k}:{v}" for k, v in st.get("walls", {}).items())
             m4r = st.get("min_mod4_r")
             m4r_str = f" mod4_r={m4r}" if m4r is not None else ""
-            w = f"min_r={st.get('min_r')}{m4r_str} walls=[{top_fail}]" if st else ""
+            mobs = st.get("min_obs")
+            mobs_str = f" min_obs={mobs}" if mobs is not None else ""
+            w = f"min_r={st.get('min_r')}{m4r_str}{mobs_str} walls=[{top_fail}]" if st else ""
             print(f"  {jid:22s} {fmt:4s} {sr}->{br} | {m4}/{t4}/{lf} | {w}")
     return 0
 

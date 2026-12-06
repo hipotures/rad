@@ -167,9 +167,10 @@ impl Harvester {
                                 )
                                 .unwrap_or_else(|e| die(e.to_string()));
                             }
+                            let obs_i64 = if r.step2_obs == usize::MAX { -1 } else { r.step2_obs as i64 };
                             let line = format!(
-                                "{{\"t\":{t:.3},\"fingerprint\":\"{fp:016x}\",\"ring\":\"F3\",\"rank\":{},\"supp_mod9\":{},\"full_mod9\":{},\"lifted_steps\":{},\"exact_zt\":{},\"lifted\":{},\"max_den\":{},\"lift_ms\":{:.1}}}\n",
-                                s.rank(), r.supp_mod9, r.full_mod9, r.lifted_steps, r.exact_zt, r.rational.is_some(), r.max_den,
+                                "{{\"t\":{t:.3},\"fingerprint\":\"{fp:016x}\",\"ring\":\"{}\",\"rank\":{},\"supp_mod9\":{},\"full_mod9\":{},\"lifted_steps\":{},\"step2_obs\":{obs_i64},\"exact_zt\":{},\"lifted\":{},\"max_den\":{},\"lift_ms\":{:.1}}}\n",
+                                s.ring.name(), s.rank(), r.supp_mod9, r.full_mod9, r.lifted_steps, r.exact_zt, r.rational.is_some(), r.max_den,
                                 t1.elapsed().as_secs_f64() * 1e3
                             );
                             {
@@ -197,18 +198,23 @@ impl Harvester {
                             let mut s2 = s.clone();
                             s2.fmt = tgt_fmt;
                             let name2 = format!("{tgt_fmt}_r{}_{fp:016x}", s2.rank());
-                            let (gen4, r, hj) = if ternary_only {
+                            let (gen4, r, hj, obs_i64) = if ternary_only {
                                 let r = fmm::lift::ternary_lift(&s2, budget, fp);
-                                let hj = if r.mod4_consistent && r.lifted.is_none() && s2.rank() <= hensel_rank {
-                                    let h = hensel_json(&s2, Some(&dir.join("lifted")), &name2, true, hensel_attempts);
+                                let (hj, obs_i64) = if r.mod4_consistent && r.lifted.is_none() && s2.rank() <= hensel_rank {
+                                    let out = fmm::lift::hensel_support_rational(&s2, hensel_attempts, fp);
+                                    let obs = match &out {
+                                        fmm::lift::HenselOutcome::Stuck { obs, .. } => *obs as i64,
+                                        _ => 0,
+                                    };
+                                    let h = hensel_outcome_json(&s2, out, Some(&dir.join("lifted")), &name2);
                                     if h.starts_with("\"lifted") {
                                         eprintln!("[{t:9.3}s] RATIONAL LIFT (support): {name2} {h}");
                                     }
-                                    h
+                                    (h, obs)
                                 } else {
-                                    "null".into()
+                                    ("null".into(), -1)
                                 };
-                                (r.mod4_consistent, r, hj)
+                                (r.mod4_consistent, r, hj, obs_i64)
                             } else {
                                 // v18: the fast early-exit general mod-4 test (2R-gauged) filters first: almost all
                                 // harvested schemes fail it, and a full factorization per failure halved the lift
@@ -224,7 +230,7 @@ impl Harvester {
                                 // A ternary lift is a special 2-adic lift (d = sign bits on the support, 0
                                 // elsewhere), so failing the general mod-4 test rules it out as well.
                                 let r = if gen4 { fmm::lift::ternary_lift(&s2, budget, fp) } else { fmm::lift::LiftReport::default() };
-                                let hj = match full {
+                                let (hj, obs_i64) = match full {
                                     Some(h) if gen4 => {
                                         // The support-preserving lift (small denominators) is only tried when the
                                         // support mod-4 test passed; otherwise the full-Jacobian outcome stands.
@@ -236,15 +242,19 @@ impl Harvester {
                                         } else {
                                             h
                                         };
+                                        let obs = match &h {
+                                            fmm::lift::HenselOutcome::Stuck { obs, .. } => *obs as i64,
+                                            _ => 0,
+                                        };
                                         let h = hensel_outcome_json(&s2, h, Some(&dir.join("lifted")), &name2);
                                         if h.starts_with("\"lifted") {
                                             eprintln!("[{t:9.3}s] RATIONAL LIFT: {name2} {h}");
                                         }
-                                        h
+                                        (h, obs)
                                     }
-                                    _ => "null".into(),
+                                    _ => ("null".into(), -1),
                                 };
-                                (gen4, r, hj)
+                                (gen4, r, hj, obs_i64)
                             };
                             if r.mod4_consistent || gen4 {
                                 std::fs::write(dir.join("mod4").join(format!("{name2}.scheme.txt")), s2.to_text(&name2, "fmm gpu harvest"))
@@ -256,7 +266,7 @@ impl Harvester {
                                     .unwrap_or_else(|e| die(e.to_string()));
                             }
                             let line = format!(
-                                "{{\"t\":{t:.3},\"format\":\"{tgt_fmt}\",\"fingerprint\":\"{fp:016x}\",\"rank\":{},\"general_mod4\":{gen4},\"hensel\":{hj},\"ternary_mod4\":{},\"vars\":{},\"dim\":{},\"hard_positions\":{},\"best_violations\":{},\"exhaustive\":{},\"lifted\":{},\"lift_ms\":{:.1}}}\n",
+                                "{{\"t\":{t:.3},\"format\":\"{tgt_fmt}\",\"fingerprint\":\"{fp:016x}\",\"rank\":{},\"general_mod4\":{gen4},\"hensel\":{hj},\"obs\":{obs_i64},\"ternary_mod4\":{},\"vars\":{},\"dim\":{},\"hard_positions\":{},\"best_violations\":{},\"exhaustive\":{},\"lifted\":{},\"lift_ms\":{:.1}}}\n",
                                 s2.rank(), r.mod4_consistent, r.vars, r.dim, r.hard_positions,
                                 if r.mod4_consistent { r.best_violations as i64 } else { -1 }, r.exhaustive, r.lifted.is_some(),
                                 t_tgt.elapsed().as_secs_f64() * 1e3
@@ -352,7 +362,7 @@ fn hensel_json(s: &Scheme, dir: Option<&std::path::Path>, name: &str, support_on
 fn hensel_outcome_json(s: &Scheme, out: fmm::lift::HenselOutcome, dir: Option<&std::path::Path>, name: &str) -> String {
     use fmm::lift::HenselOutcome::*;
     match out {
-        Stuck { step } => format!("\"stuck_step_{step}\""),
+        Stuck { step, .. } => format!("\"stuck_step_{step}\""),
         NoReconstruction => "\"no_reconstruction\"".into(),
         NotExact => "\"not_exact\"".into(),
         Lifted { den, terms } => {
@@ -629,7 +639,7 @@ fn main() {
                 let t0 = Instant::now();
                 let (out, d) = fmm::lift::hensel_quad_lift(&s, support, max_free, steps, tries, seed ^ s.fingerprint());
                 let status = match &out {
-                    fmm::lift::HenselOutcome::Stuck { step } => format!("stuck_step_{step}"),
+                    fmm::lift::HenselOutcome::Stuck { step, .. } => format!("stuck_step_{step}"),
                     fmm::lift::HenselOutcome::NoReconstruction => "no_reconstruction".into(),
                     fmm::lift::HenselOutcome::NotExact => "not_exact".into(),
                     fmm::lift::HenselOutcome::Lifted { den, terms } => {
@@ -678,8 +688,9 @@ fn main() {
                     let txt = fmm::f3lift::format_rational_scheme(&s, q, &name);
                     std::fs::write(format!("{dir}/{name}.txt"), txt).unwrap_or_else(|e| die(e.to_string()));
                 }
+                let obs_i64 = if res.step2_obs == usize::MAX { -1 } else { res.step2_obs as i64 };
                 println!(
-                    "{{\"file\":\"{f}\",\"format\":\"{}\",\"rank\":{},\"supp_mod9\":{},\"full_mod9\":{},\"lifted_steps\":{},\"exact_zt\":{},\"lifted\":{},\"max_den\":{},\"recon_fails\":{},\"verify_failed\":{},\"seconds\":{:.3}}}",
+                    "{{\"file\":\"{f}\",\"format\":\"{}\",\"rank\":{},\"supp_mod9\":{},\"full_mod9\":{},\"lifted_steps\":{},\"step2_obs\":{obs_i64},\"exact_zt\":{},\"lifted\":{},\"max_den\":{},\"recon_fails\":{},\"verify_failed\":{},\"seconds\":{:.3}}}",
                     s.fmt, s.rank(), res.supp_mod9, res.full_mod9, res.lifted_steps, res.exact_zt, res.rational.is_some(), res.max_den, res.recon_fails, res.verify_failed, t0.elapsed().as_secs_f64()
                 );
             }

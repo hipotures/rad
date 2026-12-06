@@ -489,9 +489,8 @@ pub fn general_mod4(s: &Scheme) -> bool {
 /// Result of [`hensel_rational`] / [`hensel_support_rational`].
 #[derive(Debug, Clone)]
 pub enum HenselOutcome {
-    /// The linear system of step `k` (lifting mod 2^k to mod 2^(k+1)) had no solution with the
-    /// free variables of every earlier step set to zero.
-    Stuck { step: u32 },
+    /// The linear system of step `k` (lifting mod 2^k to mod 2^(k+1)) had `obs` violated rows.
+    Stuck { step: u32, obs: usize },
     /// Lifted to mod 2^64 but some coordinate has no rational reconstruction with |p|, q < 2^31.
     NoReconstruction,
     /// Reconstructed, but the rational scheme fails the exact check (e.g. a wrong reconstruction).
@@ -519,7 +518,7 @@ pub fn hensel_support_rational(s: &Scheme, attempts: u32, seed: u64) -> HenselOu
 /// Returns `(general_mod4, outcome)`.
 pub fn general_mod4_and_hensel(s: &Scheme, attempts: u32, seed: u64) -> (bool, HenselOutcome) {
     let out = hensel_lift_core(s, false, attempts, seed);
-    let gen4 = !matches!(out, HenselOutcome::Stuck { step: 1 });
+    let gen4 = !matches!(out, HenselOutcome::Stuck { step: 1, .. });
     (gen4, out)
 }
 
@@ -822,7 +821,7 @@ fn hensel_lift_core(s: &Scheme, support_only: bool, attempts: u32, seed: u64) ->
         }
         if attempt == 0 {
             match out {
-                HenselOutcome::Stuck { step } if step <= HENSEL_EARLY_STUCK => return out,
+                HenselOutcome::Stuck { step, .. } if step <= HENSEL_EARLY_STUCK => return out,
                 HenselOutcome::NoReconstruction | HenselOutcome::NotExact => {
                     budget = budget.max(HENSEL_ESCALATE_ATTEMPTS)
                 }
@@ -957,7 +956,7 @@ fn hensel_attempt(
                     free.len()
                 );
             }
-            return HenselOutcome::Stuck { step: k };
+            return HenselOutcome::Stuck { step: k, obs: zero_bad + dep_bad };
         }
         d.fill(false);
         d_bits.fill(0);
@@ -1598,7 +1597,7 @@ pub fn hensel_quad_lift(
             HenselOutcome::Lifted { .. } => 1000,
             HenselOutcome::NotExact => 500,
             HenselOutcome::NoReconstruction => 400,
-            HenselOutcome::Stuck { step } => *step,
+            HenselOutcome::Stuck { step, .. } => *step,
         }
     };
     let mut free_target = vec![0u64; n];
@@ -1656,14 +1655,9 @@ pub fn hensel_quad_lift(
             if all_zero {
                 break;
             }
-            for &pos in &zero_pos {
-                let diff = (targets[pos] as i64 as u64).wrapping_sub(sum_prev[pos]);
-                if (diff >> k) & 1 == 1 {
-                    stuck_out = Some(HenselOutcome::Stuck { step: k });
-                    break;
-                }
-            }
-            if stuck_out.is_some() {
+            let z_bad = zero_pos.iter().filter(|&&pos| (((targets[pos] as i64 as u64).wrapping_sub(sum_prev[pos])) >> k) & 1 == 1).count();
+            if z_bad > 0 {
+                stuck_out = Some(HenselOutcome::Stuck { step: k, obs: z_bad });
                 break;
             }
             let mut rhs_k = vec![0u8; nrows];
@@ -1674,8 +1668,9 @@ pub fn hensel_quad_lift(
             for &(dst, src) in &ops {
                 rhs_k[dst as usize] ^= rhs_k[src as usize];
             }
-            if check_rows.iter().any(|&i| rhs_k[i] != 0) {
-                stuck_out = Some(HenselOutcome::Stuck { step: k });
+            let d_bad = check_rows.iter().filter(|&&i| rhs_k[i] != 0).count();
+            if d_bad > 0 {
+                stuck_out = Some(HenselOutcome::Stuck { step: k, obs: d_bad });
                 break;
             }
 
@@ -1908,7 +1903,7 @@ pub fn hensel_quad_lift(
                 diag.passed_step2 = true;
             }
             if cur_w > 0 {
-                stuck_out = Some(HenselOutcome::Stuck { step: next_k });
+                stuck_out = Some(HenselOutcome::Stuck { step: next_k, obs: cur_w });
                 break;
             }
         }
@@ -1926,7 +1921,7 @@ pub fn hensel_quad_lift(
             best_outcome = Some(outcome);
         }
     }
-    (best_outcome.unwrap_or(HenselOutcome::Stuck { step: 1 }), diag)
+    (best_outcome.unwrap_or(HenselOutcome::Stuck { step: 1, obs: usize::MAX }), diag)
 }
 
 /// Index of the lowest set bit (usize::MAX for 0): the frozen entry of the 2R scaling gauge.
