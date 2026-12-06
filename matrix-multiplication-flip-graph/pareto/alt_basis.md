@@ -76,3 +76,22 @@ The method is a Karstadt-Schwartz style basis change with greedy unimodular elem
 | uu6_r49_a155_g217 | 158 | 120 / 62 | 121 / 59 / 150.5 | 140 / 27 / 167 |
 
 The break-even is at W ~ 0.5. At one level (W = 1) the core plus the basis change still costs more than the plain scheme. With two-level amortization uu6 49 gains about 5% (150.5 vs 158), while ug4 34 only breaks even.
+
+## Step 2D: Updated C152–C162 & Rank-105 Fronts (`--restarts 8`, 2026-12-06)
+
+All 10 schemes stay pure `Z_T` (`verified = True`, 32/32 exact integer checks):
+
+| fmt | R | scheme | nnz orig -> core | CSE orig -> core | gain | basis A/B/C |
+|---|---|---|---|---|---|---|
+| ug4 | 34 | `ug4_r34_a100_g173_d1.scheme.txt` | 290 -> 185 | 101 -> **83** | -18 | 5/14/12 |
+| ug4 | 34 | `ug4_r34_a101_g70_d1.scheme.txt` | 260 -> 193 | 101 -> **88** | -13 | 7/10/10 |
+| gt4 | 34 | `gt4_r34_a107_g96_d1.scheme.txt` | 255 -> 192 | 107 -> **92** | -15 | 11/13/5 |
+| gt4 | 34 | `gt4_r34_a109_g84_d1.scheme.txt` | 259 -> 184 | 109 -> **91** | -18 | 11/17/6 |
+| ug6 | 106 | `ug6_r106_a413_g360_d1.scheme.txt` | 1137 -> 805 | 414 -> **358** | -56 | 26/61/32 |
+| ug6 | 106 | `ug6_r106_a415_g195_d1.scheme.txt` | 1040 -> 833 | 415 -> **372** | -43 | 17/30/35 |
+| ug6 | 105 | `ug6_r105_a439_g501_d1.scheme.txt` | 1229 -> 850 | 439 -> **374** | -65 | 18/37/48 |
+| ug6 | 105 | `ug6_r105_a448_g375_d1.scheme.txt` | 1237 -> 855 | 448 -> **379** | -69 | 17/37/49 |
+| gt6 | 106 | `gt6_r106_a444_g406_d1.scheme.txt` | 1151 -> 842 | 450 -> **375** | -75 | 40/46/21 |
+| gt6 | 105 | `gt6_r105_zt.scheme.txt` | 1225 -> 851 | 472 -> **385** | -87 | 50/43/16 |
+
+- New lowest core additions: **`ug4 34` -> 83** (was 86), **`ug6 106` -> 358** (was 360), **`gt4 34` -> 91**, **`ug6 105` -> 374**, **`gt6 105` -> 385**.
