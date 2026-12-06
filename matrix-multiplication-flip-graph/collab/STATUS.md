@@ -4,12 +4,12 @@
 
 ## State
 - `applied_directive_id`: `D006`
-- `queue_cursor`: `Q1` *(next to launch; D006 `Q0` running)*
-- `last_cycle`: `149` (`v147` D005-Q2 Track 2: new fronts ug4 102/163, 104/109; gt4 first front 105/168..115/68; ul6 264/197; kt6 192/72 — `pareto/` only)
-- `active_run`: `C150 v148 D006-Q0` — `work/raw/rtx4090-screen-v148-d006-q0-quad` (6x300s F2 at-r-drop + live quad-rescue: uk8 187, wt8 147, kt8 126, sk8 215, ul8 170, ww8 259)
-- `active_eta_utc`: `2026-12-06T07:02Z`
+- `queue_cursor`: `Q2` *(next to launch; `Q1` running)*
+- `last_cycle`: `150` (`v148` D006-Q0 F2 at-r-drop + live quad: 0 drops; wt8 F2 144, kt8 F2 125, 0 mod4)
+- `active_run`: `C151 v149 D006-Q1` — `work/raw/rtx4090-screen-v149-d006-q1-stage2` (3x uk8 187 stage2 from v144 frontier [no wt8/kt8 mod4 frontier exists] + at-r-drop kk8 216, us8 196, uw8 196)
+- `active_eta_utc`: `2026-12-06T07:32Z`
 - `binary_active`: `work/builds/cargo-v21/release/fmm` (built, verify-struct smoke mismatches=0)
-- `cycles_since_rank_drop`: `2`
+- `cycles_since_rank_drop`: `3`
 - `escalation`: `none` *(allowed: `none` | `open`)*
 
 ## Recent Wins (last 3)
