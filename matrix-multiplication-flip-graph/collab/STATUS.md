@@ -4,18 +4,18 @@
 
 ## State
 - `applied_directive_id`: `D010`
-- `queue_cursor`: `Q2` *(next to launch; `Q1` running)*
-- `last_cycle`: `175` (`v173` D010-Q0 sub1: 0 drops; kk8 F2 214 0 mod4; others 0 hops)
-- `active_run`: `C176 v174 D010-Q1` — `work/raw/rtx4090-screen-v174-d010-q1-f3` (seeded F3 135019:6: wt6 66, wt7 104, sw7 159, ww7 159, sw8 232, ww8 232)
-- `active_eta_utc`: `2026-12-06T20:30Z`
+- `queue_cursor`: `Q3` *(next to launch; `Q2` running)*
+- `last_cycle`: `176` (`v174` D010-Q1 seeded F3 135019:6: **ww8 232 -> 231 Z[1/2]**; wt6/wt7/sw7/ww7/sw8 0 hops)
+- `active_run`: `C177 v175 D010-Q2` (Track 2) — `work/raw/rtx4090-screen-v175-d010-q2-pareto` (at-r 134255:6: ug6/gt6 103, 104, 105)
+- `active_eta_utc`: `2026-12-06T21:00Z`
 - `binary_active`: `work/builds/cargo-v24/release/fmm` (full CUDA build 9m38s; cargo test --lib 32/32; smoke mismatches=0). GPU idle ~10 min during build.
-- `cycles_since_rank_drop`: `1`
+- `cycles_since_rank_drop`: `0`
 - `escalation`: `none` *(allowed: `none` | `open`)*
 
 ## Recent Wins (last 3)
+- `C176 (v174)`: `ww8 232 -> 231 Z[1/2]` (nnz 2874, cargo-v24 seeded F3 135019:6; 125/125 lifted). Restriction ww7 168 (rec 159).
 - `C168 (v166)`: `wt6 67 -> 66 Q` (nnz 692, cargo-v24 seeded F3 135019:6; 41/41 lifted). Restriction wt5 42 (rec 40).
 - `C161 (v159)`: `ss7 151 -> 150 Q` (nnz 2543, seeded F5 4073:6; 45 mod25 / 20 lifted). Restriction ss6 105 (rec 95).
-- `C160 (v158)`: `ut9 142 -> 141 Q` (nnz 2402, F2 at-r-drop + live quad). Restriction ut8 116 (rec 103).
 
 ## Top Walls (max 3 terse lines; updated on escalation or new wall)
 1. `ug8 221` (C167) / `us8 195` (C151): F2 mod4 (min_obs 54 / 1) all stuck_step_2; offline lift-quad 9 / 28 files -> 0 lifts.
