@@ -389,14 +389,19 @@ __device__ __forceinline__ int zeq(S64 u, S64 v) {
 // v19.1: u * k for the +-1 rings (k = +-1); the F5V overload above reduces k mod 5.
 template <typename F>
 __device__ __forceinline__ F zmul(F u, int k) { return k > 0 ? u : zneg(u); }
-// Inverse of a balanced unit: +-1 -> itself, +-2 -> -+2 (2 * 3 = 1 mod 5, 3 = -2).
-__device__ __forceinline__ int zinv(int k) { return k == 2 ? -2 : (k == -2 ? 2 : k); }
+// Inverse of a non-zero balanced unit mod 5 (arbitrary product of +-1, +-2 reduced mod 5).
+__device__ __forceinline__ int zinv(int k) {
+  switch (((k % 5) + 5) % 5) {
+    case 1: return 1;
+    case 4: return -1;
+    case 2: return -2;
+    default: return 2;
+  }
+}
 
-// ---- F5 factors (ring = 3, D003): balanced coefficients {-2,-1,0,1,2}, one-hot bit planes ----
-// p: +1, n: -1, p2: +2, n2: -2 (up to 64 entries per mode). The walk reuses the F3 kernel path
-// (kZT + kF3) unchanged: probes match factors up to sign (u and -u), flips and merges use the
-// scalars +-1 only and the factor sum is taken mod 5 (f3add overload below). Every such move is a
-// valid F5 move; the only loss is that factors equal up to 2 (u vs 2u) are not matched.
+// ---- F5 factors (ring = 3, v23 full projective): balanced coefficients {-2,-1,0,1,2}, one-hot bit planes ----
+// p: +1, n: -1, p2: +2, n2: -2 (up to 64 entries per mode). Full projective matching over F5* = {+-1, +-2}
+// in zcanon, zeq, zsplit, settle, true_split, flips, and group_reduce.
 struct alignas(16) F5V {
   uint64_t p, n, p2, n2;
 };
@@ -419,9 +424,17 @@ __device__ __forceinline__ uint32_t match_f(uint32_t mask, F5V v) {
 __device__ __forceinline__ F5V zneg(F5V u) { return F5V{u.n, u.p, u.n2, u.p2}; }
 __device__ __forceinline__ int znnz(F5V u) { return __popcll(u.p) + __popcll(u.n) + __popcll(u.p2) + __popcll(u.n2); }
 __device__ __forceinline__ bool f5eq(F5V u, F5V v) { return u.p == v.p && u.n == v.n && u.p2 == v.p2 && u.n2 == v.n2; }
-__device__ __forceinline__ int zeq(F5V u, F5V v) { return f5eq(u, v) ? 1 : (f5eq(u, zneg(v)) ? -1 : 0); }
 // v19.1 (C141): scalar multiples mod 5. mul2 maps +1 -> +2, +2 -> -1, -1 -> -2, -2 -> +1.
 __device__ __forceinline__ F5V f5mul2(F5V u) { return F5V{u.n2, u.p2, u.p, u.n}; }
+// v23 full projective equality over F5*: returns s in {1, -1, 2, -2} iff u == s * v, else 0.
+__device__ __forceinline__ int zeq(F5V u, F5V v) {
+  if (f5eq(u, v)) return 1;
+  if (f5eq(u, zneg(v))) return -1;
+  const F5V v2 = f5mul2(v);
+  if (f5eq(u, v2)) return 2;
+  if (f5eq(u, zneg(v2))) return -2;
+  return 0;
+}
 // u * k for k in balanced {+-1, +-2} or any int (reduced mod 5); k = 0 mod 5 never occurs.
 __device__ __forceinline__ F5V zmul(F5V u, int k) {
   switch (((k % 5) + 5) % 5) {
@@ -438,11 +451,20 @@ __device__ __forceinline__ F5V zcanon(F5V u, int& sgn) {
   sgn = (u.p & low) ? 1 : (u.n & low) ? -1 : (u.p2 & low) ? -2 : 2;
   return zmul(u, sgn);
 }
-// Disjoint support split a = u + v with u the larger of the parts of a equal to +b or to -b.
+// v23 full projective disjoint support split a = u + v: u is the largest part of a matching k*b for k in {+-1, +-2}.
 __device__ __forceinline__ bool zsplit(F5V a, F5V b, F5V& u, F5V& v) {
   const F5V mp{a.p & b.p, a.n & b.n, a.p2 & b.p2, a.n2 & b.n2};
   const F5V mn{a.p & b.n, a.n & b.p, a.p2 & b.n2, a.n2 & b.p2};
-  u = (znnz(mp) >= znnz(mn)) ? mp : mn;
+  const F5V b2 = f5mul2(b);
+  const F5V m2{a.p & b2.p, a.n & b2.n, a.p2 & b2.p2, a.n2 & b2.n2};
+  const F5V mn2{a.p & b2.n, a.n & b2.p, a.p2 & b2.n2, a.n2 & b2.p2};
+  u = mp;
+  int best = znnz(mp);
+  int c = znnz(mn);
+  if (c > best) { best = c; u = mn; }
+  c = znnz(m2);
+  if (c > best) { best = c; u = m2; }
+  if (znnz(mn2) > best) u = mn2;
   v = F5V{a.p & ~u.p, a.n & ~u.n, a.p2 & ~u.p2, a.n2 & ~u.n2};
   return !is_zero(u) && !is_zero(v);
 }
@@ -604,13 +626,12 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
           if (h < 0 && !self && !is_zero(t.at(i, 0))) {
             const int s0 = zeq(t.at(i, 0), q.a), s1 = zeq(t.at(i, 1), q.b), s2 = zeq(t.at(i, 2), q.c);
             if ((s0 != 0) + (s1 != 0) + (s2 != 0) >= 2) {
-              // u = (s_i q_i) (x) (s_j q_j) (x) u_k  ->  q + u = q_i (x) q_j (x) (q_k + s_i s_j u_k);
-              // merged into u: u_k += s_i s_j q_k (must stay ternary)
+              // u = (s_i q_i) (x) (s_j q_j) (x) u_k  ->  q + u = (s_i q_i) (x) (s_j q_j) (x) (u_k + (s_i s_j)^{-1} q_k)
               const int k = s0 == 0 ? 0 : (s1 == 0 ? 1 : 2);
               const int sig = k == 0 ? s1 * s2 : (k == 1 ? s0 * s2 : s0 * s1);
               const F uk = col3(t.at(i, 0), t.at(i, 1), t.at(i, 2), k), qk = q.get(k);
               F r;
-              if (sadd<kF3>(uk, sig > 0 ? qk : zneg(qk), r)) { h = i; g = k; val = r; }
+              if (sadd<kF3>(uk, zmul(qk, zinv(sig)), r)) { h = i; g = k; val = r; }
             }
           }
         } else {
@@ -772,7 +793,8 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       for (int ax = 0; ax < 2; ++ax) {
         const int axis = axis0 ^ ax;
         const int e = (d + 1 + axis) % 3, f = (d + 2 - axis) % 3;
-        const F mine = sg_own > 0 ? t.get(s_own, e) : zneg(t.get(s_own, e));
+        // canon = sg_own * t[d] => t[d] (x) t[e] (x) t[f] = canon (x) (zinv(sg_own) * t[e]) (x) t[f].
+        const F mine = zmul(t.get(s_own, e), zinv(sg_own));
         F b[4];
 #pragma unroll
         for (int i = 0; i < 4; ++i) b[i] = shfl_f(kFull, mine, Ls[i]);
@@ -986,8 +1008,8 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
           const int o = (cfg >> 1) & 1, lam = (cfg & 1) ? -1 : 1;
           const int ce = o ? R : Q, cf = o ? Q : R;
           F txe = zero_f<F>(), tyf = zero_f<F>();
-          if (sadd<kF3>(x.get(ce), sig * lam > 0 ? y.get(ce) : zneg(y.get(ce)), txe) &&
-              sadd<kF3>(y.get(cf), lam > 0 ? zneg(x.get(cf)) : x.get(cf), tyf)) {
+          if (sadd<kF3>(x.get(ce), zmul(y.get(ce), zinv(sig) * lam), txe) &&
+              sadd<kF3>(y.get(cf), zmul(x.get(cf), -lam), tyf)) {
             const int w = znnz(txe) + znnz(tyf);
             if (w < best_w) { best_w = w; fused_cfg = cfg; fe = ce; ff = cf; nxe = txe; nyf = tyf; }
           }
@@ -1635,9 +1657,10 @@ void launch_f3(const Handle* h, unsigned long long steps) {
   run<uint64_t, S, true, false, true, false, true>(h, steps);
 }
 
-// F5 (ring 3): always F5V words, shared memory, full settle, no group reductions.
+// F5 (ring 3, v23): F5V words, shared memory, full settle, optional group reductions (bit 1).
 template <int S>
 void launch_f5(const Handle* h, unsigned long long steps) {
+  if (h->p.flags & kGroupReduce) return run<F5V, S, true, true, true, true, true>(h, steps);
   run<F5V, S, true, false, true, true, true>(h, steps);
 }
 
@@ -1751,8 +1774,8 @@ int fg_create(const FgParams* params, const uint64_t* start, uint32_t start_rank
     delete h;
     return 1;
   }
-  if (h->p.ring == 3 && ((h->p.flags & kSettle) == 0 || (h->p.flags & kGroupReduce) || (h->p.flags & kSmem) == 0)) {
-    snprintf(g_err, sizeof g_err, "F5 kernels require kSettle (bit 0) and kSmem (bit 3) and no group reductions (bit 1)");
+  if (h->p.ring == 3 && ((h->p.flags & kSettle) == 0 || (h->p.flags & kSmem) == 0)) {
+    snprintf(g_err, sizeof g_err, "F5 kernels require kSettle (bit 0) and kSmem (bit 3)");
     delete h;
     return 1;
   }

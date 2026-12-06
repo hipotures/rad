@@ -566,9 +566,33 @@ mod tests {
             g.copy_walks(&[(1, 0)]).unwrap();
             assert_eq!(g.best_scheme(1).unwrap().rank(), g.best_scheme(0).unwrap().rank());
         }
-        // Group reductions are refused for F5.
+        // v23: F5 supports full projective matching (u ~ +-2u) and group reductions (flags bit 1, e.g. 4075).
         let start = Scheme::naive_in(Format::new(3, 3, 3).unwrap(), Ring::F5);
-        assert!(GpuSearch::new(&start, GpuParams { walks: 32, flags: 11, ..params(0, 200, 4) }).is_err());
+        let mut g = GpuSearch::new(&start, GpuParams { walks: 64, flags: 4075, slack: 4, ..params(0, 500, 0) }).unwrap();
+        let r = g.step(600_000).unwrap();
+        assert!(r.counters.flips > 0, "F5+groups: expected flips");
+        assert!(r.counters.groups > 0, "F5+groups: expected group reductions");
+        assert!(r.best_rank < start.rank(), "F5+groups 3x3x3 should reduce below 27, got {}", r.best_rank);
+        for s in g.all_schemes(true).unwrap() {
+            assert_eq!(s.ring, Ring::F5);
+            s.verify().unwrap_or_else(|e| panic!("F5+groups scheme invalid: {e}"));
+        }
+        // Verify full projective merge (u ~ 2u) in F5 settle: scale one term by (2a)(x)(2b)(x)(4c) = a(x)b(x)c.
+        let mut s2 = Scheme::naive_in(Format::new(2, 2, 2).unwrap(), Ring::F5);
+        // Add a dummy pair t0 + (-t0) where the copy is scaled (2 a0)(x)(2 b0)(x)(c0) = 4 t0 = -t0 mod 5,
+        // plus one valid copy t0, so only projective zeq(2u, u) merges them!
+        let a0 = s2.terms[0][0];
+        let b0 = s2.terms[0][1];
+        let c0 = s2.terms[0][2];
+        // t0 = (+1 a0)(x)(+1 b0)(x)(+1 c0); push (+2 a0)(x)(+2 b0)(x)(+1 c0) = 4 t0 = -t0, and (+1 a0)(x)(+1 b0)(x)(+1 c0)
+        // Net contribution = (-1 + 1) t0 = 0 mod 5, rank = 10 -> must verify and descend cleanly!
+        s2.terms.push([a0, b0, c0]); s2.neg.push([0, 0, 0]); s2.two.push([a0, b0, 0]);
+        s2.terms.push([a0, b0, c0]); s2.neg.push([0, 0, 0]); s2.two.push([0, 0, 0]);
+        s2.verify().unwrap();
+        let mut g2 = GpuSearch::new(&s2, GpuParams { walks: 32, flags: 4075, slack: 4, ..params(7, 500, 0) }).unwrap();
+        let r2 = g2.step(50_000).unwrap();
+        assert!(r2.best_rank <= 7, "F5 projective 2x2x2 should reach Strassen 7, got {}", r2.best_rank);
+        g2.best_scheme(r2.best_walk).unwrap().verify().unwrap();
     }
 
     #[test]

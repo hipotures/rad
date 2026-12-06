@@ -589,9 +589,7 @@ def cmd_launch(args: argparse.Namespace) -> int:
             continue
         if mode in ("f3", "f5"):
             # F3/F5 search from the record image, harvesting R-1 (p-adic Hensel lift, F3/F5 harvester).
-            # D003 F5 kernels refuse group reductions (flags bit 1) and cap slots at S=8 (256 terms).
-            if mode == "f5" and fl & 2:
-                raise SystemExit(f"f5 target {f}:{r}: flags {fl} has bit 1 (group reductions), not supported for F5")
+            # F5 kernels cap slots at S=8 (256 terms); v23 supports full projective matching + group reductions (bit 1).
             if mode == "f5" and r + sl + 1 > 256:
                 raise SystemExit(f"f5 target {f}:{r} (slack {sl}): r+slack+1={r + sl + 1} exceeds F5 GPU capacity 256")
             sfile = sp["start_override"] or f"$DIR/starts/{f}_r{r}.{mode}.txt"
@@ -706,8 +704,9 @@ def _active_run_names() -> set[str]:
             active.add(m.group(1))
     proc = Path("/proc")
     if proc.is_dir():
+        my_pid = str(os.getpid())
         for pid in proc.iterdir():
-            if not pid.name.isdigit():
+            if not pid.name.isdigit() or pid.name == my_pid:
                 continue
             try:
                 cmd = (pid / "cmdline").read_bytes().decode("utf-8", errors="ignore")
