@@ -513,14 +513,6 @@ pub fn main(args: &[String]) -> i32 {
         Err(e) => { eprintln!("orbit-walk: {e}"); return 2; }
     };
     let group = args[1].clone();
-    let act = match GroupAction::build(fmt, &group) {
-        Ok(a) => Arc::new(a),
-        Err(e) => { eprintln!("orbit-walk: {e}"); return 2; }
-    };
-    let (init_orbits, init_fixed) = match naive_orbits(fmt, &act) {
-        Ok(x) => x,
-        Err(e) => { eprintln!("orbit-walk: {e}"); return 2; }
-    };
     let mut seconds = 30.0f64;
     let mut threads = 8usize;
     let mut slack = 2usize; // in orbits!
@@ -559,6 +551,17 @@ pub fn main(args: &[String]) -> i32 {
     if let Some(d) = &out_dir {
         let _ = std::fs::create_dir_all(d.join("lifted"));
     }
+    if group == "znx2" {
+        return run_znx2(fmt, seconds, threads, slack, stale_lim, seed0, hensel_rank, lift_targets, out_dir);
+    }
+    let act = match GroupAction::build(fmt, &group) {
+        Ok(a) => Arc::new(a),
+        Err(e) => { eprintln!("orbit-walk: {e}"); return 2; }
+    };
+    let (init_orbits, init_fixed) = match naive_orbits(fmt, &act) {
+        Ok(x) => x,
+        Err(e) => { eprintln!("orbit-walk: {e}"); return 2; }
+    };
     let init_rank = init_orbits.len() * act.g + init_fixed.len();
     eprintln!(
         "orbit-walk: fmt={} group={} (g={}) init_orbits={} init_fixed={} init_rank={} threads={} secs={}",
@@ -743,6 +746,589 @@ pub fn main(args: &[String]) -> i32 {
     println!(
         "{{\"fmt\":\"{}\",\"group\":\"{}\",\"g\":{},\"init_rank\":{},\"best_rank\":{},\"best_orbits\":{},\"best_fixed\":{},\"flips\":{},\"tested\":{},\"lifted\":{},\"seconds\":{:.2}}}",
         fmt, group, act.g, init_rank, sb.0, sb.1.len(), sb.2.len(), sb.4, sb.5, sb.6, t0.elapsed().as_secs_f64()
+    );
+    0
+}
+
+/// Order-2n symmetry group Z_n x Z_2 for symmetric/skew-square products (ss, ww, kk):
+/// Z_n acts by simultaneous cyclic index shift, and Z_2 acts by transpose involution
+/// tau(a, b, c) = (b, a, c^T), which commutes with Z_n.
+struct Znx2Action {
+    n: usize,
+    zn: GroupAction,
+    c_trans: Vec<usize>,
+}
+
+impl Znx2Action {
+    fn build(fmt: Format) -> Result<Self, String> {
+        let n = match fmt {
+            Format::Struct(StructOp::Mul(ka, kb), n)
+                if ka == kb && matches!(ka, Kind::S | Kind::W | Kind::K) => n,
+            _ => return Err(format!("orbit-walk znx2: {fmt} must be ss/ww/kk")),
+        };
+        let zn = GroupAction::build(fmt, "zn")?;
+        let mut c_trans = vec![0usize; n * n];
+        for r in 0..n {
+            for c in 0..n {
+                c_trans[r * n + c] = c * n + r;
+            }
+        }
+        Ok(Znx2Action { n, zn, c_trans })
+    }
+
+    #[inline]
+    fn trans_c(&self, mut mask: u64) -> u64 {
+        let mut out = 0u64;
+        while mask != 0 {
+            let b = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            out |= 1u64 << self.c_trans[b];
+        }
+        out
+    }
+
+    #[inline]
+    fn apply_g(&self, s: usize, sw: bool, t: [u64; 3]) -> [u64; 3] {
+        let u = self.zn.apply_term(s, t);
+        if sw { [u[1], u[0], self.trans_c(u[2])] } else { u }
+    }
+
+    #[inline]
+    fn orbit_size_2n(&self, t: [u64; 3]) -> usize {
+        let mut stab = 0usize;
+        for sw in [false, true] {
+            for s in 0..self.n {
+                if self.apply_g(s, sw, t) == t {
+                    stab += 1;
+                }
+            }
+        }
+        (2 * self.n) / stab.max(1)
+    }
+
+    /// Canonical rep of mode 2 under Z_n x Z_2: (min_img, s_star, sw_star).
+    #[inline]
+    fn canon_c(&self, c: u64) -> (u64, u8, bool) {
+        let mut best = c;
+        let mut bs = 0u8;
+        let mut bsw = false;
+        let ct = self.trans_c(c);
+        for s in 0..self.n {
+            let v0 = self.zn.apply(s, 2, c);
+            if v0 < best { best = v0; bs = s as u8; bsw = false; }
+            let v1 = self.zn.apply(s, 2, ct);
+            if v1 < best { best = v1; bs = s as u8; bsw = true; }
+        }
+        (best, bs, bsw)
+    }
+
+    fn expand(&self, fmt: Format, free: &[[u64; 3]], sym: &[[u64; 3]]) -> Scheme {
+        let mut terms = Vec::with_capacity(free.len() * 2 * self.n + sym.len() * self.n);
+        for &t in free {
+            for sw in [false, true] {
+                for s in 0..self.n {
+                    terms.push(self.apply_g(s, sw, t));
+                }
+            }
+        }
+        for &h in sym {
+            for s in 0..self.n {
+                terms.push(self.zn.apply_term(s, h));
+            }
+        }
+        Scheme { fmt, ring: Ring::F2, terms, neg: Vec::new(), two: Vec::new() }
+    }
+
+    fn naive_decomp(&self, fmt: Format) -> Result<(Vec<[u64; 3]>, Vec<[u64; 3]>), String> {
+        let naive = Scheme::naive(fmt);
+        let mut used = HashSet::<[u64; 3]>::new();
+        let mut free = Vec::new();
+        let mut sym = Vec::new();
+        for &t in &naive.terms {
+            if used.contains(&t) {
+                continue;
+            }
+            let mut imgs = Vec::new();
+            for sw in [false, true] {
+                for s in 0..self.n {
+                    let img = self.apply_g(s, sw, t);
+                    if !imgs.contains(&img) {
+                        imgs.push(img);
+                        used.insert(img);
+                    }
+                }
+            }
+            if imgs.len() == 2 * self.n {
+                free.push(t);
+            } else if imgs.len() == self.n {
+                let rep = imgs.iter().copied().find(|x| x[0] == x[1] && x[2] == self.trans_c(x[2]))
+                    .ok_or_else(|| format!("znx2: size-n orbit without tau-fixed rep: {t:?}"))?;
+                sym.push(rep);
+            } else {
+                return Err(format!("znx2: unsupported naive orbit size {}", imgs.len()));
+            }
+        }
+        let exp = self.expand(fmt, &free, &sym);
+        exp.verify().map_err(|e| format!("znx2 naive verify failed: {e}"))?;
+        Ok((free, sym))
+    }
+}
+
+type Znx2Canon = ((u64, u8, u8), (u64, u8, u8), (u64, u8, bool));
+
+#[inline]
+fn znx2_canon_of(act: &Znx2Action, t: [u64; 3]) -> Znx2Canon {
+    (act.zn.canon_vec(0, t[0]), act.zn.canon_vec(0, t[1]), act.canon_c(t[2]))
+}
+
+fn znx2_settle(
+    act: &Znx2Action,
+    free: &mut Vec<[u64; 3]>,
+    fcanon: &mut Vec<Znx2Canon>,
+    sym: &mut Vec<[u64; 3]>,
+    dirty: &mut Vec<usize>,
+) {
+    let n = act.n;
+    while let Some(i) = dirty.pop() {
+        if i >= free.len() { continue; }
+        let ti = free[i];
+        if ti[0] == 0 || ti[1] == 0 || ti[2] == 0 {
+            free.swap_remove(i);
+            fcanon.swap_remove(i);
+            if i < free.len() { dirty.push(i); }
+            continue;
+        }
+        let sz = act.orbit_size_2n(ti);
+        if sz < 2 * n && ((2 * n) / sz) % 2 == 0 {
+            free.swap_remove(i);
+            fcanon.swap_remove(i);
+            if i < free.len() { dirty.push(i); }
+            continue;
+        }
+        fcanon[i] = znx2_canon_of(act, ti);
+        let ci = fcanon[i];
+        let mut merged = false;
+        for j in 0..free.len() {
+            if j == i { continue; }
+            let cj = fcanon[j];
+            let m2 = ci.2.0 == cj.2.0;
+            let direct01 = (ci.0.0 == cj.0.0) as u8 + (ci.1.0 == cj.1.0) as u8;
+            let swap01 = (ci.0.0 == cj.1.0) as u8 + (ci.1.0 == cj.0.0) as u8;
+            if direct01.max(swap01) + (m2 as u8) < 2 {
+                continue;
+            }
+            for sw in [false, true] {
+                for s in 0..n {
+                    let tj = act.apply_g(s, sw, free[j]);
+                    let e0 = ti[0] == tj[0];
+                    let e1 = ti[1] == tj[1];
+                    let e2 = ti[2] == tj[2];
+                    let eq = e0 as u8 + e1 as u8 + e2 as u8;
+                    if eq == 3 {
+                        let (hi, lo) = if i > j { (i, j) } else { (j, i) };
+                        free.swap_remove(hi); fcanon.swap_remove(hi);
+                        free.swap_remove(lo); fcanon.swap_remove(lo);
+                        if lo < free.len() { dirty.push(lo); }
+                        if hi < free.len() { dirty.push(hi); }
+                        merged = true;
+                        break;
+                    } else if eq == 2 {
+                        let diff = if !e0 { 0 } else if !e1 { 1 } else { 2 };
+                        let mut nt = ti;
+                        nt[diff] ^= tj[diff];
+                        let nsz = if nt[diff] == 0 { 0 } else { act.orbit_size_2n(nt) };
+                        if nsz == 0 || nsz == 2 * n || ((2 * n) / nsz) % 2 == 0 {
+                            free[i] = nt;
+                            free.swap_remove(j);
+                            fcanon.swap_remove(j);
+                            let ni = if i == free.len() { j } else { i };
+                            dirty.push(ni);
+                            merged = true;
+                            break;
+                        }
+                    }
+                }
+                if merged { break; }
+            }
+            if merged { break; }
+        }
+    }
+    // Settle tiny sym list (<= 8 entries)
+    loop {
+        let s0 = sym.len();
+        sym.retain(|h| h[0] != 0 && h[2] != 0);
+        let mut ch = sym.len() != s0;
+        'ss: for i in 0..sym.len() {
+            for j in (i + 1)..sym.len() {
+                for s in 0..n {
+                    if act.zn.apply(s, 0, sym[j][0]) == sym[i][0] {
+                        sym[i][2] ^= act.zn.apply(s, 2, sym[j][2]);
+                        sym.swap_remove(j);
+                        ch = true;
+                        break 'ss;
+                    }
+                }
+            }
+        }
+        if !ch { break; }
+    }
+}
+
+fn znx2_step(
+    act: &Znx2Action,
+    free: &mut Vec<[u64; 3]>,
+    fcanon: &mut Vec<Znx2Canon>,
+    sym: &mut Vec<[u64; 3]>,
+    dirty: &mut Vec<usize>,
+    rng: &mut Rng,
+) -> bool {
+    let n = act.n;
+    for _ in 0..16 {
+        if !sym.is_empty() && !free.is_empty() && (rng.next_u64() % 6) == 0 {
+            let h = (rng.next_u64() as usize) % sym.len();
+            let ha = sym[h][0];
+            let (hcv, hs_u8, _) = act.zn.canon_vec(0, ha);
+            let p0 = (rng.next_u64() as usize) % free.len();
+            for step in 0..free.len() {
+                let p = (p0 + step) % free.len();
+                let cp = fcanon[p];
+                for m in 0..2 {
+                    let cm = if m == 0 { cp.0 } else { cp.1 };
+                    if cm.0 != hcv { continue; }
+                    let s = (hs_u8 as usize + n - cm.1 as usize) % n;
+                    if free[p][m] != act.zn.apply(s, 0, ha) { continue; }
+                    let other = 1 - m;
+                    let mut np = free[p];
+                    np[other] ^= np[m];
+                    let ok_p = np[other] == 0 || {
+                        let sz = act.orbit_size_2n(np);
+                        sz == 2 * n || ((2 * n) / sz) % 2 == 0
+                    };
+                    if !ok_p { continue; }
+                    let w_sym = free[p][2] ^ act.trans_c(free[p][2]);
+                    let s_inv = (n - s) % n;
+                    let nc = sym[h][2] ^ act.zn.apply(s_inv, 2, w_sym);
+                    let mut nh = sym[h];
+                    nh[2] = nc;
+                    let ok_h = nc == 0 || act.zn.term_orbit_size(nh) == n;
+                    if !ok_h { continue; }
+                    free[p] = np;
+                    sym[h] = nh;
+                    dirty.clear();
+                    dirty.push(p);
+                    znx2_settle(act, free, fcanon, sym, dirty);
+                    return true;
+                }
+            }
+            continue;
+        }
+        if free.len() < 2 { continue; }
+        let p = (rng.next_u64() as usize) % free.len();
+        let mode = (rng.next_u64() as usize) % 3;
+        let cp = fcanon[p];
+        let q0 = (rng.next_u64() as usize) % free.len();
+        let mut hit = None;
+        for step in 0..free.len() {
+            let q = (q0 + step) % free.len();
+            if q == p { continue; }
+            let cq = fcanon[q];
+            if mode == 2 {
+                if cq.2.0 != cp.2.0 { continue; }
+                let sw = cq.2.2 ^ cp.2.2;
+                let s = (cq.2.1 as usize + n - cp.2.1 as usize) % n;
+                let qb = act.apply_g(s, sw, free[q]);
+                if qb[2] == free[p][2] {
+                    hit = Some((q, s, sw, qb));
+                    break;
+                }
+                // Fallback if mode 2 has non-trivial stabilizer
+                for sw2 in [false, true] {
+                    for s2 in 0..n {
+                        let qb2 = act.apply_g(s2, sw2, free[q]);
+                        if qb2[2] == free[p][2] { hit = Some((q, s2, sw2, qb2)); break; }
+                    }
+                    if hit.is_some() { break; }
+                }
+                if hit.is_some() { break; }
+            } else {
+                let target_c = if mode == 0 { cp.0 } else { cp.1 };
+                let try_sw = (rng.next_u64() & 1) == 1;
+                for sw in [try_sw, !try_sw] {
+                    let src_c = if (mode == 0) ^ sw { cq.0 } else { cq.1 };
+                    if src_c.0 != target_c.0 { continue; }
+                    let base_s = (src_c.1 as usize + n - target_c.1 as usize) % n;
+                    let stab = target_c.2 as usize;
+                    let s = if stab < n {
+                        let nv = n / stab;
+                        (base_s + ((rng.next_u64() as usize) % nv) * stab) % n
+                    } else {
+                        base_s
+                    };
+                    let qb = act.apply_g(s, sw, free[q]);
+                    if qb[mode] == free[p][mode] {
+                        hit = Some((q, s, sw, qb));
+                        break;
+                    }
+                }
+                if hit.is_some() { break; }
+            }
+        }
+        let Some((q, s, sw, qb)) = hit else { continue };
+        let (m1, m2) = match mode { 0 => (1, 2), 1 => (0, 2), _ => (0, 1) };
+        let (m1, m2) = if (rng.next_u64() & 1) == 0 { (m1, m2) } else { (m2, m1) };
+        let mut np = free[p];
+        np[m1] ^= qb[m1];
+        let mut nqb = qb;
+        nqb[m2] ^= free[p][m2];
+        let nq = act.apply_g((n - s) % n, sw, nqb);
+        let ok_p = np[m1] == 0 || { let sz = act.orbit_size_2n(np); sz == 2 * n || ((2 * n) / sz) % 2 == 0 };
+        let ok_q = nq[0] == 0 || nq[1] == 0 || nq[2] == 0 || { let sz = act.orbit_size_2n(nq); sz == 2 * n || ((2 * n) / sz) % 2 == 0 };
+        if !ok_p || !ok_q { continue; }
+        free[p] = np;
+        free[q] = nq;
+        dirty.clear();
+        dirty.push(p);
+        dirty.push(q);
+        znx2_settle(act, free, fcanon, sym, dirty);
+        return true;
+    }
+    false
+}
+
+fn znx2_plus(
+    act: &Znx2Action,
+    free: &mut Vec<[u64; 3]>,
+    fcanon: &mut Vec<Znx2Canon>,
+    sym: &mut Vec<[u64; 3]>,
+    dirty: &mut Vec<usize>,
+    rng: &mut Rng,
+) -> bool {
+    let n = act.n;
+    if sym.len() >= 2 && (rng.next_u64() & 3) == 0 {
+        let i = (rng.next_u64() as usize) % sym.len();
+        let mut j = (rng.next_u64() as usize) % (sym.len() - 1);
+        if j >= i { j += 1; }
+        let s = (rng.next_u64() as usize) % n;
+        let a1 = sym[i][0];
+        let c1 = sym[i][2];
+        let a2s = act.zn.apply(s, 0, sym[j][0]);
+        let na1 = a1 ^ a2s;
+        let nc2 = sym[j][2] ^ act.zn.apply((n - s) % n, 2, c1);
+        let nf = [a1, a2s, c1];
+        if na1 == 0 || act.orbit_size_2n(nf) != 2 * n { return false; }
+        let nh1 = [na1, na1, c1];
+        let nh2 = [sym[j][0], sym[j][0], nc2];
+        if act.zn.term_orbit_size(nh1) != n || (nc2 != 0 && act.zn.term_orbit_size(nh2) != n) { return false; }
+        sym[i] = nh1;
+        sym[j] = nh2;
+        free.push(nf);
+        fcanon.push(znx2_canon_of(act, nf));
+        dirty.clear();
+        dirty.push(free.len() - 1);
+        znx2_settle(act, free, fcanon, sym, dirty);
+        return true;
+    }
+    if free.len() < 2 { return false; }
+    let p = (rng.next_u64() as usize) % free.len();
+    let mut q = (rng.next_u64() as usize) % (free.len() - 1);
+    if q >= p { q += 1; }
+    let s = (rng.next_u64() as usize) % n;
+    let sw = (rng.next_u64() & 1) == 1;
+    let m0 = (rng.next_u64() as usize) % 3;
+    let m1 = (m0 + 1) % 3;
+    let m2 = (m0 + 2) % 3;
+    let a = free[p];
+    let b = act.apply_g(s, sw, free[q]);
+    let mut na = a; na[m2] = a[m2] ^ b[m2];
+    let mut nb = b; nb[m0] = a[m0] ^ b[m0];
+    let mut nc = a; nc[m1] = a[m1] ^ b[m1]; nc[m2] = b[m2];
+    if na[m2] == 0 || nb[m0] == 0 || nc[m1] == 0 { return false; }
+    if act.orbit_size_2n(na) != 2 * n || act.orbit_size_2n(nb) != 2 * n || act.orbit_size_2n(nc) != 2 * n { return false; }
+    free[p] = na;
+    free[q] = nb;
+    free.push(nc);
+    fcanon.push(znx2_canon_of(act, nc));
+    dirty.clear();
+    dirty.push(p);
+    dirty.push(q);
+    dirty.push(free.len() - 1);
+    znx2_settle(act, free, fcanon, sym, dirty);
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_znx2(
+    fmt: Format,
+    seconds: f64,
+    threads: usize,
+    slack: usize,
+    stale_lim: u64,
+    seed0: u64,
+    hensel_rank: usize,
+    lift_targets: Vec<(Format, usize)>,
+    out_dir: Option<std::path::PathBuf>,
+) -> i32 {
+    let act = match Znx2Action::build(fmt) {
+        Ok(a) => Arc::new(a),
+        Err(e) => { eprintln!("{e}"); return 2; }
+    };
+    let (init_free, init_sym) = match act.naive_decomp(fmt) {
+        Ok(x) => x,
+        Err(e) => { eprintln!("{e}"); return 2; }
+    };
+    let n = act.n;
+    let init_rank = init_free.len() * 2 * n + init_sym.len() * n;
+    eprintln!(
+        "orbit-walk: fmt={fmt} group=znx2 (|G|={}) init_free={} init_sym={} init_rank={init_rank} threads={threads} secs={seconds}",
+        2 * n, init_free.len(), init_sym.len()
+    );
+    let shared_best = Arc::new(Mutex::new((
+        init_rank,
+        init_free.clone(),
+        init_sym.clone(),
+        HashSet::<u64>::new(),
+        0u64,
+        0u64,
+        0u64,
+    )));
+    let lift_targets = Arc::new(lift_targets);
+    let out_dir = Arc::new(out_dir);
+    let t0 = Instant::now();
+    let handles: Vec<_> = (0..threads)
+        .map(|tid| {
+            let (act, shared_best, lift_targets, out_dir) =
+                (act.clone(), shared_best.clone(), lift_targets.clone(), out_dir.clone());
+            let mut free = init_free.clone();
+            let mut sym = init_sym.clone();
+            let mut fcanon: Vec<Znx2Canon> = free.iter().map(|&t| znx2_canon_of(&act, t)).collect();
+            let mut dirty: Vec<usize> = Vec::with_capacity(16);
+            let mut rng = Rng::new(seed0.wrapping_add((tid as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15)));
+            std::thread::spawn(move || {
+                let mut local_best = init_rank;
+                let mut best_f = free.clone();
+                let mut best_s = sym.clone();
+                let mut flips = 0u64;
+                let mut stale = 0u64;
+                while t0.elapsed().as_secs_f64() < seconds {
+                    if znx2_step(&act, &mut free, &mut fcanon, &mut sym, &mut dirty, &mut rng) {
+                        flips += 1;
+                        let rk = free.len() * 2 * n + sym.len() * n;
+                        if rk < local_best {
+                            local_best = rk;
+                            best_f = free.clone();
+                            best_s = sym.clone();
+                            stale = 0;
+                            let mut sb = shared_best.lock().unwrap();
+                            if rk < sb.0 {
+                                let exp = act.expand(fmt, &free, &sym);
+                                if exp.verify().is_ok() {
+                                    sb.0 = rk;
+                                    sb.1 = free.clone();
+                                    sb.2 = sym.clone();
+                                    let fp = exp.fingerprint();
+                                    eprintln!(
+                                        "[{:7.2}s] tid {tid}: NEW BEST znx2 rank {rk} (free={} sym={}) verified",
+                                        t0.elapsed().as_secs_f64(), free.len(), sym.len()
+                                    );
+                                    if let Some(d) = out_dir.as_ref() {
+                                        let _ = std::fs::write(
+                                            d.join(format!("{fmt}_znx2_r{rk}_{fp:016x}.f2.txt")),
+                                            exp.to_text(&format!("{fmt}_znx2_r{rk}_{fp:016x}"), "fmm orbit-walk znx2"),
+                                        );
+                                    }
+                                }
+                            }
+                        } else {
+                            stale += 1;
+                        }
+                        let max_lift = lift_targets.iter().map(|&(_, r)| r).max().unwrap_or(0);
+                        if rk <= max_lift {
+                            let exp = act.expand(fmt, &free, &sym);
+                            let fp = exp.fingerprint();
+                            let is_new = shared_best.lock().unwrap().3.insert(fp);
+                            if is_new {
+                                for &(tf, maxr) in lift_targets.iter() {
+                                    if rk > maxr { continue; }
+                                    let mut s2 = exp.clone();
+                                    s2.fmt = tf;
+                                    shared_best.lock().unwrap().5 += 1;
+                                    let r = ternary_lift(&s2, 1 << 16, fp);
+                                    if let Some(z) = &r.lifted {
+                                        shared_best.lock().unwrap().6 += 1;
+                                        eprintln!("[{:7.2}s] LIFT Z_T: {tf}_r{rk}_{fp:016x} (from {fmt}/znx2)!", t0.elapsed().as_secs_f64());
+                                        if let Some(d) = out_dir.as_ref() {
+                                            let _ = std::fs::write(
+                                                d.join("lifted").join(format!("{tf}_r{rk}_{fp:016x}_zt.scheme.txt")),
+                                                z.to_text(&format!("{tf}_r{rk}_{fp:016x}_zt"), "fmm orbit-walk znx2 + lift"),
+                                            );
+                                        }
+                                    } else if rk <= hensel_rank && general_mod4(&s2) {
+                                        let lifted_q = match general_mod4_and_hensel(&s2, 4, fp) {
+                                            (_, HenselOutcome::Lifted { den, terms }) => Some((den, terms)),
+                                            (true, HenselOutcome::Stuck { step: 2, obs }) if obs > 0 => {
+                                                match hensel_quad_lift(&s2, false, 2048, 32, 2, fp) {
+                                                    (HenselOutcome::Lifted { den, terms }, _) => Some((den, terms)),
+                                                    _ => None,
+                                                }
+                                            }
+                                            _ => None,
+                                        };
+                                        if let Some((den, terms)) = lifted_q {
+                                            shared_best.lock().unwrap().6 += 1;
+                                            eprintln!("[{:7.2}s] LIFT Q(den={den}): {tf}_r{rk}_{fp:016x} (from {fmt}/znx2)!", t0.elapsed().as_secs_f64());
+                                            if let Some(d) = out_dir.as_ref() {
+                                                let mut txt = format!("# name={tf}_r{rk}_{fp:016x}_q\n# rank={rk}\n# field=Q\nshape={tf}\n");
+                                                for (ti, term) in terms.iter().enumerate() {
+                                                    let fv = |v: &Vec<(i64, u64)>| v.iter().map(|&(p, q)| if q == 1 { p.to_string() } else { format!("{p}/{q}") }).collect::<Vec<_>>().join(",");
+                                                    txt.push_str(&format!("{ti}: {} | {} | {}\n", fv(&term[0]), fv(&term[1]), fv(&term[2])));
+                                                }
+                                                let _ = std::fs::write(d.join("lifted").join(format!("{tf}_r{rk}_{fp:016x}_q.txt")), txt);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        stale += 50;
+                    }
+                    if stale >= stale_lim {
+                        let rk = free.len() * 2 * n + sym.len() * n;
+                        let mut did_plus = false;
+                        if rk + 2 * n <= local_best + slack * 2 * n {
+                            for _ in 0..8 {
+                                if znx2_plus(&act, &mut free, &mut fcanon, &mut sym, &mut dirty, &mut rng) {
+                                    did_plus = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if did_plus {
+                            stale = 0;
+                        } else {
+                            let sb = shared_best.lock().unwrap();
+                            if sb.0 < local_best && (rng.next_u64() & 1) == 0 {
+                                local_best = sb.0;
+                                best_f = sb.1.clone();
+                                best_s = sb.2.clone();
+                            }
+                            drop(sb);
+                            free = best_f.clone();
+                            sym = best_s.clone();
+                            fcanon = free.iter().map(|&t| znx2_canon_of(&act, t)).collect();
+                            stale = 0;
+                        }
+                    }
+                }
+                shared_best.lock().unwrap().4 += flips;
+            })
+        })
+        .collect();
+    for h in handles { h.join().unwrap(); }
+    let sb = shared_best.lock().unwrap();
+    println!(
+        "{{\"fmt\":\"{fmt}\",\"group\":\"znx2\",\"g\":{},\"init_rank\":{init_rank},\"best_rank\":{},\"best_free\":{},\"best_sym\":{},\"flips\":{},\"tested\":{},\"lifted\":{},\"seconds\":{:.2}}}",
+        2 * n, sb.0, sb.1.len(), sb.2.len(), sb.4, sb.5, sb.6, t0.elapsed().as_secs_f64()
     );
     0
 }
