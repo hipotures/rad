@@ -4,12 +4,12 @@
 
 ## State
 - `applied_directive_id`: `D009`
-- `queue_cursor`: `Q1` *(next to launch; D009 `Q0` running)*
-- `last_cycle`: `166` (`v164` D008-Q3 wrap 2: 0 drops; ut10 187 mod4 x147 stuck_step_2/3; kt9 179 / wt9 199 F2 0 mod4)
-- `active_run`: `C167 v165 D009-Q0` — `work/raw/rtx4090-screen-v165-d009-q0-sub1` (F2 sub1 199791:8 BigBurst+AnchorDrift: ug6 104, ug7 164, ug8 222, ww8 232, ul6 76, uk6 79)
-- `active_eta_utc`: `2026-12-06T15:53Z`
+- `queue_cursor`: `Q2` *(next to launch; `Q1` running)*
+- `last_cycle`: `167` (`v165` D009-Q0 sub1 199791:8: 0 drops; ug8 F2 221 with 9 mod4 (min_obs 54) -> offline lift-quad in `work/raw/d009-quad-ug8-221`)
+- `active_run`: `C168 v166 D009-Q1` — `work/raw/rtx4090-screen-v166-d009-q1-f3` (seeded F3 135019:6: wt6 67, wt7 104, sw6 103, sw7 159, ww7 159, kt7 81)
+- `active_eta_utc`: `2026-12-06T16:24Z`
 - `binary_active`: `work/builds/cargo-v24/release/fmm` (full CUDA build 9m38s; cargo test --lib 32/32; smoke mismatches=0). GPU idle ~10 min during build.
-- `cycles_since_rank_drop`: `3`
+- `cycles_since_rank_drop`: `4`
 - `escalation`: `none` *(allowed: `none` | `open`)*
 
 ## Recent Wins (last 3)
