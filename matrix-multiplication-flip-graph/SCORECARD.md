@@ -2,7 +2,7 @@
 
 Auto-generated catalog of all independently verified characteristic-0 bilinear decompositions archived in [`hipotures/rad`](https://github.com/hipotures/rad/tree/main/matrix-multiplication-flip-graph).
 
-- **Updated (UTC):** `2026-12-06T16:23:35Z` (base commit [`c2b3a8f77`](https://github.com/hipotures/rad/commit/c2b3a8f77b90c2c3a747485bd084398c44e0d532))
+- **Updated (UTC):** `2026-12-06T16:55:22Z` (base commit [`1ffeb5c24`](https://github.com/hipotures/rad/commit/1ffeb5c244fffceaca4ff53d48b88a49406a72f5))
 - **Coverage:** all **19** ISSAC '26 structured matrix families across **77** `(type, n)` pairs (`n = 4..10`), backed by **549** archived verified characteristic-0 `.scheme.txt` files (**41** best overall achieved in pure ternary `Z_T`, **36** strictly better over `Z[1/2]` / `Z[1/3]` / `Q`).
 - **Comparison baseline:** the published ISSAC '26 catalog ([`khoruzhii/flip-cpd`](https://github.com/khoruzhii/flip-cpd), arXiv:2511.10786) covers **`n = 2..5`** only (no `n >= 6` scheme files exist in it). Every `n = 6, 7, 8, 9, 10` entry below extends beyond the catalog.
 - **Interactive live catalog:** [`https://hipotures.github.io/machina-visualis/bilinear/live-catalog.html`](https://hipotures.github.io/machina-visualis/bilinear/live-catalog.html)
@@ -243,7 +243,7 @@ Matrix classes: `g` = general, `u` = upper triangular, `l` = lower triangular, `
 | `2026-12-06T14:53:31Z` | [**`ug6`**](#ug) | **104** | ring ↑ | `Z_T` | 1294 | 126 | [`9e8042ed5`](https://github.com/hipotures/rad/commit/9e8042ed5) | [`ug6_r104_zt.scheme.txt`](runs/20261129T1003Z-structured-formats-n6/results/ug6_r104_zt.scheme.txt) |
 | `2026-12-06T14:53:31Z` | [**`gt6`**](#gt) | **104** | ring ↑ | `Z_T` | 1294 | 126 | [`9e8042ed5`](https://github.com/hipotures/rad/commit/9e8042ed5) | [`gt6_r104_zt.scheme.txt`](runs/20261129T1003Z-structured-formats-n6/results/gt6_r104_zt.scheme.txt) |
 | `2026-12-06T14:38:51Z` | [**`ug6`**](#ug) | **104** | **`-1`** | `Q (d≤15)` | 1436 | 126 | [`ff591c339`](https://github.com/hipotures/rad/commit/ff591c339) | [`ug6_r104_q.scheme.txt`](runs/20261129T1003Z-structured-formats-n6/results/ug6_r104_q.scheme.txt) |
-| `2026-12-06T14:38:51Z` | [**`gt6`**](#gt) | **104** | **`-1`** | `Q (d≤15)` | 1436 | 126 | [`ff591c339`](https://github.com/hipotures/rad/commit/ff591c339) | [`gt6_r104_q.scheme.txt`](runs/20261129T1003Z-structured-formats-n6/results/gt6_r104_q.scheme.txt) |
+| `2026-12-06T14:38:51Z` | [**`gt6`**](#gt) | **104** | **`-1`** | `Q (d≤7)` | 1457 | 126 | [`ff591c339`](https://github.com/hipotures/rad/commit/ff591c339) | [`gt6_r104_q.scheme.txt`](runs/20261129T1003Z-structured-formats-n6/results/gt6_r104_q.scheme.txt) |
 | `2026-12-06T12:37:23Z` | [**`ss7`**](#ss) | **150** | **`-1`** | `Q (d≤12)` | 2543 | 343 | [`0c67518f9`](https://github.com/hipotures/rad/commit/0c67518f9) | [`ss7_r150_q.scheme.txt`](runs/20261129T1003Z-structured-formats-n6/results/ss7_r150_q.scheme.txt) |
 | `2026-12-06T12:06:45Z` | [**`ut9`**](#ut) | **141** | **`-1`** | `Q (d≤9)` | 2214 | 165 | [`fb3a1dcff`](https://github.com/hipotures/rad/commit/fb3a1dcff) | [`ut9_r141_q.scheme.txt`](runs/20261129T1003Z-structured-formats-n6/results/ut9_r141_q.scheme.txt) |
 | `2026-12-06T11:45:34Z` | [**`ww7`**](#ww) | **159** | **`-1`** | `Z[1/2]` | 2033 | 343 | [`fc6285404`](https://github.com/hipotures/rad/commit/fc6285404) | [`ww7_r159_q.scheme.txt`](runs/20261129T1003Z-structured-formats-n6/results/ww7_r159_q.scheme.txt) |
