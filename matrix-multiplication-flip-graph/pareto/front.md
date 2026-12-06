@@ -7,7 +7,7 @@ The selection works as follows:
 - the front over (adds CSE, G, maxden) is kept.
 
 Dominated files are pruned per format. The rank counts as a fourth axis, so a lower rank is never dominated by a higher one.
-The 79 front schemes (all formats) in `pareto/schemes/FMT/FMT_rR_a<adds>_g<G>_d<maxden>.scheme.txt` all verify (`mismatches=0`).
+The 76 front schemes (all formats) in `pareto/schemes/FMT/FMT_rR_a<adds>_g<G>_d<maxden>.scheme.txt` all verify (`mismatches=0`).
 They live only in `pareto/`. The one exception is `ug6_r107_zt` (C126), which is also a Track 1 `Z_T` record (108 -> 107) and was promoted by `cycle_ops.py promote`.
 
 | fmt | R | pool | baseline adds CSE / G | front: adds CSE / G (all `Z_T` or `Z`, d=1) |
@@ -17,9 +17,9 @@ They live only in `pareto/`. The one exception is `ug6_r107_zt` (C126), which is
 | ug6 | 105 | v154/03 (C156 Track 1 `Z_T` record 106 -> 105; rank-105 lifts, top 300) | - (new rank) | 439 / 501; 448 / 375; 450 / 357 |
 | ug6 | 106 | 4,529 files (v126-v127): 2,000 lowest-nnz of 2,851 unique; + v132/11 (3.7k files, top 300) + v150/03 (rank-106 lifts, top 300) + v157/03 + v160/01 | 627 / 35977.6 (106 `Q`, d<=4096) | 413 / 360; **415 / 195**; 423 / 185 |
 | gt6 | 106 | v160/02 (24.8k mod4, 2.8k lifts, v22 caps) | - | 444 / 406; 446 / 400; 449 / 398; 452 / 380; 453 / 336 |
-| ug6 | 107 | 30,230 lifts (v125-v126): 2,000 of 17,785 unique + v147/03, v150/03 (9.5k lifts each, top 300) | - (new rank) | 384 / 200; 386 / 138; 398 / 135 |
+| ug6 | 107 | 30,230 lifts (v125-v126): 2,000 of 17,785 unique + v147/03, v150/03 (9.5k lifts each, top 300) + v163/03 | - (new rank) | 384 / 200; 386 / 138; 398 / 135; 400 / 134 |
 | ug6 | 108 | 18,020 lifts (v125 Track 2 jobs 13-14): 2,000 of 11,760 unique | 411 / 220.0 | 386 / 130; 401 / 118 |
-| uu6 | 49 | 216k files (v92, v96) + v130/07 (34k lifts) + v134/13 (147k files, 64k unique; top 300 audited each) | 170 / 157.0 | 155 / 217; 158 / 171; 159 / 169; 160 / 167; 162 / 152; 163 / 144 |
+| uu6 | 49 | 216k files (v92, v96) + v130/07 (34k lifts) + v134/13 (147k files, 64k unique; top 300 audited each) + v163/04 | 170 / 157.0 | 155 / 217; **157 / 165**; 162 / 152; 163 / 144 |
 | ut6 | 49 | v135/10 (172k files, 75k unique, top 300 audited) | 182 / 193.0 | 162 / 179; 164 / 159; 165 / 145; 167 / 105 |
 | us6 | 86 | v136/11 (3.2k files, 2.1k unique, top 300 audited) | 391 / 359.0 | 365 / 389; 367 / 271; 375 / 247 |
 | uw6 | 86 | v136/12 (10.1k files, 9.2k unique, top 300 audited) | 343 / 419.0 | 326 / 381; 336 / 373; 338 / 349; 339 / 331; 353 / 329 |
@@ -29,7 +29,7 @@ They live only in `pareto/`. The one exception is `ug6_r107_zt` (C126), which is
 | wg6 | 126 | v139/09 (12.1k files, 7.9k unique, top 300 audited); kg6 120 pool (v139/10, best 604/365) is dominated by the record 284/45 | 633 / 148.0 | 620 / 204; 624 / 188; 626 / 180; 630 / 172 |
 | ut7 | 74 | v140/11 (32.9k files, 10.5k unique, top 300 audited) | 324 / 364.0 | 292 / 314; 304 / 306; 312 / 271 |
 | uu7 | 74 | v140/12 (31.5k files, 3.7k unique, top 300 audited) | 315 / 235.0 | 298 / 203 |
-| ul6 | 76 | 187k files (v78, v95, v96): 3,000 of 102k unique; + v129/09 (62k files, 36.6k unique, top 300 audited) + v147/05 (59k lifts, top 300 audited) | 276 / 245.0 | 262 / 235; 264 / 197; 270 / 194; 273 / 191; 277 / 155 |
+| ul6 | 76 | 187k files (v78, v95, v96): 3,000 of 102k unique; + v129/09 (62k files, 36.6k unique, top 300 audited) + v147/05 (59k lifts, top 300 audited) + v163/05 | 276 / 245.0 | 259 / 253; **262 / 185**; 277 / 155 |
 | sw4 | 33 | v131/13 (5.0k files, 3.8k unique, top 300 audited); rank 32 Z[1/2] is now the Track 1 record (F5, C132) | 136 / 108.0 | 128 / 118; 130 / 102; 134 / 96 |
 | st6 | 63 | v131/14 (108k files, 103k unique, top 300 audited) | 268 / 206.0 | 251 / 176 |
 | wt5 | 41 | v160/05 (2.4k lifts) | 147 / 53.0 | 142 / 49 |
@@ -47,7 +47,7 @@ They live only in `pareto/`. The one exception is `ug6_r107_zt` (C126), which is
 2. **ug4 34.** The new pool (184k lifts) moves the front from 108 / 182 to **103 / 167**, with G down to 83 at 115 additions. The baseline was 128 / 193.
 3. **v147 (D005-Q2, C149):** ug4 34 front moves to 102 / 163 and 104 / 109; first gt4 34 front (105 / 168 ... 115 / 68 vs baseline 133 / 204); ul6 76 gains 264 / 197 and 273 / 191; kt6 54 gains 192 / 72. ug6 107 and uu6 49 pools (v147/03-04) gave no new front point.
 4. **v150 (D006-Q2, C152, partial — jobs 04-06 lost to ENOSPC):** ug4 34 collapses to one point **101 / 70** (G -16% vs 115 / 83 at 14 fewer adds; baseline 128 / 193); ug6 106 `Z_T` **417 / 198**; gt4 107 / 116; ug6 107 398 / 135.
-5. **v154 (D007-Q2, C156, cargo-v22 capped pools):** first **ug6 105 `Z_T`** front (439 / 501 ... 450 / 357) — one multiplication fewer than 106 (417 / 198) at +22 adds; ug4 adds 100 / 173; gt4 107 / 96 replaces 107 / 116. uu6, ul6, kt6, ug6 106/107 pools gave no new front point. v157 (C159): ug6 106 -> 415 / 195 and 423 / 185; gt4 113 / 68 (replaces 115 / 68); kt6 191 / 82 (replaces 191 / 84). v160 (D008-Q5, C162): first fronts for gt6 106 (444 / 406 ... 453 / 336), kk5 45 (169 / 111 ... 183 / 89 vs baseline 182 / 117) and wt5 41 (142 / 49 vs 147 / 53); ug6 106 adds 413 / 360; st6 63 and sw4 33 unchanged.
+5. **v154 (D007-Q2, C156, cargo-v22 capped pools):** first **ug6 105 `Z_T`** front (439 / 501 ... 450 / 357) — one multiplication fewer than 106 (417 / 198) at +22 adds; ug4 adds 100 / 173; gt4 107 / 96 replaces 107 / 116. uu6, ul6, kt6, ug6 106/107 pools gave no new front point. v157 (C159): ug6 106 -> 415 / 195 and 423 / 185; gt4 113 / 68 (replaces 115 / 68); kt6 191 / 82 (replaces 191 / 84). v160 (D008-Q5, C162): first fronts for gt6 106 (444 / 406 ... 453 / 336), kk5 45 (169 / 111 ... 183 / 89 vs baseline 182 / 117) and wt5 41 (142 / 49 vs 147 / 53); ug6 106 adds 413 / 360; st6 63 and sw4 33 unchanged. v163 (C165): ul6 76 -> 262 / 185 (dominates 262 / 235 ... 273 / 191) + 259 / 253; uu6 49 -> 157 / 165 (dominates 158-160); ug6 107 adds 400 / 134.
 6. **uu6 49, ul6 76, kt6 54 (older pools):** the fronts come from old pools. Against the baseline they save 4-7% of the additions, and kt6 54 at 193 / 66 is better on both axes.
 7. **The minimum nnz is not the minimum CSE.** For example, the ug6 107 min-nnz scheme (nnz 1042) needs 412 additions, while the front scheme (nnz 1060) needs 384. Picking by `adds_cse` is therefore needed.
 8. **ug6 106 `Z_T` (C127, a Track 1 ring-up; gt6 106 `Z_T` is its isotwin).** This is the first rank-106 scheme without odd denominators.
