@@ -3,19 +3,19 @@
 > **Hard rules:** Strictly **<= 35 lines**. Only `OPERATOR` edits this file (overwrite in place; never append history — cycle logs live in `collab/cycles.jsonl`).
 
 ## State
-- `applied_directive_id`: `D006`
-- `queue_cursor`: `Q4` *(next to launch; `Q3` running)*
-- `last_cycle`: `152` (`v150` D006-Q2 Track 2: jobs 01-03 ug4/gt4/ug6 OK; died at job 04 uu6 on ENOSPC — /home/user inodes 100%; GPU idle ~10 min; archiving v125/v130/v147 -> work/archive)
-- `active_run`: `C153 v151 D006-Q3` — `work/raw/rtx4090-screen-v151-d006-q3-n910` (F2 at-r-drop 3183:6: kt9 180, kt10 243, wt9 201, wt10 265, uu9 142, uu10 188)
-- `active_eta_utc`: `2026-12-06T08:32Z`
-- `binary_active`: `work/builds/cargo-v21/release/fmm` (built, verify-struct smoke mismatches=0)
-- `cycles_since_rank_drop`: `4`
+- `applied_directive_id`: `D007`
+- `queue_cursor`: `Q1` *(next to launch; D007 `Q0` running)*
+- `last_cycle`: `153` (`v151` D006-Q3 n=9..10: **uu9 142 -> 141 Q** (live quad); uu10 187 mod4 x181 stuck_step_2/3; kt9 179 / kt10 242 / wt9 199 / wt10 263 F2, 0 mod4)
+- `active_run`: `C154 v152 D007-Q0` — `work/raw/rtx4090-screen-v152-d007-q0-n8` (F2 at-r-drop 3183:6: uk8 187, wt8 147, kt8 126, sk8 215, ul8 170, kk8 216)
+- `active_eta_utc`: `2026-12-06T09:03Z`
+- `binary_active`: `work/builds/cargo-v22/release/fmm` (built, smoke mismatches=0); D007 archive done: 167 runs packed, inodes 98.8% free
+- `cycles_since_rank_drop`: `0`
 - `escalation`: `none` *(allowed: `none` | `open`)*
 
 ## Recent Wins (last 3)
+- `C153 (v151)`: `uu9 142 -> 141 Q` (nnz 2214, F2 at-r-drop + v21 live quad-rescue). Restriction uu8 116 (rec 103) — no n-1 gain.
 - `C146 (D005 re-lift)`: `ss6 97 -> 95 Q` (maxden 266) + `sw8 239 -> 238 Q` (nnz 3374, maxden 1323; twins with maxden 39/51 in `work/raw/d005-relift`) — cargo-v20 `lift-f3 --attempts 4` on v132/v141 F5 pools (38/38 lifted Q files mismatches=0). Restrictions: ss5 60 (rec 58), sw7 166 (rec 164) — no n-1 gain.
 - `C143 (v142)`: `uk8 188 -> 187 Q` (`maxden=891`, stage2 mod-4 frontier)
-- `C141 (v140)`: `uk8 190 -> 188 Q`, `wt8 148 -> 147 Z` (stage2 mod-4 frontier)
 
 ## Top Walls (max 3 terse lines; updated on escalation or new wall)
 1. `us8 195` (C151): 90 F2 mod4 (min_obs=1) all stuck_step_2; offline lift-quad 28 files -> 0 lifts (16 no_reconstruction, 12 stuck_step_4..15).
