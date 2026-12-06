@@ -7,13 +7,14 @@ The selection works as follows:
 - the front over (adds CSE, G, maxden) is kept.
 
 Dominated files are pruned per format. The rank counts as a fourth axis, so a lower rank is never dominated by a higher one.
-The 76 front schemes (all formats) in `pareto/schemes/FMT/FMT_rR_a<adds>_g<G>_d<maxden>.scheme.txt` all verify (`mismatches=0`).
+The 77 front schemes (all formats) in `pareto/schemes/FMT/FMT_rR_a<adds>_g<G>_d<maxden>.scheme.txt` all verify (`mismatches=0`).
 They live only in `pareto/`. The one exception is `ug6_r107_zt` (C126), which is also a Track 1 `Z_T` record (108 -> 107) and was promoted by `cycle_ops.py promote`.
 
 | fmt | R | pool | baseline adds CSE / G | front: adds CSE / G (all `Z_T` or `Z`, d=1) |
 |---|---|---|---|---|
 | ug4 | 34 | 433k files (v33, v125 Track 2 job 15) + v130/08 (183k lifts, top 300 audited) + v147/01 (605k mod4, 343k lifts, top 300 audited) + v150/01 (601k mod4, 349k lifts, top 300) + v154/01 (630k mod4, v22 caps) | 128 / 193.0 | 100 / 173; **101 / 70** |
 | gt4 | 34 | v147/02 (513k mod4, 293k lifts, top 300 audited) + v150/02 (495k mod4, 281k lifts, top 300) + v154/02 (525k mod4, v22 caps) + v157/02 | 133 / 204.0 | 105 / 168; 107 / 96; 109 / 84; 112 / 76; 113 / 68 |
+| ug6 | 104 | Wave-14 (`v24` `199791:8` Track 1 `Z_T` record 105 -> 104; 12 `Z_T` lifts) | - (new rank) | **444 / 464** |
 | ug6 | 105 | v154/03 (C156 Track 1 `Z_T` record 106 -> 105; rank-105 lifts, top 300) | - (new rank) | 439 / 501; 448 / 375; 450 / 357 |
 | ug6 | 106 | 4,529 files (v126-v127): 2,000 lowest-nnz of 2,851 unique; + v132/11 (3.7k files, top 300) + v150/03 (rank-106 lifts, top 300) + v157/03 + v160/01 | 627 / 35977.6 (106 `Q`, d<=4096) | 413 / 360; **415 / 195**; 423 / 185 |
 | gt6 | 106 | v160/02 (24.8k mod4, 2.8k lifts, v22 caps) | - | 444 / 406; 446 / 400; 449 / 398; 452 / 380; 453 / 336 |
