@@ -480,6 +480,27 @@ __device__ __forceinline__ F5V f3add(F5V u, F5V v) {
   r.n2 = (u.n2 & zv) | (zu & v.n2) | (u.n & v.n) | (u.p & v.p2) | (u.p2 & v.p);
   return r;
 }
+// v25 full projective F5 distance: minimum nnz(a + k*b) over all k in {+1, -1, +2, -2}.
+template <bool kF3>
+__device__ __forceinline__ int zdist(F5V a, F5V b) {
+  int best = znnz(f3add(a, b));
+  int w = znnz(f3add(a, zneg(b)));
+  if (w < best) best = w;
+  const F5V b2 = f5mul2(b);
+  w = znnz(f3add(a, b2));
+  if (w < best) best = w;
+  w = znnz(f3add(a, zneg(b2)));
+  if (w < best) best = w;
+  return best;
+}
+__device__ __forceinline__ int f5unit(uint32_t i) {
+  switch (i & 3u) {
+    case 0: return 1;
+    case 1: return -1;
+    case 2: return 2;
+    default: return -2;
+  }
+}
 
 template <typename F, int S>
 __device__ __forceinline__ void setc(F (&t)[S][3], int s, int c, F v) {
@@ -1135,6 +1156,41 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       if constexpr (kZT) {
         if (zeq(x.a, y.a) || zeq(x.b, y.b) || zeq(x.c, y.c)) continue;
         const uint32_t r = xs(ws);
+        if constexpr (std::is_same<F, F5V>::value) {
+          // v25 full projective F5 plus-move: scale y by (aP, aQ, aR) in (F5*)^3 with aP*aQ*aR = 1 mod 5.
+          int aP = f5unit(r), aQ = f5unit(r >> 2);
+          if (sparse_plus) {
+            int best_w = 1 << 20;
+            const int p0 = P, s0 = static_cast<int>(r & 15u), o0 = odd_perm ? 1 : 0;
+#pragma unroll 1
+            for (int k = 0; k < 96; ++k) {
+              const int o = o0 ^ (k >= 48 ? 1 : 0);
+              const int k48 = k >= 48 ? (k - 48) : k;
+              const int pc = (p0 + (k48 >> 4)) % 3;
+              const int qc = o ? (pc + 2) % 3 : (pc + 1) % 3;
+              const int rc = o ? (pc + 1) % 3 : (pc + 2) % 3;
+              const int sc = (s0 + (k48 & 15)) & 15;
+              const int ap = f5unit(sc), aq = f5unit(sc >> 2), ar = zinv(ap * aq);
+              const F tyP = zmul(y.get(pc), ap), tyQ = zmul(y.get(qc), aq), tyR = zmul(y.get(rc), ar);
+              const F txP = f3add(x.get(pc), zneg(tyP));
+              const F tmQ = f3add(x.get(qc), zneg(tyQ));
+              const F tyRn = f3add(x.get(rc), tyR);
+              const int w = znnz(txP) + znnz(tmQ) + znnz(tyRn) + znnz(x.get(rc)) - znnz(x.get(pc)) + znnz(y.get(pc)) - znnz(y.get(rc));
+              if (w < best_w) { best_w = w; P = pc; Q = qc; R = rc; aP = ap; aQ = aq; }
+            }
+          }
+          const int aR = zinv(aP * aQ);
+          const F yP = zmul(y.get(P), aP), yQ = zmul(y.get(Q), aQ), yR = zmul(y.get(R), aR);
+          xP = f3add(x.get(P), zneg(yP));
+          const F mQ = f3add(x.get(Q), zneg(yQ));
+          const F yRn = f3add(x.get(R), yR);
+          mid = Tri<F>{col3(yP, mQ, x.get(R), P == 0 ? 0 : (Q == 0 ? 1 : 2)),
+                       col3(yP, mQ, x.get(R), P == 1 ? 0 : (Q == 1 ? 1 : 2)),
+                       col3(yP, mQ, x.get(R), P == 2 ? 0 : (Q == 2 ? 1 : 2))};
+          ynew = Tri<F>{col3(yP, yQ, yRn, P == 0 ? 0 : (Q == 0 ? 1 : 2)),
+                        col3(yP, yQ, yRn, P == 1 ? 0 : (Q == 1 ? 1 : 2)),
+                        col3(yP, yQ, yRn, P == 2 ? 0 : (Q == 2 ? 1 : 2))};
+        } else {
         bool nP = (r & 1u) != 0, nQ = ((r >> 1) & 1u) != 0;  // y' flips the signs of modes P, Q (and R if odd)
         if (sparse_plus) {
           int best_w = 1 << 20;
@@ -1168,6 +1224,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
         ynew = Tri<F>{col3(yP, yQ, yRn, P == 0 ? 0 : (Q == 0 ? 1 : 2)),
                       col3(yP, yQ, yRn, P == 1 ? 0 : (Q == 1 ? 1 : 2)),
                       col3(yP, yQ, yRn, P == 2 ? 0 : (Q == 2 ? 1 : 2))};
+        }
       } else {
         if (x.a == y.a || x.b == y.b || x.c == y.c) continue;
         // mid[P] = y[P], mid[Q] = x[Q]+y[Q], mid[R] = x[R]
@@ -1319,11 +1376,39 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
         const uint32_t both = (1u << x) | (1u << y);
         F best_nv = zero_f<F>(), best_got = zero_f<F>();
         int best_oi = -1, best_d = 1 << 20;
-        const int n_orients = dual_orient ? 2 : 1;
+        // v25: in F3/F5 (sadd always succeeds), skip the unused second orientation at rank == best
+        // when anneal_lam && !sparse_lam (pure unbiased diffusion at rank == best).
+        const bool opt_mode = !anneal_lam ? sparse_lam : (rank > best || sparse_lam);
+        const bool want_sparse = !anneal_lam ? sparse_lam : (rank > best);
+        const int n_orients = (dual_orient && (!kF3 || !anneal_lam || sparse_lam || rank > best)) ? 2 : 1;
 #pragma unroll 1
         for (int oi = 0; oi < n_orients; ++oi) {
           const F a_x = oi ? mf : me, a_y = oi ? me : mf;
           const F g = shfl_f(kFull, (is_x ^ (oi != 0)) ? mf : me, is_x ? y : x);
+          F cand_nv = zero_f<F>();
+          if constexpr (std::is_same<F, F5V>::value) {
+            if (opt_mode) {
+              // v25: evaluate all 4 nonzero F5 scalars {+lam, -lam, +2*lam, -2*lam} with zero extra shuffles.
+              int best_sc_w = want_sparse ? (1 << 20) : -(1 << 20);
+              const int lams[4] = {lam, -lam, 2 * lam, -2 * lam};
+#pragma unroll
+              for (int li = 0; li < 4; ++li) {
+                const int lv = lams[li];
+                F cl = zero_f<F>();
+                if (is_x) cl = f3add(a_x, zmul(g, sigma * lv));
+                else if (is_y) cl = f3add(a_y, zmul(g, -lv));
+                const int w_me = (is_x || is_y) ? znnz(cl) : 0;
+                const int w_tot = __shfl_sync(kFull, w_me, x) + __shfl_sync(kFull, w_me, y);
+                if (want_sparse ? (w_tot < best_sc_w) : (w_tot > best_sc_w)) {
+                  best_sc_w = w_tot;
+                  cand_nv = cl;
+                }
+              }
+            } else {
+              if (is_x) cand_nv = f3add(a_x, zmul(g, sigma * lam));
+              else if (is_y) cand_nv = f3add(a_y, zmul(g, -lam));
+            }
+          } else {
           F c0 = zero_f<F>(), c1 = zero_f<F>();
           bool o0 = false, o1 = false;
           if (is_x) {  // x[e] += lam*sigma*y[e]
@@ -1350,8 +1435,9 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
               }
             }
           }
-          const F cand_nv = use1 ? c1 : c0;
-          if (!dual_orient) {
+          cand_nv = use1 ? c1 : c0;
+          }
+          if (n_orients == 1) {
             best_oi = 0; best_nv = cand_nv; best_got = g;
             break;
           }
