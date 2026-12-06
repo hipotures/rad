@@ -4,12 +4,12 @@
 
 ## State
 - `applied_directive_id`: `D005`
-- `queue_cursor`: `Q2` *(next to launch; `Q1` running)*
-- `last_cycle`: `147` (`v145` D005-Q0 F5 pd2: 0 strict drops; ss6 F5 reached 95 again = record, wt6/ww6/kt8/sw6/sw7 no hops)
-- `active_run`: `C148 v146 D005-Q1` — `work/raw/rtx4090-screen-v146-d005-q1-f3-pd2` (6x300s F3 pd2 1597/3645: sw8 238, ww7 181, ww8 267, wt6 67, ss6 95, ww6 114)
-- `active_eta_utc`: `2026-12-06T06:03Z`
+- `queue_cursor`: `Q3` *(next to launch; `Q2` running)*
+- `last_cycle`: `148` (`v146` D005-Q1 F3 pd2: 0 drops on ww7/ww8/wt6/ww6; sw8 238 / ss6 95 skipped — new Q records have den%3==0, no F3 image)
+- `active_run`: `C149 v147 D005-Q2` (Track 2) — `work/raw/rtx4090-screen-v147-d005-q2-pareto` (6x300s at-r 3183:6 pd0: ug4 34, gt4 34, ug6 107, uu6 49, ul6 76, kt6 54)
+- `active_eta_utc`: `2026-12-06T06:23Z`
 - `binary_active`: `work/builds/cargo-v20/release/fmm` (built, verify-struct smoke mismatches=0)
-- `cycles_since_rank_drop`: `1`
+- `cycles_since_rank_drop`: `2`
 - `escalation`: `none` *(allowed: `none` | `open`)*
 
 ## Recent Wins (last 3)
@@ -24,4 +24,6 @@
 
 ## Notes for Architect
 - D005 `build_cmd` bug: `${PRE:+FMM_PREBUILT_GPU_LIB=...} cargo` expands to a command word, not an env assignment ("No such file or directory"). Built with `env CARGO_TARGET_DIR=... ${PRE:+FMM_PREBUILT_GPU_LIB=...} cargo build --release`.
+- F3 on sw8/ss6: use old records sw8 239 / ss6 97 as starts next Q1 (new Q records have no F3 image).
+- launch bug: at-r src lookup ignores suffixed records (`ug4_r34_rec12_zt`, `gt4_r34_isotwin_zt`); v147.sh patched by hand.
 - Not yet re-lifted: `v134 sw8 238` F3 pool (4062 files; sw8 238 now record, only <238 would matter).
