@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en" data-tm-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>cwc-dash</title>
+  <!-- All URLs are relative: works at any host/port or reverse-proxy subpath. -->
+  <link rel="stylesheet" href="./vendor/cwc-dash/css/mechanics.css">
+  <script>
+    // Apply saved theme before first paint.
+    document.documentElement.dataset.tmTheme = localStorage.getItem('cwcdash.theme') || 'dark';
+  </script>
+  <script defer src="./vendor/cwc-dash/lib/echarts.min.js"></script>
+  <script defer src="./vendor/cwc-dash/js/theme.js"></script>
+  <script defer src="./vendor/cwc-dash/js/select.js"></script>
+  <script defer src="./vendor/cwc-dash/js/app.js"></script>
+</head>
+<body>
+  <header class="tm-topbar">
+    <span class="tm-brand">cwc-dash</span>
+    <span class="tm-field"><span class="tm-label" id="filter-label">Filter</span><select id="filter" class="tm-select" aria-labelledby="filter-label"></select></span>
+    <span class="tm-field"><span class="tm-label" id="run-label">Run</span><select id="run" class="tm-select" aria-labelledby="run-label"></select></span>
+    <span class="tm-field"><span class="tm-label" id="baseline-label">Baseline</span><select id="baseline" class="tm-select" aria-labelledby="baseline-label"></select></span>
+    <span class="tm-field"><span class="tm-label">Window</span>
+      <span id="window" class="tm-seg" role="group" aria-label="Time window">
+        <button type="button" data-v="5m">5m</button><button type="button" data-v="15m">15m</button><button type="button" data-v="1h">1h</button><button type="button" data-v="6h">6h</button><button type="button" data-v="all">all</button>
+      </span></span>
+    <span class="tm-field"><span class="tm-label">Theme</span>
+      <span id="theme" class="tm-seg" role="group" aria-label="Theme">
+        <button type="button" data-v="dark">Dark</button><button type="button" data-v="light">Light</button><button type="button" data-v="coffee">Coffee</button>
+      </span></span>
+    <span class="tm-spacer"></span>
+    <span id="live-pill" class="tm-pill" data-state="IDLE">IDLE</span>
+    <span id="status" class="tm-meta" aria-live="polite"></span>
+    <span id="countdown" class="tm-meta">diff in 10s</span>
+    <button id="pause" type="button" class="tm-btn" aria-pressed="false">Pause</button>
+    <button id="refresh" type="button" class="tm-btn">Refresh</button>
+    <button id="reset-view" type="button" class="tm-btn">Reset view</button>
+  </header>
+
+  <main>
+    <section id="kpis" class="tm-kpi-strip" aria-label="Headline KPIs"></section>
+    <div id="panels" class="tm-panels"><div class="tm-state">Loading…</div></div>
+    <section id="diagnostics" class="tm-diag-row" aria-label="CWC Diagnostics"></section>
+  </main>
+
+  <dialog id="zoom" class="tm-dialog tm-dialog--chart" aria-labelledby="zoom-title">
+    <header class="tm-dialog__head">
+      <span id="zoom-title"></span>
+      <button id="zoom-close" type="button" class="tm-icon-btn" aria-label="Close">
+        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square"><path d="M3 3l10 10M13 3L3 13"/></svg>
+      </button>
+    </header>
+    <div id="zoom-notes" class="tm-cell__notes"></div>
+    <div id="zoom-chart" class="tm-dialog__chart"></div>
+  </dialog>
+</body>
+</html>

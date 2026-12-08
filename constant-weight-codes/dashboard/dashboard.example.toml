@@ -1,0 +1,11 @@
+# Example cwc-dash configuration (lowest precedence: CLI flags > CWC_DASH_* env > TOML).
+bind = "127.0.0.1:8788"
+runs_root = "work/runs"
+db = "work/dashboard/cwc_dash.db"
+poll_ms = 2500
+host_poll_sec = 5.0
+# auth_token = "replace-with-random-secret"
+
+# Optional explicit run mappings:
+# [run]
+# baseline = "work/runs/20261208T180000Z-mode-b-a32_12_13"
