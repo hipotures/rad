@@ -1208,10 +1208,10 @@ pub fn run_mode_b_campaign(
                 if let Some(r) = rung_in_ladder {
                     // Geometric PT ladder with uniform Hamiltonian across rungs for exact detailed balance.
                     let (t_min, t_max, mw) = match regime {
-                        0 => (0.10f32, 1.40f32, 0u32),
-                        1 => (0.14f32, 2.20f32, 0u32),
-                        2 => (1.20f32, 16.0f32, 1u32),
-                        _ => (0.08f32, 1.80f32, 0u32),
+                        0 => (0.08f32, 1.15f32, 0u32),
+                        1 => (0.12f32, 1.75f32, 0u32),
+                        2 => (0.90f32, 10.0f32, 1u32),
+                        _ => (0.06f32, 1.40f32, 0u32),
                     };
                     let ladder_ts = geometric_temp_ladder(t_min, t_max, pt_rungs);
                     let t_r = ladder_ts[r];
@@ -1712,30 +1712,69 @@ pub fn run_mode_b_campaign(
             fetched_best_snaps.push((2, e_val, cw_val, isl, modeb.get_island_code(isl, true)?));
         }
 
-        // 4. Pre-fetch bounded top Snap-Back candidate island codes (prioritizing Phase-3
-        //    Low-Energy Barrier Breaker states E <= 6 at the front of the queue!).
+        // 4. Pre-fetch bounded Snap-Back candidate island codes using per-cohort stratification
+        //    so low-E base-seed clones never starve out-of-hull neighbor/orbit cohorts, while
+        //    prioritizing Phase-3 Low-Energy Barrier Breaker states (E <= 12) at the front!
         let mut prefetched_snap_words: Vec<(u8, u8, bool, Vec<u32>)> = Vec::new();
         if cfg.snap_per_round > 0 && cfg.snap_k_max > 0 {
-            let mut cands_isl: Vec<(u8, u32, u32, usize, bool)> = Vec::new();
+            let cw_pre_cap = cfg.snap_k_max.saturating_mul(3);
+            let mut per_coh: Vec<Vec<(u8, u32, u32, usize, bool)>> = vec![Vec::new(); n_cohorts.max(1)];
             for (isl, m_i) in last_meta.iter().enumerate() {
-                if m_i.best_strict_e > 0 && m_i.best_conf_words as usize <= cfg.snap_k_max * 2 {
+                let cid = island_cohort[isl].min(per_coh.len() - 1);
+                if m_i.best_strict_e > 0 && (m_i.best_conf_words as usize) <= cw_pre_cap {
                     let sig = (m_i.best_strict_e, m_i.best_conf_words, m_i.step.saturating_sub(m_i.stall));
                     if fetched_best_sig.get(&isl).copied() != Some(sig) {
-                        let prio = if m_i.best_strict_e <= 6 { 0u8 } else { 1u8 };
-                        cands_isl.push((prio, m_i.best_conf_words, m_i.best_strict_e, isl, true));
+                        let prio = if m_i.best_strict_e <= 12 { 0u8 } else { 1u8 };
+                        per_coh[cid].push((prio, m_i.best_conf_words, m_i.best_strict_e, isl, true));
                     }
                 }
                 if m_i.cur_strict_e > 0
                     && m_i.cur_strict_e != m_i.best_strict_e
-                    && m_i.cur_conf_words as usize <= cfg.snap_k_max * 2
+                    && (m_i.cur_conf_words as usize) <= cw_pre_cap
                 {
-                    let prio = if m_i.cur_strict_e <= 6 { 0u8 } else { 1u8 };
-                    cands_isl.push((prio, m_i.cur_conf_words, m_i.cur_strict_e, isl, false));
+                    let prio = if m_i.cur_strict_e <= 12 { 0u8 } else { 1u8 };
+                    per_coh[cid].push((prio, m_i.cur_conf_words, m_i.cur_strict_e, isl, false));
                 }
             }
-            cands_isl.sort_unstable_by_key(|&(prio, cw, e, _, _)| (prio, e, cw));
-            let prefetch_cap = (cfg.snap_per_round * 2).min(cands_isl.len());
-            for &(prio, _, _, isl, use_best) in cands_isl.iter().take(prefetch_cap) {
+            for bucket in &mut per_coh {
+                bucket.sort_unstable_by_key(|&(prio, cw, e, _, _)| (prio, e, cw));
+            }
+            let prefetch_cap = (cfg.snap_per_round * 2).max(n_cohorts);
+            let mut selected: Vec<(u8, u32, u32, usize, bool)> = Vec::with_capacity(prefetch_cap);
+            let mut taken_isl: HashSet<(usize, bool)> = HashSet::with_capacity(prefetch_cap * 2);
+            // Round-robin pass 1: pick the single best eligible candidate from each cohort first.
+            let rot = pt_round_ctr % per_coh.len();
+            for offset in 0..per_coh.len() {
+                if selected.len() >= prefetch_cap {
+                    break;
+                }
+                let bucket = &per_coh[(rot + offset) % per_coh.len()];
+                if let Some(&cand) = bucket.first()
+                    && taken_isl.insert((cand.3, cand.4))
+                {
+                    selected.push(cand);
+                }
+            }
+            // Pass 2: fill any remaining prefetch slots globally by (prio, e, cw).
+            if selected.len() < prefetch_cap {
+                let mut rest: Vec<(u8, u32, u32, usize, bool)> = per_coh
+                    .into_iter()
+                    .flatten()
+                    .filter(|c| !taken_isl.contains(&(c.3, c.4)))
+                    .collect();
+                rest.sort_unstable_by_key(|&(prio, cw, e, _, _)| (prio, e, cw));
+                for cand in rest {
+                    if selected.len() >= prefetch_cap {
+                        break;
+                    }
+                    if taken_isl.insert((cand.3, cand.4)) {
+                        selected.push(cand);
+                    }
+                }
+            }
+            // Keep barrier-breaker candidates (prio == 0) at the front of the queue.
+            selected.sort_unstable_by_key(|&(prio, cw, e, _, _)| (prio, e, cw));
+            for &(prio, _, _, isl, use_best) in &selected {
                 if use_best {
                     let m_i = &last_meta[isl];
                     fetched_best_sig.insert(
@@ -2022,15 +2061,17 @@ pub fn run_mode_b_campaign(
                 max_melted_base_drift = pre_extra_drift;
             }
 
-            // Phase 3 Low-Energy Barrier Breaker (E <= 6, vc <= 4):
+            // Phase 3 Low-Energy Barrier Breaker (E <= 12, vc <= 6):
             // Sweep small extra_k in {0, 4, 8, 12} to test if exact Mode A + BBMC snaps straight to M+1.
-            let extra_ks: Vec<usize> = if is_barrier_cand && k_vc <= 4 {
+            let barrier_active = is_barrier_cand && k_vc <= 6;
+            let extra_ks: Vec<usize> = if barrier_active {
                 vec![0, 4, 8, 12]
             } else {
                 vec![cfg.snap_extra_k]
             };
 
             let mut scored_neighbors: Option<Vec<(u32, usize)>> = None;
+            let mut any_sent = false;
             for &ek in &extra_ks {
                 if Instant::now() >= deadline || stop_requested() {
                     break;
@@ -2111,18 +2152,19 @@ pub fn run_mode_b_campaign(
                     Ok(()) => {
                         inflight_snapped.insert(base_hash);
                         snap_submitted += 1;
-                        if is_barrier_cand && k_vc <= 4 && ek > 0 {
+                        if barrier_active && ek > 0 {
                             barrier_breaker_sweeps += 1;
                         }
-                        if ek == extra_ks[0] {
-                            submitted_this_round += 1;
-                        }
+                        any_sent = true;
                     }
                     Err(mpsc::TrySendError::Full(_)) => {
                         break;
                     }
                     Err(mpsc::TrySendError::Disconnected(_)) => break,
                 }
+            }
+            if any_sent {
+                submitted_this_round += 1;
             }
         }
 

@@ -17,7 +17,7 @@
   const S = {
     allRuns: [], runs: [], filter: 'all', run: null, baseline: '', window: '15m',
     theme: localStorage.getItem('cwcdash.theme') || 'dark',
-    paused: false, countdown: DIFF_EVERY_SEC,
+    paused: false, countdown: DIFF_EVERY_SEC, runsPollTicks: 0, runsSig: '',
     gen: null, rev: null, hostId: null,
     models: new Map(), charts: new Map(), diagCharts: new Map(), layoutKey: '',
     lastPayload: null, lastBytes: 0, lastAt: null, zoom: null,
@@ -444,8 +444,15 @@
     fillSelect($('#baseline'), [['', '— none —']].concat(S.allRuns.filter((r) => r.id !== S.run).map((r) => [r.id, r.mode + ' · ' + r.label])), S.baseline);
   }
 
-  async function loadRuns() {
+  function computeRunsSig(d) {
+    return (d.runs || []).map((r) => r.id + ':' + r.status).join('|');
+  }
+
+  async function loadRuns(preserveIfUnchanged) {
     const d = await api('./api/runs');
+    const sig = computeRunsSig(d);
+    if (preserveIfUnchanged && sig === S.runsSig) return !!S.run;
+    S.runsSig = sig;
     S.allRuns = d.runs || [];
     const filterOpts = [['all', 'All runs (' + S.allRuns.length + ')']];
     for (const m of d.modes || []) filterOpts.push(['mode:' + m, 'Mode: ' + m]);
@@ -482,6 +489,10 @@
 
   async function diff() {
     if (!S.run || S.gen == null) return loadAll();
+    S.runsPollTicks += 1;
+    if (S.runsPollTicks % 3 === 0) {
+      try { await loadRuns(true); } catch (_) {}
+    }
     const d = await api('./api/runs/' + encodeURIComponent(S.run) + '/diff?' + viewParams({
       gen: S.gen, since_rev: S.rev, since_host_id: S.hostId,
     }));
