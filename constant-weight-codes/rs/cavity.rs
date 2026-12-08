@@ -16,6 +16,7 @@ use crate::code::{
     AffineHullF2, CwcParams, Rng, analyze_structure, canonical_code_hash, dist_hist_json,
     save_canonical_hex, seed_drift, verify_code,
 };
+use crate::dr::{percentile_f64, percentile_u32};
 use crate::gpu::GpuScanner;
 use crate::maxclique::solve_snap_back_budgeted;
 use crate::telemetry::{
@@ -376,6 +377,93 @@ pub fn run_cavity_search(
     let mut gpu_scan_ms = seed_cav.kernel_ms as f64;
     let mut recent_bbmc_ms: Vec<f64> = Vec::with_capacity(512);
     let mut recent_cand_len: Vec<u32> = Vec::with_capacity(512);
+    let mut prev_tel_wall = t0;
+    let mut prev_tel_scans = scans_run;
+    let mut prev_tel_scan_ms = gpu_scan_ms;
+
+    if let Some(ref mut tw) = tel {
+        let (ts, epoch) = utc_now_iso_and_epoch();
+        let spec = format!(
+            "{{\"ts\":\"{ts}\",\"ts_epoch\":{epoch},\"n\":{},\"d\":{},\"w\":{},\"seed_m\":{base_m},\"best_m\":{best_valid_size},\"seed_non_mod4_pairs\":{},\"best_non_mod4_pairs\":{},\"seed_dist_hist\":{seed_dist_sig},\"best_dist_hist\":{seed_dist_sig},\"islands\":[]}}",
+            p.n,
+            p.d,
+            p.w,
+            seed_stats.non_mod4_pairs,
+            seed_stats.non_mod4_pairs,
+        );
+        tw.write_spectrum_atomic(&spec);
+    }
+
+    let emit_tel_if_due = |tel: &mut Option<RunTelemetryWriter>,
+                           prev_tel_wall: &mut Instant,
+                           prev_tel_scans: &mut u64,
+                           prev_tel_scan_ms: &mut f64,
+                           scans_run: u64,
+                           gpu_scan_ms: f64,
+                           bbmc_submitted: u64,
+                           bbmc_completed: u64,
+                           bbmc_timeouts: u64,
+                           bbmc_too_large: u64,
+                           scan_overflows: u64,
+                           best_valid_size: usize,
+                           best_valid_code: &[u32],
+                           best_e_min: u32,
+                           max_valid_drift: usize,
+                           max_valid_ooh: usize,
+                           distinct_m_codes: usize,
+                           distinct_dist_hists: usize,
+                           recent_bbmc_ms: &[f64],
+                           recent_cand_len: &[u32]| {
+        if let Some(tw) = tel {
+            if tw.metrics_due() {
+                let now_i = Instant::now();
+                let dt_ms = now_i.duration_since(*prev_tel_wall).as_secs_f64() * 1e3;
+                let d_scans = scans_run.saturating_sub(*prev_tel_scans);
+                let d_scan_ms = (gpu_scan_ms - *prev_tel_scan_ms).max(0.0);
+                let host_gap = (dt_ms - d_scan_ms).max(0.0);
+                *prev_tel_wall = now_i;
+                *prev_tel_scans = scans_run;
+                *prev_tel_scan_ms = gpu_scan_ms;
+
+                let (ts, epoch) = utc_now_iso_and_epoch();
+                let el = t0.elapsed().as_secs_f64();
+                let sweeps_per_min = (d_scans as f64) * 60_000.0 / dt_ms.max(1e-3);
+                let gpu_pct = (100.0 * d_scan_ms / dt_ms.max(1e-3)).clamp(0.0, 100.0);
+                let ovf_pct = if scans_run > 0 { 100.0 * scan_overflows as f64 / scans_run as f64 } else { 0.0 };
+                let tl_pct = if scans_run > 0 { 100.0 * bbmc_too_large as f64 / scans_run as f64 } else { 0.0 };
+                let to_pct = if bbmc_completed > 0 { 100.0 * bbmc_timeouts as f64 / bbmc_completed as f64 } else { 0.0 };
+                let b_p50 = percentile_f64(recent_bbmc_ms, 50.0);
+                let b_p95 = percentile_f64(recent_bbmc_ms, 95.0);
+                let c_p50 = percentile_u32(recent_cand_len, 50.0);
+                let c_p95 = percentile_u32(recent_cand_len, 95.0);
+                let best_nm4 = analyze_structure(best_valid_code, &hull).non_mod4_pairs;
+                let line = format!(
+                    "{{\"ts\":\"{ts}\",\"ts_epoch\":{epoch},\"elapsed_sec\":{el:.2},\"budget_sec\":{:.2},\"pct\":{:.2},\"mode\":\"cavity\",\"target\":\"A({},{},{})\",\"sweeps_per_min\":{sweeps_per_min:.1},\"gpu_busy_pct\":{gpu_pct:.2},\"modeb_ms\":0.0,\"scan_ms\":{d_scan_ms:.2},\"host_gap_ms\":{host_gap:.2},\"best_m\":{best_valid_size},\"coh_e_p1\":{best_e_min},\"valid_ooh\":{max_valid_ooh},\"valid_non_mod4\":{best_nm4},\"core_drift\":{max_valid_drift},\"drift\":{max_valid_drift},\"unique_states\":{distinct_m_codes},\"ovf_pct\":{ovf_pct:.2},\"too_large_pct\":{tl_pct:.2},\"timeout_pct\":{to_pct:.2},\"bbmc_p50_ms\":{b_p50:.3},\"bbmc_p95_ms\":{b_p95:.3},\"cand_p50\":{c_p50},\"cand_p95\":{c_p95},\"duplicates_seen\":0,\"scans\":{scans_run},\"bbmc_submitted\":{bbmc_submitted},\"bbmc_completed\":{bbmc_completed},\"distinct_dist_hists\":{distinct_dist_hists}}}",
+                    cfg.seconds,
+                    (100.0 * el / cfg.seconds.max(1.0)).clamp(0.0, 100.0),
+                    p.n,
+                    p.d,
+                    p.w,
+                );
+                tw.append_timeseries(&line);
+            }
+            if tw.spectrum_due() {
+                let (ts, epoch) = utc_now_iso_and_epoch();
+                let best_st = analyze_structure(best_valid_code, &hull);
+                let spec = format!(
+                    "{{\"ts\":\"{ts}\",\"ts_epoch\":{epoch},\"n\":{},\"d\":{},\"w\":{},\"seed_m\":{base_m},\"best_m\":{},\"seed_non_mod4_pairs\":{},\"best_non_mod4_pairs\":{},\"seed_dist_hist\":{seed_dist_sig},\"best_dist_hist\":{},\"islands\":[]}}",
+                    p.n,
+                    p.d,
+                    p.w,
+                    best_valid_code.len(),
+                    seed_stats.non_mod4_pairs,
+                    best_st.non_mod4_pairs,
+                    dist_hist_json(&best_st.dist_hist),
+                );
+                tw.write_spectrum_atomic(&spec);
+            }
+        }
+    };
 
     let drain_outcomes = |scanner: &mut GpuScanner,
                               frontier: &mut Vec<BasinState>,
@@ -813,6 +901,28 @@ pub fn run_cavity_search(
                         max_valid_ooh,
                     ));
                 }
+                emit_tel_if_due(
+                    &mut tel,
+                    &mut prev_tel_wall,
+                    &mut prev_tel_scans,
+                    &mut prev_tel_scan_ms,
+                    scans_run,
+                    gpu_scan_ms,
+                    bbmc_submitted,
+                    bbmc_completed,
+                    bbmc_timeouts,
+                    bbmc_too_large,
+                    scan_overflows,
+                    best_valid_size,
+                    &best_valid_code,
+                    best_e_min,
+                    max_valid_drift,
+                    max_valid_ooh,
+                    seen_code_hashes.len(),
+                    seen_dist_sigs.len(),
+                    &recent_bbmc_ms,
+                    &recent_cand_len,
+                );
             }
         }
 
@@ -1015,20 +1125,28 @@ pub fn run_cavity_search(
                 max_valid_ooh,
             ));
         }
-        if let Some(ref mut tw) = tel {
-            if tw.metrics_due() {
-                let (ts, epoch) = utc_now_iso_and_epoch();
-                let el = t0.elapsed().as_secs_f64();
-                let line = format!(
-                    "{{\"ts\":\"{ts}\",\"ts_epoch\":{epoch},\"elapsed_sec\":{el:.2},\"budget_sec\":{:.2},\"pct\":{:.2},\"scans\":{scans_run},\"bbmc_submitted\":{bbmc_submitted},\"bbmc_completed\":{bbmc_completed},\"bbmc_timeouts\":{bbmc_timeouts},\"bbmc_too_large\":{bbmc_too_large},\"best_valid_m\":{best_valid_size},\"best_e_min\":{best_e_min},\"distinct_m_codes\":{},\"distinct_dist_hists\":{},\"max_drift\":{max_valid_drift},\"max_ooh\":{max_valid_ooh},\"gpu_scan_ms\":{gpu_scan_ms:.2}}}",
-                    cfg.seconds,
-                    (100.0 * el / cfg.seconds.max(1.0)).clamp(0.0, 100.0),
-                    seen_code_hashes.len(),
-                    seen_dist_sigs.len(),
-                );
-                tw.append_timeseries(&line);
-            }
-        }
+        emit_tel_if_due(
+            &mut tel,
+            &mut prev_tel_wall,
+            &mut prev_tel_scans,
+            &mut prev_tel_scan_ms,
+            scans_run,
+            gpu_scan_ms,
+            bbmc_submitted,
+            bbmc_completed,
+            bbmc_timeouts,
+            bbmc_too_large,
+            scan_overflows,
+            best_valid_size,
+            &best_valid_code,
+            best_e_min,
+            max_valid_drift,
+            max_valid_ooh,
+            seen_code_hashes.len(),
+            seen_dist_sigs.len(),
+            &recent_bbmc_ms,
+            &recent_cand_len,
+        );
     }
 
     worker_abort.store(true, Ordering::Relaxed);
