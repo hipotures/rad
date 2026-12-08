@@ -138,3 +138,16 @@ The checks below build HEAD in an isolated target dir. `cargo test --release --l
   Cause: pass 0 attacks the first 64 E_min cavities sorted by word value. This is a deterministic, coordinate-biased subset,
   and the basin frontier rarely revisits the seed. The old overflow bug happened to supply a random subset instead.
   On the 72-word record, no version found anything in 20 s.
+
+## Follow-up 3: verification of the uncommitted pass-0 shuffle fix (2026-12-08)
+
+These checks used a working-tree snapshot on top of 43f236468, with sha256 prefixes of `rs/cavity.rs` and `rs/mode_b.rs` = e47f35b5d6ea ea6bfb22c3dd .
+The fix shuffles each equal-E cavity group before truncating to `max_cavities_per_basin` and in every pass, pass 0 included.
+The pair pool now uses the shuffled list. Mode B adds a cap on queued Snap-Back jobs (`inflight + ready >= 2*workers + 2`).
+`cargo test --release --lib`: 16/16 pass.
+
+- `l0` M=62 base, 30 s: M=63 found for seeds 42, 7 and 11, with 1, 7 and 12 records (VERIFIED).
+  Without the fix, the same setup found 0 in 6 runs. The regression from Follow-up 2 is resolved.
+- 72-word record, 20 s: no M=73 and no new basins. This matches every earlier version.
+- Mode B `--init-mode cavity`, 256 islands, 60 s: no deadlock (1,188 Snap-Back jobs submitted and completed).
+  All four cohorts reached best E=6, compared with E 41-61 for the earlier neighbor cohorts. There were no novel hits.
