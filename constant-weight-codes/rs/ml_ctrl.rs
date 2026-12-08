@@ -624,6 +624,8 @@ pub struct CwcMlController {
     pub val_auc_valid: bool,
     pub gate_open: bool,
     pub latest_top_features: Vec<(String, f64)>,
+    // Strictly causal adaptive threshold for "slow/hard BBMC hole" (updated on refit from train slice p75)
+    pub hard_ms_thr: f64,
     // Shadow-only hard-hole predictor gate + 10% deterministic audit bucket
     pub shadow_flagged: u64,
     pub shadow_tp: u64,
@@ -661,6 +663,7 @@ impl CwcMlController {
             val_auc_valid: false,
             gate_open: false,
             latest_top_features: Vec::new(),
+            hard_ms_thr: 0.05,
             shadow_flagged: 0,
             shadow_tp: 0,
             audit_n: 0,
@@ -841,8 +844,8 @@ impl CwcMlController {
             0.92 * self.cohort_ema_cand[cid] + 0.08 * (obs.cand_len as f64);
         self.cohort_ema_ms[cid] = 0.92 * self.cohort_ema_ms[cid] + 0.08 * obs.bbmc_ms;
 
-        // Hard-hole binary label + Shadow-mode & 10% deterministic audit bucket tracking
-        let is_hard = obs.timed_out || obs.too_large || obs.bbmc_ms >= 1.5 || obs.cand_len >= 500;
+        // Hard-hole binary label (100% leak-free BBMC outcome: timeout, too_large, or slow BBMC > hard_ms_thr)
+        let is_hard = obs.timed_out || obs.too_large || obs.bbmc_ms >= self.hard_ms_thr;
         let is_audit = (obs.base_hash % 10) == 0;
         if is_audit {
             self.audit_n += 1;
@@ -878,16 +881,25 @@ impl CwcMlController {
         let n = self.buf.len();
         let split = ((n * 4) / 5).max(16).min(n.saturating_sub(8));
         let all_x: Vec<&[f64]> = self.buf.iter().map(|o| o.features.as_slice()).collect();
+        // Leak-free regression target: actual post-scan BBMC CPU solve time in log-microseconds
+        // (ZERO input features such as `cand_len` mixed into the target!).
         let y_cost: Vec<f64> = self
             .buf
             .iter()
-            .map(|o| (1.0 + o.bbmc_ms + 0.01 * o.cand_len as f64).ln())
+            .map(|o| (1.0 + o.bbmc_ms.max(0.0) * 1000.0).ln())
             .collect();
+        // Strictly causal p75 threshold computed ONLY from the training slice (floored at 0.005 ms)
+        // so hard_clf learns genuine slow/timeout BBMC holes without leakage or degenerate all-zero labels.
+        let mut train_ms: Vec<f64> = self.buf.iter().take(split).map(|o| o.bbmc_ms).collect();
+        train_ms.sort_by(|a, b| a.total_cmp(b));
+        let p75_idx = ((train_ms.len() * 3) / 4).min(train_ms.len().saturating_sub(1));
+        self.hard_ms_thr = train_ms.get(p75_idx).copied().unwrap_or(0.05).max(0.005);
+        let thr_ms = self.hard_ms_thr;
         let y_hard: Vec<f64> = self
             .buf
             .iter()
             .map(|o| {
-                if o.timed_out || o.too_large || o.bbmc_ms >= 1.5 || o.cand_len >= 500 {
+                if o.timed_out || o.too_large || o.bbmc_ms >= thr_ms {
                     1.0
                 } else {
                     0.0
