@@ -2427,6 +2427,9 @@ pub fn run_mode_b_campaign(
                 if completed_snapped.contains(&base_hash) || inflight_snapped.contains(&base_hash) {
                     continue;
                 }
+                if inflight_snapped.len() + ready_jobs.len() >= n_workers * 2 + 2 {
+                    break;
+                }
                 let k_hole = target_m - valid_base.len();
 
                 // H4: Dynamic scan_cap regrowth on overflow!

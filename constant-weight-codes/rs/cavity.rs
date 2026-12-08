@@ -160,6 +160,22 @@ fn select_extra_shell(ranked: &[usize], r: usize, pass: usize, rng: &mut Rng) ->
     pool
 }
 
+/// Shuffle `(word, energy)` entries uniformly within each equal-energy group (preserving ascending E order)
+/// so truncating to `max_cavities_per_basin` or slicing pass 0 never biases toward low bitmask values.
+fn shuffle_within_energy_groups(cavs: &mut [(u32, u16)], rng: &mut Rng) {
+    let mut i = 0;
+    while i < cavs.len() {
+        let mut j = i + 1;
+        while j < cavs.len() && cavs[j].1 == cavs[i].1 {
+            j += 1;
+        }
+        if j - i > 1 {
+            rng.shuffle(&mut cavs[i..j]);
+        }
+        i = j;
+    }
+}
+
 #[cfg(feature = "gpu")]
 pub fn run_cavity_search(
     ref_seed_code: &[u32],
@@ -273,13 +289,16 @@ pub fn run_cavity_search(
     seen_dist_sigs.insert(seed_dist_sig.clone());
     let mut seen_base_hashes: HashSet<u64> = HashSet::with_capacity(65_536);
 
+    let mut seed_cav_words = seed_cav.words;
+    shuffle_within_energy_groups(&mut seed_cav_words, &mut rng);
+    seed_cav_words.truncate(cfg.max_cavities_per_basin);
     let mut frontier: Vec<BasinState> = vec![BasinState {
         code: ref_seed_code.to_vec(),
         hash: seed_hash,
         is_novel_sig: false,
         drift: 0,
         e_min: seed_e_min,
-        cavities: seed_cav.words.into_iter().take(cfg.max_cavities_per_basin).collect(),
+        cavities: seed_cav_words,
         visits: 0,
     }];
 
@@ -655,17 +674,17 @@ pub fn run_cavity_search(
                     }
                 }
 
+                let mut cav_new_words = cav_new.words;
+                let mut basin_rng = Rng::new(h ^ cfg.seed);
+                shuffle_within_energy_groups(&mut cav_new_words, &mut basin_rng);
+                cav_new_words.truncate(cfg.max_cavities_per_basin);
                 frontier.push(BasinState {
                     code: full,
                     hash: h,
                     is_novel_sig,
                     drift,
                     e_min: e_min_new,
-                    cavities: cav_new
-                        .words
-                        .into_iter()
-                        .take(cfg.max_cavities_per_basin)
-                        .collect(),
+                    cavities: cav_new_words,
                     visits: 0,
                 });
                 // Keep frontier bounded and prioritized by (e_min asc, !is_novel_sig, visits asc, drift desc).
@@ -711,17 +730,10 @@ pub fn run_cavity_search(
         //    Pass 0 tests all E_min words first, then up to max_cavities_per_basin; subsequent
         //    passes cycle with randomized radial shells around N(x) U {x}.
         let mut cav_list = basin_snapshot.cavities.clone();
-        if pass > 0 && cav_list.len() > 1 {
-            // Keep E_min words at the front, shuffle within same-E groups for diversity.
-            let mut i = 0;
-            while i < cav_list.len() {
-                let mut j = i + 1;
-                while j < cav_list.len() && cav_list[j].1 == cav_list[i].1 {
-                    j += 1;
-                }
-                rng.shuffle(&mut cav_list[i..j]);
-                i = j;
-            }
+        if cav_list.len() > 1 {
+            // Always shuffle within equal-E groups (including pass 0) so we never bias toward
+            // low-valued bitmasks when |E_min| > max_cav_this_pass.
+            shuffle_within_energy_groups(&mut cav_list, &mut rng);
         }
 
         let max_cav_this_pass = if pass == 0 {
@@ -929,8 +941,8 @@ pub fn run_cavity_search(
         // 2. Compatible cavity-pair simultaneous attack: insert TWO compatible low-E cavity words
         //    (x1, x2) whose conflict sets overlap maximally so |N(x1) U N(x2)| is minimal!
         if cfg.pair_attack && Instant::now() < deadline && !stop_requested() {
-            let pair_pool_n = basin_snapshot.cavities.len().min(192);
-            let pool = &basin_snapshot.cavities[..pair_pool_n];
+            let pair_pool_n = cav_list.len().min(192);
+            let pool = &cav_list[..pair_pool_n];
             let pool_confs: Vec<Vec<usize>> = pool
                 .iter()
                 .map(|&(w, _)| conflict_indices(&basin_snapshot.code, w, max_ov))
