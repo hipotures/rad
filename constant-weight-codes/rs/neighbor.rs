@@ -21,7 +21,11 @@ use crate::code::{
 pub fn delete_bit(x: u32, bit: u32) -> u32 {
     let low_mask = if bit == 0 { 0 } else { (1u32 << bit) - 1 };
     let low = x & low_mask;
-    let high = (x >> (bit + 1)) << bit;
+    let high = if bit >= 31 {
+        0
+    } else {
+        (x >> (bit + 1)) << bit
+    };
     low | high
 }
 

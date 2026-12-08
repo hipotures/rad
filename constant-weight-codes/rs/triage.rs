@@ -784,6 +784,214 @@ pub fn run_prepare_submission(
     Ok(())
 }
 
+fn parse_cycle_perm(line: &str, n: usize) -> Result<Vec<usize>, String> {
+    let mut perm: Vec<usize> = (0..n).collect();
+    let mut rest = line;
+    while let Some(open) = rest.find('(') {
+        let after = &rest[open + 1..];
+        let Some(close) = after.find(')') else {
+            return Err(format!("unclosed '(' in cycle permutation: {line}"));
+        };
+        let inside = &after[..close];
+        let elems: Vec<usize> = inside
+            .split(',')
+            .filter(|t| !t.trim().is_empty())
+            .map(|t| {
+                t.trim()
+                    .parse::<usize>()
+                    .map_err(|e| format!("bad cycle index `{t}`: {e}"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        for &idx in &elems {
+            if idx >= n {
+                return Err(format!("cycle index {idx} >= n={n}"));
+            }
+        }
+        if elems.len() > 1 {
+            for i in 0..elems.len() {
+                perm[elems[i]] = elems[(i + 1) % elems.len()];
+            }
+        }
+        rest = &after[close + 1..];
+    }
+    Ok(perm)
+}
+
+#[inline]
+fn apply_perm_u32(word: u32, perm: &[usize]) -> u32 {
+    let mut out = 0u32;
+    for (i, &dst) in perm.iter().enumerate() {
+        if ((word >> i) & 1) != 0 {
+            out |= 1u32 << dst;
+        }
+    }
+    out
+}
+
+fn parse_raw_word(s: &str, n: u32, force_hex: bool) -> Result<u32, String> {
+    if !force_hex && s.len() == n as usize && s.bytes().all(|b| b == b'0' || b == b'1') {
+        u32::from_str_radix(s, 2).map_err(|e| format!("bad binary word `{s}`: {e}"))
+    } else {
+        u32::from_str_radix(s, 16).map_err(|e| format!("bad hex word `{s}`: {e}"))
+    }
+}
+
+fn expand_bfs_orbits(base_words: &[u32], perms: &[Vec<usize>]) -> Vec<u32> {
+    use std::collections::{HashSet, VecDeque};
+    let mut seen: HashSet<u32> = HashSet::with_capacity(base_words.len() * 16);
+    let mut q: VecDeque<u32> = VecDeque::new();
+    for &w in base_words {
+        if seen.insert(w) {
+            q.push_back(w);
+        }
+    }
+    while let Some(cur) = q.pop_front() {
+        for perm in perms {
+            let nxt = apply_perm_u32(cur, perm);
+            if seen.insert(nxt) {
+                q.push_back(nxt);
+            }
+        }
+    }
+    let mut out: Vec<u32> = seen.into_iter().collect();
+    out.sort_unstable();
+    out
+}
+
+/// Parse a raw Brouwer seed (`$BASE=16`, `$EXEC orbit`, `$EXEC cycle [blocks...]`, or raw binary/hex),
+/// verify it as a valid `(n, d, w)` CWC, optionally write canonical sorted `$BASE=16` hex to `out_path`,
+/// and print a compact JSON manifest entry including SHA-256 checksums and GF(2) `hull_dim`.
+pub fn run_normalize_seed(
+    in_path: &Path,
+    out_path: Option<&Path>,
+    p: CwcParams,
+    url: Option<&str>,
+) -> Result<(), String> {
+    let raw_bytes =
+        fs::read(in_path).map_err(|e| format!("reading {}: {e}", in_path.display()))?;
+    let raw_sha = sha256_hex(&raw_bytes);
+    let text = String::from_utf8(raw_bytes)
+        .map_err(|e| format!("non-UTF8 seed {}: {e}", in_path.display()))?;
+    let lines: Vec<&str> = text
+        .lines()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .collect();
+    if lines.is_empty() {
+        return Err(format!("empty seed file {}", in_path.display()));
+    }
+
+    let first = lines[0];
+    let n = p.n as usize;
+    let words: Vec<u32> = if first.starts_with("$EXEC orbit") {
+        let mut perms: Vec<Vec<usize>> = Vec::new();
+        let mut base_words: Vec<u32> = Vec::new();
+        let mut in_words = false;
+        for &l in &lines[1..] {
+            if l == ".." {
+                in_words = true;
+                continue;
+            }
+            if !in_words {
+                if l.contains('(') {
+                    perms.push(parse_cycle_perm(l, n)?);
+                }
+            } else {
+                base_words.push(parse_raw_word(l, p.n, false)?);
+            }
+        }
+        expand_bfs_orbits(&base_words, &perms)
+    } else if first.starts_with("$EXEC cycle") {
+        let parts: Vec<&str> = first.split_whitespace().collect();
+        let blocks: Vec<usize> = if parts.len() <= 2 {
+            vec![n]
+        } else {
+            parts[2..]
+                .iter()
+                .map(|t| t.parse::<usize>().map_err(|e| format!("bad cycle block `{t}`: {e}")))
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        let sum: usize = blocks.iter().sum();
+        if sum != n {
+            return Err(format!("$EXEC cycle blocks {blocks:?} sum to {sum} != n={n}"));
+        }
+        let mut perm: Vec<usize> = (0..n).collect();
+        let mut pos = 0usize;
+        for blen in blocks {
+            for i in 0..blen {
+                let src_str = pos + i;
+                let dst_str = pos + ((i + 1) % blen);
+                perm[n - 1 - src_str] = n - 1 - dst_str;
+            }
+            pos += blen;
+        }
+        let mut base_words = Vec::new();
+        for &l in &lines[1..] {
+            base_words.push(parse_raw_word(l, p.n, false)?);
+        }
+        expand_bfs_orbits(&base_words, &[perm])
+    } else if first.starts_with("$BASE=16") {
+        let mut out = Vec::with_capacity(lines.len().saturating_sub(1));
+        for &l in &lines[1..] {
+            if l.starts_with('$') {
+                continue;
+            }
+            out.push(parse_raw_word(l, p.n, true)?);
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    } else {
+        let mut out = Vec::with_capacity(lines.len());
+        for &l in &lines {
+            if l.starts_with('$') {
+                continue;
+            }
+            out.push(parse_raw_word(l, p.n, false)?);
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    };
+
+    verify_code(p, &words)?;
+    let hull = AffineHullF2::from_seed(&words);
+    let st = analyze_structure(&words, &hull);
+
+    let file_path = out_path.unwrap_or(in_path);
+    if let Some(op) = out_path {
+        save_canonical_hex(op, p, &words)?;
+    }
+    let file_bytes =
+        fs::read(file_path).map_err(|e| format!("reading {}: {e}", file_path.display()))?;
+    let file_sha = sha256_hex(&file_bytes);
+
+    let mut canon = String::with_capacity(words.len() * 9);
+    for &w in &words {
+        canon.push_str(&format!("{w:08x}\n"));
+    }
+    let canonical_sha = sha256_hex(canon.as_bytes());
+    let url_json = match url {
+        Some(u) => format!("\"{}\"", json_escape(u)),
+        None => "null".to_string(),
+    };
+    println!(
+        "{{\"n\":{},\"d\":{},\"w\":{},\"size\":{},\"hull_dim\":{},\"linear_rank\":{},\"url\":{},\"file\":\"{}\",\"raw_sha256\":\"{}\",\"file_sha256\":\"{}\",\"canonical_sha256\":\"{}\"}}",
+        p.n,
+        p.d,
+        p.w,
+        words.len(),
+        st.hull_dim,
+        st.linear_rank,
+        url_json,
+        json_escape(&file_path.display().to_string()),
+        raw_sha,
+        file_sha,
+        canonical_sha,
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -30,7 +30,7 @@ use cwc::telemetry::{
     RunEndSummary, emit_end_summary, emit_finite_scan_done, emit_new_record,
     exit_code_if_interrupted, install_signal_handlers, resolve_run_dir, sha256_file,
 };
-use cwc::triage::{run_prepare_submission, run_triage};
+use cwc::triage::{run_normalize_seed, run_prepare_submission, run_triage};
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::time::Instant;
@@ -1613,15 +1613,44 @@ fn cmd_orbit_search(args: &[String]) {
     );
 }
 
+fn cmd_normalize_seed(args: &[String]) {
+    let mut in_path = PathBuf::new();
+    let mut out_path: Option<PathBuf> = None;
+    let mut n = 0u32;
+    let mut d = 0u32;
+    let mut w = 0u32;
+    let mut url: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--in" => { in_path = PathBuf::from(&args[i + 1]); i += 2; }
+            "--out" => { out_path = Some(PathBuf::from(&args[i + 1])); i += 2; }
+            "--n" => { n = args[i + 1].parse().unwrap(); i += 2; }
+            "--d" => { d = args[i + 1].parse().unwrap(); i += 2; }
+            "--w" => { w = args[i + 1].parse().unwrap(); i += 2; }
+            "--url" => { url = Some(args[i + 1].clone()); i += 2; }
+            other => die(format!("unknown normalize-seed arg: {other}")),
+        }
+    }
+    if in_path.as_os_str().is_empty() {
+        die("normalize-seed requires --in <path>");
+    }
+    let p = CwcParams::new(n, d, w).unwrap_or_else(|e| die(e));
+    if let Err(e) = run_normalize_seed(&in_path, out_path.as_deref(), p, url.as_deref()) {
+        die(e);
+    }
+}
+
 fn main() {
     install_signal_handlers();
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 2 {
-        die("usage: cwc triage|prepare-submission|seed-neighbor|orbit-search|parity|parity-mode-b|inspect|seed-plus1|lift-seed|mode-b|bench-gpu|bench-reservoir|dr [options]");
+        die("usage: cwc triage|prepare-submission|normalize-seed|seed-neighbor|orbit-search|parity|parity-mode-b|inspect|seed-plus1|lift-seed|mode-b|bench-gpu|bench-reservoir|dr [options]");
     }
     match args[1].as_str() {
         "triage" => cmd_triage(&args[2..]),
         "prepare-submission" => cmd_prepare_submission(&args[2..]),
+        "normalize-seed" => cmd_normalize_seed(&args[2..]),
         "seed-neighbor" => cmd_seed_neighbor(&args[2..]),
         "orbit-search" => cmd_orbit_search(&args[2..]),
         "parity" => cmd_parity(&args[2..]),
