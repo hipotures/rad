@@ -95,27 +95,21 @@ pub fn fmt_hms(sec: f64) -> String {
     format!("{h:02}:{m:02}:{s:02}")
 }
 
-/// Compact ETA formatter (e.g. `25m`, `1h12m`, `42s`).
+/// Fixed-width ETA formatter (e.g. `14m00s`, `07m30s`, `00m42s`, `01h12m`) so terminal columns never jump.
 pub fn fmt_eta(rem_sec: f64) -> String {
     let s = rem_sec.max(0.0).round() as u64;
-    if s < 60 {
-        format!("{s}s")
-    } else if s < 3600 {
+    if s < 3600 {
         let m = s / 60;
         let rs = s % 60;
-        if rs == 0 {
-            format!("{m}m")
-        } else {
-            format!("{m}m{rs:02}s")
-        }
+        format!("{m:02}m{rs:02}s")
     } else {
         let h = s / 3600;
         let m = (s % 3600) / 60;
-        format!("{h}h{m:02}m")
+        format!("{h:02}h{m:02}m")
     }
 }
 
-/// Format open-ended search budget prefix: `[00:05:00/00:30:00  17% ETA 25m]`.
+/// Format open-ended search budget prefix: `[00:05:00/00:30:00  17% ETA 25m00s]`.
 pub fn fmt_budget(elapsed_sec: f64, budget_sec: f64) -> String {
     let pct = if budget_sec > 0.0 {
         (100.0 * elapsed_sec / budget_sec).clamp(0.0, 100.0)
