@@ -95,3 +95,25 @@ byte-for-byte. The RNG-dependent files (`l0_p01_M62` and all `augM73`) do **not*
 so the original run used another seed that was not recorded. Equivalent but not identical files are
 obtained, and items 1-4 above do not depend on the RNG for the base codes. The scan takes about 6 s for
 4 codes on 8 threads.
+
+## Follow-up: verification of commit f0fd5c189 (2026-12-08)
+
+Commit `f0fd5c189` adds a GPU min-E cavity scanner, `cwc cavity`, the Mode-B `--init-mode cavity` option, dist-hist novelty and ML/UCB changes.
+
+- **GPU cavity scanner: PASS.** It matches the CPU exhaustive scan (`scripts/analysis/ext_scan.c`) on all four codes:
+  record E_min=6 (12 words), `l0` 5 (720; 30,180 with E<=6), `s0` 1 (12; 168 with E<=2), `s1` 0 (16).
+  `cargo test --release --lib`: 16/16 tests pass.
+- **`cwc cavity` off-by-one: FAIL.** `rs/cavity.rs:319` passes `k_for_m = M - |valid_base|` to
+  `solve_snap_back_budgeted`. In that function, `upgrade` has k words and the alternatives have k-1 words.
+  As a result, size-M codes are saved and announced as NEW_RECORD, every size-M alternative is dropped
+  (`full.len() != base_m`), and M+1 is never searched. Measured over 20 s from the `l0` M=62 base:
+  the original code wrote 7,853 false "records" (all M=62, VERIFIED as codes, sharing 59 words with the base),
+  with `distinct_m_codes=1`. Patched to `job.k_for_m + 1`, it found 9 genuine M=63 codes (verify_cwc VERIFIED)
+  and 2,244 basins (1,780 distinct dist-hists). On the 72-word record, both versions found nothing
+  in 20 s (about 2,800 BBMC jobs, `r` up to 12).
+- **UCB damping has no effect on behavior.** `arm_shares()` is used only for telemetry, and `score_candidate()` is never called.
+  Island-to-cohort assignment stays static (`group_idx % n_cohorts`).
+- **Minor:** `scan_min_e_cavities` takes E_min from a probe that may have overflowed. Callers also ignore
+  `overflowed`, so a truncated set of cavity words (in arbitrary order) can be used silently.
+  The `cwc cavity` out-dir receives about 90 basin files/s on non-record bases, which is an inode risk on long runs.
+- Not exercised: a live Mode-B `--init-mode cavity` run. The GPU was in use by another job.
