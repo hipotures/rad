@@ -117,3 +117,24 @@ Commit `f0fd5c189` adds a GPU min-E cavity scanner, `cwc cavity`, the Mode-B `--
   `overflowed`, so a truncated set of cavity words (in arbitrary order) can be used silently.
   The `cwc cavity` out-dir receives about 90 basin files/s on non-record bases, which is an inode risk on long runs.
 - Not exercised: a live Mode-B `--init-mode cavity` run. The GPU was in use by another job.
+
+## Follow-up 2: verification of fix commit 951b879ec (2026-12-08)
+
+The checks below build HEAD in an isolated target dir. `cargo test --release --lib`: 16/16 pass.
+
+- **k+1 fix: PASS.** Upgrades are now M+1 (s0 base: 64 VERIFIED M=52 records, stopped by the 64-record cap).
+  Alternative size-M codes now feed the basin frontier (`l0`: about 3,000 distinct M codes in 30 s).
+- **Inode caps: PASS.** The basin-file cap is 64, plus a few `dropped_e` saves (64-66 observed). The same-M record cap is 64.
+- **Overflow-safe `scan_min_e_cavities`: PASS on the tested paths.** E_min stays exact (`l0` 5/720, `s0` 1/12, record 6/12).
+  When E_min+slack overflows, the scan falls back to the E_min words only.
+- **Mode-B live ML routing:** `arm_shares` now orders the Snap-Back prefetch (pass 2), and `score_candidate` orders BBMC jobs.
+  GPU island allocation per cohort is still static. All `extra_ks` holes are now GPU-scanned before dispatch,
+  so the ones that do not fit the queue are scanned and then dropped.
+- **Search-yield regression (measured), with its cause identified.** From the `l0` M=62 base:
+  - fixed HEAD: 0 M=63 hits in 6 runs × 30 s (seeds 42/7/11, slack 1/2, max-cavities 256/1024/4096);
+  - f0fd5c189 + k+1-only patch: 9 hits per 30 s, reproducibly;
+  - HEAD + shuffle of same-E cavity groups also in pass 0 (`rs/cavity.rs:626`, drop `pass > 0`): 12/8/9 hits for seeds 42/7/11.
+
+  Cause: pass 0 attacks the first 64 E_min cavities sorted by word value. This is a deterministic, coordinate-biased subset,
+  and the basin frontier rarely revisits the seed. The old overflow bug happened to supply a random subset instead.
+  On the 72-word record, no version found anything in 20 s.
