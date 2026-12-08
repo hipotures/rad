@@ -809,7 +809,7 @@ pub fn percentile_f32(vals: &[f32], q: f64) -> f64 {
     }
     let mut s = vals.to_vec();
     s.sort_unstable_by(|a, b| a.total_cmp(b));
-    let idx = (((s.len() - 1) as f64) * q).round() as usize;
+    let idx = (((s.len() - 1) as f64) * q.clamp(0.0, 1.0)).round() as usize;
     s[idx] as f64
 }
 
@@ -819,7 +819,7 @@ pub fn percentile_f64(vals: &[f64], q: f64) -> f64 {
     }
     let mut s = vals.to_vec();
     s.sort_unstable_by(|a, b| a.total_cmp(b));
-    let idx = (((s.len() - 1) as f64) * q).round() as usize;
+    let idx = (((s.len() - 1) as f64) * q.clamp(0.0, 1.0)).round() as usize;
     s[idx] as f64
 }
 
@@ -829,7 +829,7 @@ pub fn percentile_u32(vals: &[u32], q: f64) -> u32 {
     }
     let mut s = vals.to_vec();
     s.sort_unstable();
-    let idx = (((s.len() - 1) as f64) * q).round() as usize;
+    let idx = (((s.len() - 1) as f64) * q.clamp(0.0, 1.0)).round() as usize;
     s[idx]
 }
 

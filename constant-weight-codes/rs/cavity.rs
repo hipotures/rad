@@ -432,10 +432,10 @@ pub fn run_cavity_search(
                 let ovf_pct = if scans_run > 0 { 100.0 * scan_overflows as f64 / scans_run as f64 } else { 0.0 };
                 let tl_pct = if scans_run > 0 { 100.0 * bbmc_too_large as f64 / scans_run as f64 } else { 0.0 };
                 let to_pct = if bbmc_completed > 0 { 100.0 * bbmc_timeouts as f64 / bbmc_completed as f64 } else { 0.0 };
-                let b_p50 = percentile_f64(recent_bbmc_ms, 50.0);
-                let b_p95 = percentile_f64(recent_bbmc_ms, 95.0);
-                let c_p50 = percentile_u32(recent_cand_len, 50.0);
-                let c_p95 = percentile_u32(recent_cand_len, 95.0);
+                let b_p50 = percentile_f64(recent_bbmc_ms, 0.50);
+                let b_p95 = percentile_f64(recent_bbmc_ms, 0.95);
+                let c_p50 = percentile_u32(recent_cand_len, 0.50);
+                let c_p95 = percentile_u32(recent_cand_len, 0.95);
                 let best_nm4 = analyze_structure(best_valid_code, &hull).non_mod4_pairs;
                 let line = format!(
                     "{{\"ts\":\"{ts}\",\"ts_epoch\":{epoch},\"elapsed_sec\":{el:.2},\"budget_sec\":{:.2},\"pct\":{:.2},\"mode\":\"cavity\",\"target\":\"A({},{},{})\",\"sweeps_per_min\":{sweeps_per_min:.1},\"gpu_busy_pct\":{gpu_pct:.2},\"modeb_ms\":0.0,\"scan_ms\":{d_scan_ms:.2},\"host_gap_ms\":{host_gap:.2},\"best_m\":{best_valid_size},\"coh_e_p1\":{best_e_min},\"valid_ooh\":{max_valid_ooh},\"valid_non_mod4\":{best_nm4},\"core_drift\":{max_valid_drift},\"drift\":{max_valid_drift},\"unique_states\":{distinct_m_codes},\"ovf_pct\":{ovf_pct:.2},\"too_large_pct\":{tl_pct:.2},\"timeout_pct\":{to_pct:.2},\"bbmc_p50_ms\":{b_p50:.3},\"bbmc_p95_ms\":{b_p95:.3},\"cand_p50\":{c_p50},\"cand_p95\":{c_p95},\"duplicates_seen\":0,\"scans\":{scans_run},\"bbmc_submitted\":{bbmc_submitted},\"bbmc_completed\":{bbmc_completed},\"distinct_dist_hists\":{distinct_dist_hists}}}",
