@@ -1677,6 +1677,7 @@ fn cmd_cavity(args: &[String]) {
     let mut pair_attack = true;
     let mut max_cavities_per_basin = 256usize;
     let mut max_frontier = 128usize;
+    let mut max_saved_basins = 64usize;
     let mut max_scan_cap = 262_144u32;
     let mut max_bbmc_cands = cwc::maxclique::DEFAULT_MAX_BBMC_CANDS;
     let mut bbmc_node_budget = 500_000u64;
@@ -1703,6 +1704,7 @@ fn cmd_cavity(args: &[String]) {
             "--no-pairs" => { pair_attack = false; i += 1; }
             "--max-cavities" => { max_cavities_per_basin = args[i + 1].parse().unwrap(); i += 2; }
             "--max-frontier" => { max_frontier = args[i + 1].parse().unwrap(); i += 2; }
+            "--max-saved-basins" => { max_saved_basins = args[i + 1].parse().unwrap(); i += 2; }
             "--max-scan-cap" => { max_scan_cap = args[i + 1].parse().unwrap(); i += 2; }
             "--max-bbmc-cands" => { max_bbmc_cands = args[i + 1].parse().unwrap(); i += 2; }
             "--node-budget" => { bbmc_node_budget = args[i + 1].parse().unwrap(); i += 2; }
@@ -1732,6 +1734,7 @@ fn cmd_cavity(args: &[String]) {
         pair_attack,
         max_cavities_per_basin,
         max_frontier,
+        max_saved_basins,
         max_scan_cap,
         max_bbmc_cands,
         bbmc_node_budget,

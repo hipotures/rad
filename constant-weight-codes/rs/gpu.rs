@@ -530,15 +530,18 @@ impl GpuScanner {
     }
 
     /// Auto-discover the exact minimum single-word insertion energy E_min(code) across all C(n, w),
-    /// then return all cavity words with E(x, code) <= E_min + slack (capped at `cap`).
+    /// then return cavity words with E(x, code) <= E_min + slack (capped at `cap`).
+    /// Sound even under buffer overflow: unit-step probing up to E=12 (plus step-down verification
+    /// when a larger probe overflows) guarantees `e_min` is exact across all tiles.
     pub fn scan_min_e_cavities(
         &self,
         code: &[u32],
         slack: u32,
         cap: u32,
     ) -> Result<(u32, CavityScanResult), String> {
-        let probes = [0u32, 2, 4, 6, 8, 10, 12, 16, 24, 32, 48, 64];
+        let probes = [0u32, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 20, 24, 32, 48, 64];
         let mut total_ms = 0f32;
+        let mut prev_empty_e: Option<u32> = None;
         let mut found_res: Option<CavityScanResult> = None;
         for &pe in &probes {
             let res = self.scan_cavities(code, pe, cap, None)?;
@@ -547,23 +550,54 @@ impl GpuScanner {
                 found_res = Some(res);
                 break;
             }
+            prev_empty_e = Some(pe);
         }
         let mut res = found_res.ok_or_else(|| "scan_min_e_cavities found no words up to E=64".to_string())?;
-        let e_min = res.words.iter().map(|&(_, e)| e as u32).min().unwrap_or(res.max_e);
+        // If probe jumped by >1 AND overflowed, binary-search down in (prev_empty_e, res.max_e]
+        // so tile-ordered truncation can never hide a smaller E_min in a later tile.
+        let mut e_min = if !res.overflowed {
+            res.words.iter().map(|&(_, e)| e as u32).min().unwrap_or(res.max_e)
+        } else {
+            let mut lo = prev_empty_e.map_or(0, |p| p + 1);
+            let mut hi = res.words.iter().map(|&(_, e)| e as u32).min().unwrap_or(res.max_e);
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                let probe = self.scan_cavities(code, mid, cap, None)?;
+                total_ms += probe.kernel_ms;
+                if probe.total_found > 0 {
+                    hi = if !probe.overflowed {
+                        probe.words.iter().map(|&(_, e)| e as u32).min().unwrap_or(mid)
+                    } else {
+                        mid
+                    };
+                    res = probe;
+                } else {
+                    lo = mid + 1;
+                }
+            }
+            hi
+        };
         let want_e = e_min.saturating_add(slack);
-        if want_e > res.max_e {
+        if want_e > res.max_e || (res.overflowed && want_e < res.max_e) {
             let mut res2 = self.scan_cavities(code, want_e, cap, None)?;
-            res2.kernel_ms += total_ms;
-            return Ok((e_min, res2));
-        }
-        // Filter to <= want_e cleanly (also check if probe overflowed while want_e < probe_e)
-        if res.overflowed && want_e < res.max_e {
-            let mut res2 = self.scan_cavities(code, want_e, cap, None)?;
-            res2.kernel_ms += total_ms;
+            total_ms += res2.kernel_ms;
+            if res2.overflowed && slack > 0 {
+                // Fall back to exact E_min alone if E_min + slack overflows `cap` so E_min words are never lost.
+                let mut res_min = self.scan_cavities(code, e_min, cap, None)?;
+                total_ms += res_min.kernel_ms;
+                res_min.kernel_ms = total_ms;
+                return Ok((e_min, res_min));
+            }
+            res2.kernel_ms = total_ms;
             return Ok((e_min, res2));
         }
         res.words.retain(|&(_, e)| (e as u32) <= want_e);
-        res.total_found = res.words.len() as u32;
+        if !res.overflowed {
+            res.total_found = res.words.len() as u32;
+            if let Some(&(_, e0)) = res.words.first() {
+                e_min = e0 as u32;
+            }
+        }
         res.max_e = want_e;
         res.kernel_ms = total_ms;
         Ok((e_min, res))

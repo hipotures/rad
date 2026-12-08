@@ -1956,20 +1956,31 @@ pub fn run_mode_b_campaign(
                     selected.push(cand);
                 }
             }
-            // Pass 2: fill any remaining prefetch slots globally by (prio, e, cw).
+            // Pass 2: fill remaining prefetch slots using live ML `arm_shares` (UCB + GPU energy-gap)
+            // so higher-ranked active cohorts receive proportionally more Snap-Back sweeps!
             if selected.len() < prefetch_cap {
-                let mut rest: Vec<(u8, u32, u32, usize, bool)> = per_coh
+                let arm_pcts: Vec<f64> = ml_ctrl.arm_shares().into_iter().map(|(_, pct)| pct).collect();
+                let mut rest: Vec<(u8, u32, u32, usize, bool, f64)> = per_coh
                     .into_iter()
-                    .flatten()
+                    .enumerate()
+                    .flat_map(|(cid, bucket)| {
+                        let share = arm_pcts.get(cid).copied().unwrap_or(0.0);
+                        bucket.into_iter().map(move |c| (c.0, c.1, c.2, c.3, c.4, share))
+                    })
                     .filter(|c| !taken_isl.contains(&(c.3, c.4)))
                     .collect();
-                rest.sort_unstable_by_key(|&(prio, cw, e, _, _)| (prio, e, cw));
-                for cand in rest {
+                rest.sort_by(|a, b| {
+                    a.0.cmp(&b.0)
+                        .then_with(|| b.5.total_cmp(&a.5))
+                        .then_with(|| a.2.cmp(&b.2))
+                        .then_with(|| a.1.cmp(&b.1))
+                });
+                for (prio, cw, e, isl, ub, _) in rest {
                     if selected.len() >= prefetch_cap {
                         break;
                     }
-                    if taken_isl.insert((cand.3, cand.4)) {
-                        selected.push(cand);
+                    if taken_isl.insert((isl, ub)) {
+                        selected.push((prio, cw, e, isl, ub));
                     }
                 }
             }
@@ -2376,7 +2387,7 @@ pub fn run_mode_b_campaign(
             };
 
             let mut scored_neighbors: Option<Vec<(u32, usize)>> = None;
-            let mut any_sent = false;
+            let mut ready_jobs: Vec<(f64, bool, usize, SnapJob)> = Vec::with_capacity(extra_ks.len());
             for &ek in &extra_ks {
                 if Instant::now() >= deadline || stop_requested() {
                     break;
@@ -2470,25 +2481,37 @@ pub fn run_mode_b_campaign(
                     src_regime as usize,
                 );
                 let pred_hard_prob = ml_ctrl.predict_hard_prob(&ml_features);
+                let ml_score = ml_ctrl.score_candidate(coh_idx, &ml_features);
 
-                let job = SnapJob {
-                    base_hash,
-                    valid_base,
-                    candidates: scan.words,
-                    k_hole,
-                    src_regime,
-                    src_cohort,
-                    pre_extra_hash,
-                    pre_extra_drift,
-                    pre_extra_ooh,
-                    ml_features,
-                    pred_hard_prob,
-                };
+                ready_jobs.push((
+                    ml_score,
+                    barrier_active,
+                    ek,
+                    SnapJob {
+                        base_hash,
+                        valid_base,
+                        candidates: scan.words,
+                        k_hole,
+                        src_regime,
+                        src_cohort,
+                        pre_extra_hash,
+                        pre_extra_drift,
+                        pre_extra_ooh,
+                        ml_features,
+                        pred_hard_prob,
+                    },
+                ));
+            }
+            // Prioritize highest-utility / lowest-predicted-timeout holes first into bounded BBMC queue!
+            ready_jobs.sort_by(|a, b| b.0.total_cmp(&a.0));
+            let mut any_sent = false;
+            for (_, b_act, ek, job) in ready_jobs {
+                let bh = job.base_hash;
                 match job_tx.try_send(job) {
                     Ok(()) => {
-                        inflight_snapped.insert(base_hash);
+                        inflight_snapped.insert(bh);
                         snap_submitted += 1;
-                        if barrier_active && ek > 0 {
+                        if b_act && ek > 0 {
                             barrier_breaker_sweeps += 1;
                         }
                         any_sent = true;

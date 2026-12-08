@@ -37,6 +37,7 @@ pub struct CavitySearchConfig {
     pub pair_attack: bool,
     pub max_cavities_per_basin: usize,
     pub max_frontier: usize,
+    pub max_saved_basins: usize,
     pub max_scan_cap: u32,
     pub max_bbmc_cands: usize,
     pub bbmc_node_budget: u64,
@@ -92,7 +93,11 @@ struct CavityJob {
     base_hash: u64,
     valid_base: Vec<u32>,
     candidates: Vec<u32>,
-    k_for_m: usize,
+    /// Target clique size needed for an `M + 1` upgrade (`target_m - valid_base.len()`).
+    /// `solve_snap_back_budgeted(..., k_for_upgrade, ...)` returns `upgrade` of size `>= k_for_upgrade`
+    /// (`valid_base.len() + k_for_upgrade = M + 1`) and `alt_cliques` of size `k_for_upgrade - 1`
+    /// (`valid_base.len() + k_for_upgrade - 1 = M`).
+    k_for_upgrade: usize,
 }
 
 struct CavityOutcome {
@@ -185,7 +190,7 @@ pub fn run_cavity_search(
         .count();
 
     emit_stderr_line(&format!(
-        "Cavity scan {}: A({},{},{}) M={} | exact E_min={} ({} words at E={}, {} total <= E={}) in {:.2} ms | hull_dim={}/{}",
+        "Cavity scan {}: A({},{},{}) M={} | exact E_min={} ({} words at E={}, {} total <= E={}{}) in {:.2} ms | hull_dim={}/{}",
         cfg.label,
         p.n,
         p.d,
@@ -196,6 +201,7 @@ pub fn run_cavity_search(
         seed_e_min,
         seed_cav.words.len(),
         seed_cav.max_e,
+        if seed_cav.overflowed { ", truncated" } else { "" },
         seed_cav.kernel_ms,
         hull.dim,
         p.n - 1,
@@ -229,6 +235,8 @@ pub fn run_cavity_search(
 
     let mut record_paths: Vec<PathBuf> = Vec::new();
     let mut saved_record_hashes: HashSet<u64> = HashSet::new();
+    const MAX_SAVED_SAME_M_RECORDS: usize = 64;
+    let mut saved_at_best_m: usize = 0;
     let mut best_valid_size = base_m;
     let mut best_valid_code = ref_seed_code.to_vec();
     let mut max_valid_drift = 0usize;
@@ -316,7 +324,7 @@ pub fn run_cavity_search(
                 let clq = solve_snap_back_budgeted(
                     &job.candidates,
                     max_ov,
-                    job.k_for_m,
+                    job.k_for_upgrade,
                     8,
                     node_budget,
                     time_ms,
@@ -364,6 +372,7 @@ pub fn run_cavity_search(
     let mut bbmc_too_large = 0u64;
     let mut scan_overflows = 0u64;
     let mut scan_regrows = 0u64;
+    let mut saved_basins = 0usize;
     let mut gpu_scan_ms = seed_cav.kernel_ms as f64;
     let mut recent_bbmc_ms: Vec<f64> = Vec::with_capacity(512);
     let mut recent_cand_len: Vec<u32> = Vec::with_capacity(512);
@@ -373,6 +382,7 @@ pub fn run_cavity_search(
                               seen_code_hashes: &mut HashSet<u64>,
                               seen_dist_sigs: &mut HashSet<String>,
                               saved_record_hashes: &mut HashSet<u64>,
+                              saved_at_best_m: &mut usize,
                               record_paths: &mut Vec<PathBuf>,
                               best_valid_size: &mut usize,
                               best_valid_code: &mut Vec<u32>,
@@ -383,6 +393,7 @@ pub fn run_cavity_search(
                               bbmc_timeouts: &mut u64,
                               bbmc_too_large: &mut u64,
                               scans_run: &mut u64,
+                              saved_basins: &mut usize,
                               gpu_scan_ms: &mut f64,
                               recent_bbmc_ms: &mut Vec<f64>,
                               recent_cand_len: &mut Vec<u32>,
@@ -411,6 +422,12 @@ pub fn run_cavity_search(
                 *bbmc_timeouts += 1;
             }
             if let Some(full) = out.upgrade_code {
+                if full.len() <= base_m {
+                    return Err(format!(
+                        "INTERNAL INVARIANT VIOLATION: cavity upgrade has size {} <= base_m {base_m}",
+                        full.len()
+                    ));
+                }
                 verify_code(p, &full)?;
                 let h = canonical_code_hash(&full);
                 if saved_record_hashes.insert(h) {
@@ -418,28 +435,33 @@ pub fn run_cavity_search(
                     let ooh = hull.out_of_hull_count(&full);
                     *max_valid_drift = (*max_valid_drift).max(drift);
                     *max_valid_ooh = (*max_valid_ooh).max(ooh);
-                    if full.len() > *best_valid_size {
+                    let strictly_larger = full.len() > *best_valid_size;
+                    if strictly_larger {
                         *best_valid_size = full.len();
                         *best_valid_code = full.clone();
+                        *saved_at_best_m = 0;
                     }
-                    let rpath = cfg
-                        .records_dir
-                        .join(format!("{}_M{}_cavity_{h:016x}.hex", cfg.label, full.len()));
-                    save_canonical_hex(&rpath, p, &full)?;
-                    emit_new_record(full.len(), base_m, &rpath);
-                    if let Some(tw) = tel {
-                        tw.emit_event(
-                            "NEW_RECORD",
-                            &format!(
-                                "Cavity D&R record M={} (+{}) saved to {}",
-                                full.len(),
-                                full.len().saturating_sub(base_m),
-                                rpath.display()
-                            ),
-                            &format!("\"m\":{},\"base_m\":{base_m}", full.len()),
-                        );
+                    if strictly_larger || *saved_at_best_m < MAX_SAVED_SAME_M_RECORDS {
+                        *saved_at_best_m += 1;
+                        let rpath = cfg
+                            .records_dir
+                            .join(format!("{}_M{}_cavity_{h:016x}.hex", cfg.label, full.len()));
+                        save_canonical_hex(&rpath, p, &full)?;
+                        emit_new_record(full.len(), base_m, &rpath);
+                        if let Some(tw) = tel {
+                            tw.emit_event(
+                                "NEW_RECORD",
+                                &format!(
+                                    "Cavity D&R record M={} (+{}) saved to {}",
+                                    full.len(),
+                                    full.len().saturating_sub(base_m),
+                                    rpath.display()
+                                ),
+                                &format!("\"m\":{},\"base_m\":{base_m}", full.len()),
+                            );
+                        }
+                        record_paths.push(rpath);
                     }
-                    record_paths.push(rpath);
                 }
             }
             for full in out.alt_codes {
@@ -506,7 +528,7 @@ pub fn run_cavity_search(
                 if dropped_e {
                     *best_e_min = e_min_new;
                 }
-                if dropped_e || is_novel_sig {
+                if dropped_e || (is_novel_sig && *saved_basins < cfg.max_saved_basins) {
                     let bpath = cfg.out_dir.join(format!(
                         "{}_basin_M{}_E{}_drift{}_{h:016x}.hex",
                         cfg.label,
@@ -515,6 +537,7 @@ pub fn run_cavity_search(
                         drift
                     ));
                     let _ = save_canonical_hex(&bpath, p, &full);
+                    *saved_basins += 1;
                     emit_stderr_line(&format!(
                         ">>> [NEW BASIN] M={} E_min={} ({} words) drift={} ooh={} non_mod4={} novel_dist={} saved={}",
                         full.len(),
@@ -646,6 +669,7 @@ pub fn run_cavity_search(
                     &mut seen_code_hashes,
                     &mut seen_dist_sigs,
                     &mut saved_record_hashes,
+                    &mut saved_at_best_m,
                     &mut record_paths,
                     &mut best_valid_size,
                     &mut best_valid_code,
@@ -656,6 +680,7 @@ pub fn run_cavity_search(
                     &mut bbmc_timeouts,
                     &mut bbmc_too_large,
                     &mut scans_run,
+                    &mut saved_basins,
                     &mut gpu_scan_ms,
                     &mut recent_bbmc_ms,
                     &mut recent_cand_len,
@@ -681,7 +706,22 @@ pub fn run_cavity_search(
                     continue;
                 }
                 let k_for_m = base_m.saturating_sub(valid_base.len());
-                if k_for_m == 0 {
+                let k_for_upgrade = target_m.saturating_sub(valid_base.len());
+                if k_for_upgrade == 0 {
+                    // Direct M+1 code without extra completion!
+                    verify_code(p, &valid_base)?;
+                    if saved_record_hashes.insert(base_hash) {
+                        best_valid_size = best_valid_size.max(valid_base.len());
+                        best_valid_code = valid_base.clone();
+                        let rpath = cfg.records_dir.join(format!(
+                            "{}_M{}_cavity_direct_{base_hash:016x}.hex",
+                            cfg.label,
+                            valid_base.len()
+                        ));
+                        save_canonical_hex(&rpath, p, &valid_base)?;
+                        emit_new_record(valid_base.len(), base_m, &rpath);
+                        record_paths.push(rpath);
+                    }
                     continue;
                 }
 
@@ -693,7 +733,8 @@ pub fn run_cavity_search(
                     scan_overflows += 1;
                     continue;
                 }
-                if scan.words.len() < k_for_m {
+                let min_cands = k_for_m.max(1);
+                if scan.words.len() < min_cands {
                     continue;
                 }
                 if scan.words.len() > cfg.max_bbmc_cands {
@@ -705,7 +746,7 @@ pub fn run_cavity_search(
                     base_hash,
                     valid_base,
                     candidates: scan.words,
-                    k_for_m,
+                    k_for_upgrade,
                 };
                 loop {
                     if Instant::now() >= deadline || stop_requested() {
@@ -724,6 +765,7 @@ pub fn run_cavity_search(
                                 &mut seen_code_hashes,
                                 &mut seen_dist_sigs,
                                 &mut saved_record_hashes,
+                                &mut saved_at_best_m,
                                 &mut record_paths,
                                 &mut best_valid_size,
                                 &mut best_valid_code,
@@ -734,6 +776,7 @@ pub fn run_cavity_search(
                                 &mut bbmc_timeouts,
                                 &mut bbmc_too_large,
                                 &mut scans_run,
+                                &mut saved_basins,
                                 &mut gpu_scan_ms,
                                 &mut recent_bbmc_ms,
                                 &mut recent_cand_len,
@@ -798,7 +841,11 @@ pub fn run_cavity_search(
                 }
             }
             pairs.sort_unstable_by_key(|&(u, i, j)| (u, pool[i].1 + pool[j].1, i, j));
-            let pair_r_list: Vec<usize> = cfg.extra_r_list.iter().copied().filter(|&r| r <= 8).collect();
+            let pair_r_list: Vec<usize> = if cfg.extra_r_list.iter().any(|&r| r <= 12) {
+                cfg.extra_r_list.iter().copied().filter(|&r| r <= 12).collect()
+            } else {
+                vec![0, 4, 8]
+            };
             for &(_union_sz, i, j) in pairs.iter().take(48) {
                 if Instant::now() >= deadline || stop_requested() {
                     break;
@@ -837,7 +884,21 @@ pub fn run_cavity_search(
                         continue;
                     }
                     let k_for_m = base_m.saturating_sub(valid_base.len());
-                    if k_for_m == 0 {
+                    let k_for_upgrade = target_m.saturating_sub(valid_base.len());
+                    if k_for_upgrade == 0 {
+                        verify_code(p, &valid_base)?;
+                        if saved_record_hashes.insert(base_hash) {
+                            best_valid_size = best_valid_size.max(valid_base.len());
+                            best_valid_code = valid_base.clone();
+                            let rpath = cfg.records_dir.join(format!(
+                                "{}_M{}_cavity_pair_{base_hash:016x}.hex",
+                                cfg.label,
+                                valid_base.len()
+                            ));
+                            save_canonical_hex(&rpath, p, &valid_base)?;
+                            emit_new_record(valid_base.len(), base_m, &rpath);
+                            record_paths.push(rpath);
+                        }
                         continue;
                     }
                     let (scan, regrew) = scanner.scan_full_regrow(&valid_base, cfg.max_scan_cap)?;
@@ -848,7 +909,8 @@ pub fn run_cavity_search(
                         scan_overflows += 1;
                         continue;
                     }
-                    if scan.words.len() < k_for_m || scan.words.len() > cfg.max_bbmc_cands {
+                    let min_cands = k_for_m.max(1);
+                    if scan.words.len() < min_cands || scan.words.len() > cfg.max_bbmc_cands {
                         if scan.words.len() > cfg.max_bbmc_cands {
                             bbmc_too_large += 1;
                         }
@@ -858,7 +920,7 @@ pub fn run_cavity_search(
                         base_hash,
                         valid_base,
                         candidates: scan.words,
-                        k_for_m,
+                        k_for_upgrade,
                     };
                     loop {
                         if Instant::now() >= deadline || stop_requested() {
@@ -877,6 +939,7 @@ pub fn run_cavity_search(
                                     &mut seen_code_hashes,
                                     &mut seen_dist_sigs,
                                     &mut saved_record_hashes,
+                                    &mut saved_at_best_m,
                                     &mut record_paths,
                                     &mut best_valid_size,
                                     &mut best_valid_code,
@@ -887,6 +950,7 @@ pub fn run_cavity_search(
                                     &mut bbmc_timeouts,
                                     &mut bbmc_too_large,
                                     &mut scans_run,
+                                    &mut saved_basins,
                                     &mut gpu_scan_ms,
                                     &mut recent_bbmc_ms,
                                     &mut recent_cand_len,
@@ -903,6 +967,7 @@ pub fn run_cavity_search(
                         &mut seen_code_hashes,
                         &mut seen_dist_sigs,
                         &mut saved_record_hashes,
+                        &mut saved_at_best_m,
                         &mut record_paths,
                         &mut best_valid_size,
                         &mut best_valid_code,
@@ -913,6 +978,7 @@ pub fn run_cavity_search(
                         &mut bbmc_timeouts,
                         &mut bbmc_too_large,
                         &mut scans_run,
+                        &mut saved_basins,
                         &mut gpu_scan_ms,
                         &mut recent_bbmc_ms,
                         &mut recent_cand_len,
@@ -976,6 +1042,7 @@ pub fn run_cavity_search(
         &mut seen_code_hashes,
         &mut seen_dist_sigs,
         &mut saved_record_hashes,
+        &mut saved_at_best_m,
         &mut record_paths,
         &mut best_valid_size,
         &mut best_valid_code,
@@ -986,6 +1053,7 @@ pub fn run_cavity_search(
         &mut bbmc_timeouts,
         &mut bbmc_too_large,
         &mut scans_run,
+        &mut saved_basins,
         &mut gpu_scan_ms,
         &mut recent_bbmc_ms,
         &mut recent_cand_len,
