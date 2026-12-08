@@ -294,8 +294,8 @@
       }
       cIsl.setOption({
         animation: false,
-        legend: { top: 2, left: 8, data: ['Normal', 'Reheating/Dip', 'Injected'] },
-        grid: { left: 48, right: 18, top: 34, bottom: 32 },
+        legend: { top: 4, right: 10, data: ['Normal', 'Reheating/Dip', 'Injected'] },
+        grid: { left: 50, right: 18, top: 44, bottom: 32 },
         tooltip: {
           trigger: 'item',
           formatter: (p) => {
@@ -304,7 +304,12 @@
           },
         },
         xAxis: { type: 'value', name: 'Stall', nameLocation: 'middle', nameGap: 18 },
-        yAxis: { type: 'value', name: diag.mode === 'mode-b' ? 'Cur E' : 'Drift' },
+        yAxis: {
+          type: 'value',
+          name: diag.mode === 'mode-b' ? 'Cur E' : 'Drift',
+          nameGap: 12,
+          nameTextStyle: { align: 'left' },
+        },
         series: [
           { name: 'Normal', type: 'scatter', symbolSize: 6, data: normalPts, itemStyle: { color: TM.css('--tm-chart-1') } },
           { name: 'Reheating/Dip', type: 'scatter', symbolSize: 7, data: reheatPts, itemStyle: { color: TM.css('--tm-chart-2') } },
@@ -327,8 +332,8 @@
       const colSeed = TM.css('--tm-chart-7');
       cSpec.setOption({
         animation: false,
-        legend: { top: 2, left: 8, data: ['Seed', 'Best Valid (mod4 / non-mod4)'] },
-        grid: { left: 54, right: 16, top: 34, bottom: 32 },
+        legend: { top: 4, right: 10, data: ['Seed', 'Best Valid (mod4 / non-mod4)'] },
+        grid: { left: 56, right: 16, top: 44, bottom: 32 },
         tooltip: {
           trigger: 'axis', axisPointer: { type: 'shadow' },
           formatter: (items) => {
@@ -348,7 +353,7 @@
             fontWeight: (val) => (Number(val) % 4 !== 0 ? 700 : 500),
           },
         },
-        yAxis: { type: 'value', name: 'Pairs' },
+        yAxis: { type: 'value', name: 'Pairs', nameGap: 12, nameTextStyle: { align: 'left' } },
         series: [
           { name: 'Seed', type: 'bar', data: dists.map((d) => seedH[String(d)] || 0), itemStyle: { color: colSeed, opacity: 0.6 } },
           {

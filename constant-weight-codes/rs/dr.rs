@@ -547,6 +547,120 @@ pub fn select_hole_guided(
     }
 }
 
+/// Phase 3: Lightweight UCB1 + EMA adaptive hole-policy allocator with a strict
+/// minimum exploration floor (`min_floor >= 0.05` per policy) so GPU sweeps shift toward
+/// high-yield geometries while still probing escape cavities.
+pub struct AdaptivePolicyTracker {
+    pub policies: Vec<DestroyKind>,
+    pub tries: Vec<u64>,
+    pub ema_yield: Vec<f64>,
+    pub total_pulls: u64,
+    pub min_floor: f64,
+    pub alpha: f64,
+    pub ucb_c: f64,
+}
+
+impl AdaptivePolicyTracker {
+    pub fn new(policies: Vec<DestroyKind>, min_floor: f64) -> Self {
+        let k = policies.len();
+        Self {
+            policies,
+            tries: vec![0; k],
+            ema_yield: vec![0.10; k],
+            total_pulls: 0,
+            min_floor: min_floor.clamp(0.0, 0.9 / (k.max(1) as f64)),
+            alpha: 0.05,
+            ucb_c: 0.20,
+        }
+    }
+
+    /// Synchronize EMA yields from cumulative worker counts `(tries, hits, escape_hits)` without extra locks.
+    pub fn sync_from_totals(
+        &mut self,
+        prev_tries: &mut [u64; 7],
+        prev_hits: &mut [u64; 7],
+        prev_esc: &mut [u64; 7],
+        cur_tries: &[u64; 7],
+        cur_hits: &[u64; 7],
+        cur_esc: &[u64; 7],
+    ) {
+        for (i, kind) in self.policies.iter().enumerate() {
+            let ki = kind.index();
+            let dt = cur_tries[ki].saturating_sub(prev_tries[ki]);
+            if dt > 0 {
+                let dh = cur_hits[ki].saturating_sub(prev_hits[ki]);
+                let de = cur_esc[ki].saturating_sub(prev_esc[ki]);
+                // Reward novel hits + 2x bonus for GF(2) hull escape hits!
+                let batch_reward = ((dh as f64) + 2.0 * (de as f64)) / (dt as f64);
+                let step_alpha = (1.0 - (1.0 - self.alpha).powf(dt as f64)).clamp(self.alpha, 0.5);
+                self.ema_yield[i] = (1.0 - step_alpha) * self.ema_yield[i] + step_alpha * batch_reward;
+                prev_tries[ki] = cur_tries[ki];
+                prev_hits[ki] = cur_hits[ki];
+                prev_esc[ki] = cur_esc[ki];
+            }
+        }
+    }
+
+    pub fn update_one(&mut self, slot: usize, reward: f64) {
+        self.ema_yield[slot] = (1.0 - self.alpha) * self.ema_yield[slot] + self.alpha * reward;
+    }
+
+    /// Select next hole policy respecting warmup and the strict `min_floor` exploration guarantee.
+    pub fn pick(&mut self, rng: &mut Rng) -> (usize, DestroyKind) {
+        let k = self.policies.len();
+        // 1. Warmup: guarantee every active policy gets at least 8 probes.
+        for i in 0..k {
+            if self.tries[i] < 8 {
+                self.tries[i] += 1;
+                self.total_pulls += 1;
+                return (i, self.policies[i]);
+            }
+        }
+        // 2. Hard minimum exploration floor (e.g. >= 5% per policy).
+        let tot = self.total_pulls.max(1) as f64;
+        let mut worst_under: Option<(f64, usize)> = None;
+        for i in 0..k {
+            let share = (self.tries[i] as f64) / tot;
+            if share < self.min_floor
+                && worst_under.map_or(true, |(w_sh, _)| share < w_sh)
+            {
+                worst_under = Some((share, i));
+            }
+        }
+        if let Some((_, idx)) = worst_under {
+            self.tries[idx] += 1;
+            self.total_pulls += 1;
+            return (idx, self.policies[idx]);
+        }
+
+        // 3. Softmax / proportional sampling over (EMA yield + UCB1 exploration bonus).
+        let ln_t = tot.ln().max(1.0);
+        let mut weights = Vec::with_capacity(k);
+        let mut w_sum = 0.0f64;
+        for i in 0..k {
+            let ucb = self.ucb_c * (ln_t / (self.tries[i] as f64)).sqrt();
+            let score = (self.ema_yield[i] + ucb).max(0.01);
+            // Sharpen slightly (score^1.5) so high-yield policies decisively win GPU share.
+            let w = score.powf(1.5);
+            weights.push(w);
+            w_sum += w;
+        }
+        let u = ((rng.next_u64() >> 11) as f64) / ((1u64 << 53) as f64) * w_sum;
+        let mut acc = 0.0;
+        let mut chosen = k - 1;
+        for (i, &w) in weights.iter().enumerate() {
+            acc += w;
+            if u <= acc {
+                chosen = i;
+                break;
+            }
+        }
+        self.tries[chosen] += 1;
+        self.total_pulls += 1;
+        (chosen, self.policies[chosen])
+    }
+}
+
 pub struct DrConfig {
     pub params: CwcParams,
     pub k_choices: Vec<usize>,
@@ -566,6 +680,8 @@ pub struct DrConfig {
     pub label: String,
     /// Enable Phase-2 surgical core-melting policies (CoreCavity + Shell Lock + R_{<=8} Clusters).
     pub surgical: bool,
+    /// Phase 3: Adaptive UCB1/EMA hole-policy allocation with >= 5% exploration floor (default true in surgical mode).
+    pub adaptive_policy: bool,
     /// H3: Prefer alt cliques that increase GF(2) out-of-hull count and never expel out-of-hull words.
     pub prefer_escape: bool,
     /// Optional original Brouwer seed used to define the reference GF(2) affine hull (when chained).
@@ -1456,6 +1572,22 @@ pub fn run_dr_benchmark(start_code: &[u32], cfg: &DrConfig) -> Result<DrSummary,
         DestroyKind::ReservoirCluster,
         DestroyKind::Ball,
     ];
+    let mut adaptive = AdaptivePolicyTracker::new(
+        if cfg.surgical {
+            vec![
+                DestroyKind::Ball,
+                DestroyKind::CoreCavity,
+                DestroyKind::CoreBall2,
+                DestroyKind::ReservoirCluster,
+            ]
+        } else {
+            kinds_p1.to_vec()
+        },
+        0.05, // >= 5% exploration floor per policy
+    );
+    let mut prev_pol_tries = [0u64; 7];
+    let mut prev_pol_hits = [0u64; 7];
+    let mut prev_pol_esc = [0u64; 7];
     let mut cursor = 0usize;
     let mut hb = HeartbeatTimer::new(cfg.report_sec);
     let mut ckpt_timer = HeartbeatTimer::new(cfg.checkpoint_sec);
@@ -1582,6 +1714,23 @@ pub fn run_dr_benchmark(start_code: &[u32], cfg: &DrConfig) -> Result<DrSummary,
             } else {
                 DestroyKind::ReservoirCluster
             }
+        } else if cfg.adaptive_policy {
+            if holes_since_res_refresh % 16 == 0 {
+                let (ct, ch, ce) = {
+                    let (lock, _) = &*shared;
+                    let pool = lock.lock().unwrap();
+                    (pool.policy_tries, pool.policy_hits, pool.policy_escape_hits)
+                };
+                adaptive.sync_from_totals(
+                    &mut prev_pol_tries,
+                    &mut prev_pol_hits,
+                    &mut prev_pol_esc,
+                    &ct,
+                    &ch,
+                    &ce,
+                );
+            }
+            adaptive.pick(&mut rng).1
         } else if cfg.surgical {
             kinds_surgical[rng.below(kinds_surgical.len())]
         } else {
@@ -2223,4 +2372,44 @@ fn format_dr_spectrum(
         best_code.len(),
         best_st.non_mod4_pairs,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adaptive_policy_shifts_to_high_yield_while_preserving_floor() {
+        let mut tracker = AdaptivePolicyTracker::new(
+            vec![
+                DestroyKind::Ball,
+                DestroyKind::CoreCavity,
+                DestroyKind::CoreBall2,
+                DestroyKind::ReservoirCluster,
+            ],
+            0.05,
+        );
+        let mut rng = Rng::new(2026);
+        let true_yields = [0.25f64, 0.02, 0.02, 0.08];
+        for _ in 0..4000 {
+            let (slot, _) = tracker.pick(&mut rng);
+            let u = ((rng.next_u64() >> 11) as f64) / ((1u64 << 53) as f64);
+            let reward = if u < true_yields[slot] { 1.0 } else { 0.0 };
+            tracker.update_one(slot, reward);
+        }
+        let tot = tracker.total_pulls as f64;
+        // Every low-yield policy MUST obey the >= 5% exploration floor!
+        for (i, &cnt) in tracker.tries.iter().enumerate() {
+            let share = (cnt as f64) / tot;
+            assert!(share >= 0.05, "policy {i} share {share:.4} fell below 5% floor");
+        }
+        // High-yield policy (Ball, 25%) MUST win the largest share!
+        assert!(
+            tracker.tries[0] > tracker.tries[1] * 2 && tracker.tries[0] > tracker.tries[2] * 2,
+            "expected Ball ({}) to dominate low-yield policies ({}, {})",
+            tracker.tries[0],
+            tracker.tries[1],
+            tracker.tries[2]
+        );
+    }
 }

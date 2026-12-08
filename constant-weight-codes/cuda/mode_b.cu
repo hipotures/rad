@@ -943,6 +943,17 @@ int cwc_modeb_set_island(void* handle, int island_idx,
   return 0;
 }
 
+// Phase 3 Parallel Tempering: update ONLY lightweight ModeBIslandMeta array on device
+// (swapped temperatures) with ZERO codeword memory copies.
+int cwc_modeb_update_meta(void* handle, const ModeBIslandMeta* host_meta) {
+  ModeBGpuHandle* h = static_cast<ModeBGpuHandle*>(handle);
+  CK_B(cudaMemcpyAsync(h->d_meta, host_meta,
+                       static_cast<size_t>(h->n_islands) * sizeof(ModeBIslandMeta),
+                       cudaMemcpyHostToDevice, h->stream));
+  CK_B(cudaStreamSynchronize(h->stream));
+  return 0;
+}
+
 int cwc_modeb_dump_state(void* handle,
                          uint32_t* host_codes_out,
                          uint32_t* host_best_codes_out,

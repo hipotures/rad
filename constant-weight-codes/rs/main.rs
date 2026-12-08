@@ -24,10 +24,13 @@ use cwc::gpu::{GpuScanner, cpu_bruteforce_reservoir_tiles, cpu_bruteforce_tiles}
 use cwc::lift::{LiftConfig, run_lift_seed};
 use cwc::maxclique::solve_hole_repair;
 use cwc::mode_b::{ModeBCampaignConfig, run_mode_b_campaign, run_mode_b_parity};
+use cwc::neighbor::run_seed_neighbor;
+use cwc::orbit::{GroupSpec, OrbitSearchConfig, default_auto_groups, run_orbit_search};
 use cwc::telemetry::{
     RunEndSummary, emit_end_summary, emit_finite_scan_done, emit_new_record,
     exit_code_if_interrupted, install_signal_handlers, resolve_run_dir, sha256_file,
 };
+use cwc::triage::{run_prepare_submission, run_triage};
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::time::Instant;
@@ -552,6 +555,7 @@ fn cmd_dr_bench(args: &[String]) {
     let mut records_dir = PathBuf::from("work/records");
     let mut label = String::new();
     let mut surgical = false;
+    let mut adaptive_policy_override: Option<bool> = None;
     let mut prefer_escape = false;
     let mut orig_seed_file: Option<PathBuf> = None;
     let mut shell_decay = 250u64;
@@ -588,6 +592,8 @@ fn cmd_dr_bench(args: &[String]) {
             "--records-dir" => { records_dir = PathBuf::from(&args[i + 1]); i += 2; }
             "--label" => { label = args[i + 1].clone(); i += 2; }
             "--surgical" => { surgical = true; i += 1; }
+            "--adaptive-policy" => { adaptive_policy_override = Some(true); i += 1; }
+            "--no-adaptive-policy" => { adaptive_policy_override = Some(false); i += 1; }
             "--prefer-escape" => { prefer_escape = true; i += 1; }
             "--shell-decay" => { shell_decay = args[i + 1].parse().unwrap(); i += 2; }
             "--res-k" => { res_k = args[i + 1].parse().unwrap(); i += 2; }
@@ -626,6 +632,7 @@ fn cmd_dr_bench(args: &[String]) {
         records_dir,
         label: label.clone(),
         surgical,
+        adaptive_policy: adaptive_policy_override.unwrap_or(surgical),
         prefer_escape,
         orig_hull_seed,
         shell_decay,
@@ -1207,6 +1214,9 @@ fn cmd_mode_b(args: &[String]) {
     let (mut n, mut d, mut w) = (32u32, 12u32, 15u32);
     let mut seed_file = PathBuf::from("seeds/a32_12_15_646.hex");
     let mut alt_target_file: Option<PathBuf> = None;
+    let mut extra_seed_files: Vec<PathBuf> = Vec::new();
+    let mut pt_every = 4usize;
+    let mut pt_rungs = 8usize;
     let mut target_m: Option<usize> = None;
     let mut islands = 768usize;
     let mut steps_per_round = 2000usize;
@@ -1240,6 +1250,17 @@ fn cmd_mode_b(args: &[String]) {
             "--w" => { w = args[i + 1].parse().unwrap(); i += 2; }
             "--seed-file" => { seed_file = PathBuf::from(&args[i + 1]); i += 2; }
             "--alt-target-file" => { alt_target_file = Some(PathBuf::from(&args[i + 1])); i += 2; }
+            "--extra-seeds" => {
+                for tok in args[i + 1].split(',') {
+                    let s = tok.trim();
+                    if !s.is_empty() {
+                        extra_seed_files.push(PathBuf::from(s));
+                    }
+                }
+                i += 2;
+            }
+            "--pt-every" => { pt_every = args[i + 1].parse().unwrap(); i += 2; }
+            "--pt-rungs" => { pt_rungs = args[i + 1].parse().unwrap(); i += 2; }
             "--target-m" => { target_m = Some(args[i + 1].parse().unwrap()); i += 2; }
             "--islands" => { islands = args[i + 1].parse().unwrap(); i += 2; }
             "--steps-per-round" => { steps_per_round = args[i + 1].parse().unwrap(); i += 2; }
@@ -1285,6 +1306,17 @@ fn cmd_mode_b(args: &[String]) {
         }
         wds
     });
+    let mut extra_seeds: Vec<Vec<u32>> = Vec::with_capacity(extra_seed_files.len());
+    let mut extra_seed_names: Vec<String> = Vec::with_capacity(extra_seed_files.len());
+    for fp in &extra_seed_files {
+        let wds = load_words_unchecked(fp, p).unwrap_or_else(|e| die(e));
+        let stem = fp
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| format!("extra{}", extra_seeds.len()));
+        extra_seeds.push(wds);
+        extra_seed_names.push(stem);
+    }
     let cfg = ModeBCampaignConfig {
         params: p,
         target_m: tgt_m,
@@ -1304,6 +1336,10 @@ fn cmd_mode_b(args: &[String]) {
         records_dir,
         label: label.clone(),
         alt_target_seed,
+        extra_seeds,
+        extra_seed_names,
+        pt_every,
+        pt_rungs,
         init_mode,
         force_pow,
         report_sec,
@@ -1332,8 +1368,13 @@ fn cmd_mode_b(args: &[String]) {
         }
     };
     let dhist_s = dist_hist_json(&s.best_valid_stats.dist_hist);
+    let pt_pct = if s.pt_attempts > 0 {
+        100.0 * s.pt_accepts as f64 / s.pt_attempts as f64
+    } else {
+        0.0
+    };
     println!(
-        "{{\"label\":\"{}\",\"n\":{n},\"d\":{d},\"w\":{w},\"base_record_m\":{},\"target_m\":{},\"islands\":{},\"elapsed_sec\":{:.2},\"total_moves\":{},\"moves_per_sec\":{:.0},\"cand_swaps_per_sec\":{:.0},\"gpu_modeb_ms\":{:.1},\"gpu_busy_pct\":{:.2},\"best_snap_p1\":{},\"best_snap_p2\":{},\"snap_submitted\":{},\"snap_completed\":{},\"snap_overflows\":{},\"snap_too_large\":{},\"snap_regrows\":{},\"snap_timeouts\":{},\"snap_novel_hits\":{},\"snap_escape_hits\":{},\"snap_record_hits\":{},\"feedback_injections\":{},\"zero_e_record_hits\":{},\"total_duplicates_seen\":{},\"max_valid_drift\":{},\"max_valid_out_of_hull\":{},\"max_melted_base_drift\":{},\"best_valid_size\":{},\"best_valid_out_of_hull\":{},\"best_valid_non_mod4_pairs\":{},\"hull_dim\":{},\"linear_rank\":{},\"best_valid_dist_hist\":{},\"valid_run\":{},\"best_valid_path\":{},\"record_paths\":{:?}}}",
+        "{{\"label\":\"{}\",\"n\":{n},\"d\":{d},\"w\":{w},\"base_record_m\":{},\"target_m\":{},\"islands\":{},\"elapsed_sec\":{:.2},\"total_moves\":{},\"moves_per_sec\":{:.0},\"cand_swaps_per_sec\":{:.0},\"gpu_modeb_ms\":{:.1},\"gpu_busy_pct\":{:.2},\"pt_accept_pct\":{pt_pct:.2},\"pt_attempts\":{},\"pt_accepts\":{},\"pt_rung_accept_pct\":{:?},\"barrier_breaker_sweeps\":{},\"best_snap_p1\":{},\"best_snap_p2\":{},\"snap_submitted\":{},\"snap_completed\":{},\"snap_overflows\":{},\"snap_too_large\":{},\"snap_regrows\":{},\"snap_timeouts\":{},\"snap_novel_hits\":{},\"snap_escape_hits\":{},\"snap_record_hits\":{},\"feedback_injections\":{},\"zero_e_record_hits\":{},\"total_duplicates_seen\":{},\"max_valid_drift\":{},\"max_valid_out_of_hull\":{},\"max_melted_base_drift\":{},\"best_valid_size\":{},\"best_valid_out_of_hull\":{},\"best_valid_non_mod4_pairs\":{},\"hull_dim\":{},\"linear_rank\":{},\"best_valid_dist_hist\":{},\"valid_run\":{},\"best_valid_path\":{},\"record_paths\":{:?}}}",
         s.label,
         s.base_record_m,
         s.target_m,
@@ -1344,6 +1385,10 @@ fn cmd_mode_b(args: &[String]) {
         s.cand_swaps_per_sec,
         s.gpu_modeb_ms,
         s.gpu_busy_pct,
+        s.pt_attempts,
+        s.pt_accepts,
+        s.pt_rung_accept_pct,
+        s.barrier_breaker_sweeps,
         snap_json(&s.best_snap_p1),
         snap_json(&s.best_snap_p2),
         s.snap_submitted,
@@ -1379,13 +1424,206 @@ fn cmd_mode_b(args: &[String]) {
     );
 }
 
+fn cmd_triage(args: &[String]) {
+    let mut cache_html = PathBuf::from("work/triage/Andw.html");
+    let mut html_override: Option<PathBuf> = None;
+    let mut out_json = PathBuf::from("work/triage/targets.json");
+    let mut top = 20usize;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--html" => { html_override = Some(PathBuf::from(&args[i + 1])); i += 2; }
+            "--cache" => { cache_html = PathBuf::from(&args[i + 1]); i += 2; }
+            "--out" => { out_json = PathBuf::from(&args[i + 1]); i += 2; }
+            "--top" => { top = args[i + 1].parse().unwrap_or_else(|e| die(e)); i += 2; }
+            other => die(format!("unknown triage arg: {other}")),
+        }
+    }
+    let _ = run_triage(&cache_html, html_override.as_deref(), &out_json, top)
+        .unwrap_or_else(|e| die(e));
+}
+
+fn cmd_prepare_submission(args: &[String]) {
+    let mut code_path: Option<PathBuf> = None;
+    let (mut n, mut d, mut w) = (32u32, 12u32, 13u32);
+    let mut cache_html = PathBuf::from("work/triage/Andw.html");
+    let mut html_override: Option<PathBuf> = None;
+    let mut out_dir = PathBuf::from("work/submissions");
+    let mut dry_run = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--code" => { code_path = Some(PathBuf::from(&args[i + 1])); i += 2; }
+            "--n" => { n = args[i + 1].parse().unwrap(); i += 2; }
+            "--d" => { d = args[i + 1].parse().unwrap(); i += 2; }
+            "--w" => { w = args[i + 1].parse().unwrap(); i += 2; }
+            "--html" => { html_override = Some(PathBuf::from(&args[i + 1])); i += 2; }
+            "--cache" => { cache_html = PathBuf::from(&args[i + 1]); i += 2; }
+            "--out-dir" => { out_dir = PathBuf::from(&args[i + 1]); i += 2; }
+            "--dry-run" => { dry_run = true; i += 1; }
+            other => die(format!("unknown prepare-submission arg: {other}")),
+        }
+    }
+    let cp = code_path.unwrap_or_else(|| die("prepare-submission requires --code <path.hex>"));
+    let p = CwcParams::new(n, d, w).unwrap_or_else(|e| die(e));
+    run_prepare_submission(
+        &cp,
+        p,
+        &cache_html,
+        html_override.as_deref(),
+        &out_dir,
+        dry_run,
+    )
+    .unwrap_or_else(|e| die(e));
+}
+
+fn cmd_seed_neighbor(args: &[String]) {
+    let (mut n, mut d, mut w) = (32u32, 12u32, 13u32);
+    let mut target_m = 442usize;
+    let mut from_path: Option<PathBuf> = None;
+    let (mut from_n, mut from_d, mut from_w) = (31u32, 12u32, 13u32);
+    let mut ref_seed_path: Option<PathBuf> = None;
+    let mut top = 4usize;
+    let mut out_dir = PathBuf::from("work/neighbor_seeds");
+    let mut augment = true;
+    let mut seed = 42u64;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--n" => { n = args[i + 1].parse().unwrap(); i += 2; }
+            "--d" => { d = args[i + 1].parse().unwrap(); i += 2; }
+            "--w" => { w = args[i + 1].parse().unwrap(); i += 2; }
+            "--target-m" => { target_m = args[i + 1].parse().unwrap(); i += 2; }
+            "--from" => { from_path = Some(PathBuf::from(&args[i + 1])); i += 2; }
+            "--from-n" => { from_n = args[i + 1].parse().unwrap(); i += 2; }
+            "--from-d" => { from_d = args[i + 1].parse().unwrap(); i += 2; }
+            "--from-w" => { from_w = args[i + 1].parse().unwrap(); i += 2; }
+            "--ref-seed" => { ref_seed_path = Some(PathBuf::from(&args[i + 1])); i += 2; }
+            "--top" => { top = args[i + 1].parse().unwrap(); i += 2; }
+            "--out-dir" => { out_dir = PathBuf::from(&args[i + 1]); i += 2; }
+            "--no-augment" => { augment = false; i += 1; }
+            "--augment" => { augment = true; i += 1; }
+            "--seed" => { seed = args[i + 1].parse().unwrap(); i += 2; }
+            other => die(format!("unknown seed-neighbor arg: {other}")),
+        }
+    }
+    let fp = from_path.unwrap_or_else(|| die("seed-neighbor requires --from <path.hex>"));
+    let target_p = CwcParams::new(n, d, w).unwrap_or_else(|e| die(e));
+    let from_p = CwcParams::new(from_n, from_d, from_w).unwrap_or_else(|e| die(e));
+    run_seed_neighbor(
+        target_p,
+        target_m,
+        &fp,
+        from_p,
+        ref_seed_path.as_deref(),
+        top,
+        &out_dir,
+        augment,
+        seed,
+    )
+    .unwrap_or_else(|e| die(e));
+}
+
+fn cmd_orbit_search(args: &[String]) {
+    let (mut n, mut d, mut w) = (28u32, 12u32, 13u32);
+    let mut group_specs: Vec<String> = Vec::new();
+    let mut seconds = 30.0f64;
+    let mut threads = std::thread::available_parallelism()
+        .map(|v| v.get())
+        .unwrap_or(8)
+        .min(16);
+    let mut max_orbits = 12_000usize;
+    let mut bbmc_exact_cap = 1_500usize;
+    let mut out_dir = PathBuf::from("work/orbits");
+    let mut label = String::new();
+    let mut seed = 42u64;
+    let mut report_sec = 60u64;
+    let mut run_dir: Option<PathBuf> = None;
+    let mut metrics_sec = 5u64;
+    let mut base_record_m = 0usize;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--n" => { n = args[i + 1].parse().unwrap(); i += 2; }
+            "--d" => { d = args[i + 1].parse().unwrap(); i += 2; }
+            "--w" => { w = args[i + 1].parse().unwrap(); i += 2; }
+            "--group" => {
+                for tok in args[i + 1].split(',') {
+                    let s = tok.trim();
+                    if !s.is_empty() {
+                        group_specs.push(s.to_string());
+                    }
+                }
+                i += 2;
+            }
+            "--seconds" => { seconds = args[i + 1].parse().unwrap(); i += 2; }
+            "--threads" => { threads = args[i + 1].parse().unwrap(); i += 2; }
+            "--max-orbits" => { max_orbits = args[i + 1].parse().unwrap(); i += 2; }
+            "--bbmc-cap" => { bbmc_exact_cap = args[i + 1].parse().unwrap(); i += 2; }
+            "--out-dir" => { out_dir = PathBuf::from(&args[i + 1]); i += 2; }
+            "--label" => { label = args[i + 1].clone(); i += 2; }
+            "--seed" => { seed = args[i + 1].parse().unwrap(); i += 2; }
+            "--report-sec" => { report_sec = args[i + 1].parse().unwrap(); i += 2; }
+            "--run-dir" => { run_dir = Some(PathBuf::from(&args[i + 1])); i += 2; }
+            "--metrics-sec" => { metrics_sec = args[i + 1].parse().unwrap(); i += 2; }
+            "--base-m" => { base_record_m = args[i + 1].parse().unwrap(); i += 2; }
+            other => die(format!("unknown orbit-search arg: {other}")),
+        }
+    }
+    let p = CwcParams::new(n, d, w).unwrap_or_else(|e| die(e));
+    let groups: Vec<GroupSpec> = if group_specs.is_empty() || group_specs.iter().any(|s| s == "auto") {
+        default_auto_groups(n)
+    } else {
+        group_specs
+            .iter()
+            .map(|s| GroupSpec::parse(s, n).unwrap_or_else(|e| die(e)))
+            .collect()
+    };
+    if label.is_empty() {
+        label = format!("orbit_a{n}_{d}_{w}");
+    }
+    let cfg = OrbitSearchConfig {
+        params: p,
+        groups,
+        seconds,
+        threads,
+        max_orbits,
+        bbmc_exact_cap,
+        out_dir,
+        label: label.clone(),
+        seed,
+        report_sec,
+        run_dir: resolve_run_dir(run_dir, "orbit-search", &label),
+        metrics_sec,
+        base_record_m,
+        argv: std::env::args().collect(),
+    };
+    let s = run_orbit_search(&cfg).unwrap_or_else(|e| die(e));
+    println!(
+        "{{\"label\":\"{label}\",\"n\":{n},\"d\":{d},\"w\":{w},\"best_size\":{},\"best_group\":\"{}\",\"groups_tested\":{},\"elapsed_sec\":{:.2},\"best_path\":{}}}",
+        s.best_size,
+        s.best_group,
+        s.groups_tested,
+        s.elapsed_sec,
+        s.best_path
+            .as_ref()
+            .map(|p| format!("\"{}\"", p.display()))
+            .unwrap_or_else(|| "null".into()),
+    );
+}
+
 fn main() {
     install_signal_handlers();
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 2 {
-        die("usage: cwc parity|parity-mode-b|inspect|seed-plus1|lift-seed|mode-b|bench-gpu|bench-reservoir|dr-bench [options]");
+        die("usage: cwc triage|prepare-submission|seed-neighbor|orbit-search|parity|parity-mode-b|inspect|seed-plus1|lift-seed|mode-b|bench-gpu|bench-reservoir|dr [options]");
     }
     match args[1].as_str() {
+        "triage" => cmd_triage(&args[2..]),
+        "prepare-submission" => cmd_prepare_submission(&args[2..]),
+        "seed-neighbor" => cmd_seed_neighbor(&args[2..]),
+        "orbit-search" => cmd_orbit_search(&args[2..]),
         "parity" => cmd_parity(&args[2..]),
         "parity-mode-b" => cmd_parity_mode_b(&args[2..]),
         "inspect" => cmd_inspect(&args[2..]),

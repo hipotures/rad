@@ -375,6 +375,22 @@ pub fn build_all(
         let mut policy_notes = Vec::new();
         if let Some(last) = ts.last() {
             let p = last.payload();
+            if let Some(pt_acc) = p.get("pt_accept_pct").and_then(|v| v.as_f64()) {
+                yield_data.push([json!("PT Exchange"), json!(pt_acc)]);
+                share_data.push([json!("PT Exchange"), json!(0.0)]);
+                let mut rung_s = String::new();
+                if let Some(arr) = p.get("pt_rung_acc").and_then(|v| v.as_array()) {
+                    let vals: Vec<String> = arr
+                        .iter()
+                        .filter_map(|v| v.as_f64().map(|x| format!("{x:.0}%")))
+                        .collect();
+                    if !vals.is_empty() {
+                        rung_s = format!(" [{}]", vals.join("/"));
+                    }
+                }
+                let bar = p.get("barrier_sweeps").and_then(|v| v.as_i64()).unwrap_or(0);
+                policy_notes.push(format!("PT acc={pt_acc:.1}%{rung_s} · barrier={bar}"));
+            }
             if let Some(obj) = p.get("policies").and_then(|v| v.as_object()) {
                 let mut keys: Vec<&String> = obj.keys().collect();
                 keys.sort();
@@ -395,9 +411,9 @@ pub fn build_all(
             id: "policy_yield".into(),
             group: "policy_population".into(),
             title: if run.mode == "mode-b" {
-                "Regime Snap-Back Yield & Share".into()
+                "Regime / Cohort Yield & PT Acceptance".into()
             } else {
-                "Hole-Policy Yield & Share".into()
+                "Adaptive Hole-Policy Yield & Share".into()
             },
             notes: policy_notes,
             horizontal: true,
@@ -470,17 +486,18 @@ pub fn build_all(
             host_series(host, "GPU Util %", 0, None, true, |h| h.gpu_util_pct),
             host_series(host, "Temp °C", 0, None, false, |h| h.gpu_temp_c),
             host_series(host, "Power W", 1, None, false, |h| h.gpu_power_w),
+            host_series(host, "VRAM GB", 0, Some("dotted"), false, |h| h.gpu_vram_gb),
         ];
         charts.push(ChartDelta {
             id: "rtx4090_telemetry".into(),
             group: "host_gpu".into(),
-            title: "RTX 4090 Util, Temp & Power".into(),
+            title: "RTX 4090 Util, VRAM, Temp & Power".into(),
             notes: vec![format!("{} host samples · 84°C thermal limit", host.len())],
             horizontal: false,
             percent: false,
             x_axis: XAxisSpec { kind: "time".into(), name: "Time".into() },
             y_axes: vec![
-                y_axis("Util % / °C", "left", Some(0.0), Some(105.0)),
+                y_axis("Util % / °C / GB", "left", Some(0.0), Some(105.0)),
                 y_axis("Power W", "right", Some(0.0), None),
             ],
             series,
@@ -497,23 +514,20 @@ pub fn build_all(
     {
         let series = vec![
             host_series(host, "Host CPU %", 0, None, true, |h| h.cpu_util_pct),
-            host_series(host, "RAM Used GB", 1, None, false, |h| h.ram_used_gb),
-            host_series(host, "VRAM Used GB", 1, None, false, |h| h.gpu_vram_gb),
-            host_series(host, "CWC RSS GB", 1, Some("dotted"), false, |h| {
-                h.cwc_rss_mb.map(|mb| mb / 1024.0)
-            }),
+            host_series(host, "RAM Used GB", 0, None, false, |h| h.ram_used_gb),
+            host_series(host, "CWC RSS MB", 1, None, false, |h| h.cwc_rss_mb),
         ];
         charts.push(ChartDelta {
             id: "host_memory".into(),
             group: "host_gpu".into(),
-            title: "Host CPU, RAM, VRAM & CWC RSS".into(),
+            title: "Host CPU, RAM & CWC RSS (MB)".into(),
             notes: vec!["sampled independently of cwc hot loop".into()],
             horizontal: false,
             percent: false,
             x_axis: XAxisSpec { kind: "time".into(), name: "Time".into() },
             y_axes: vec![
-                y_axis("CPU %", "left", Some(0.0), Some(100.0)),
-                y_axis("Memory GB", "right", Some(0.0), None),
+                y_axis("CPU % / RAM GB", "left", Some(0.0), None),
+                y_axis("CWC RSS MB", "right", Some(0.0), None),
             ],
             series,
             mark_lines: Vec::new(),

@@ -5,4 +5,7 @@ pub mod gpu;
 pub mod lift;
 pub mod maxclique;
 pub mod mode_b;
+pub mod neighbor;
+pub mod orbit;
 pub mod telemetry;
+pub mod triage;

@@ -18,6 +18,7 @@ use crate::code::{
 use crate::dr::{percentile_f64, percentile_u32};
 use crate::gpu::GpuScanner;
 use crate::maxclique::solve_snap_back_budgeted;
+use crate::neighbor::{greedy_augment_to_target, greedy_pack_from_scratch};
 use crate::telemetry::{
     HeartbeatTimer, RunEndSummary, RunMeta, RunTelemetryWriter, emit_end_summary,
     emit_hull_escape, emit_new_best_e, emit_new_record, emit_stderr_line, fmt_budget, fmt_commas,
@@ -91,6 +92,7 @@ unsafe extern "C" {
         host_code: *const u32,
         host_meta: *const ModeBIslandMeta,
     ) -> i32;
+    fn cwc_modeb_update_meta(handle: *mut c_void, host_meta: *const ModeBIslandMeta) -> i32;
     fn cwc_modeb_dump_state(
         handle: *mut c_void,
         host_codes_out: *mut u32,
@@ -279,6 +281,21 @@ impl ModeBGpu {
 
     pub fn set_island(&self, isl: usize, code: &[u32], meta: &ModeBIslandMeta) -> Result<(), String> {
         let rc = unsafe { cwc_modeb_set_island(self.h, isl as i32, code.as_ptr(), meta) };
+        if rc != 0 {
+            return Err(last_err());
+        }
+        Ok(())
+    }
+
+    pub fn update_meta(&self, meta: &[ModeBIslandMeta]) -> Result<(), String> {
+        if meta.len() != self.n_islands {
+            return Err(format!(
+                "update_meta len {} != n_islands {}",
+                meta.len(),
+                self.n_islands
+            ));
+        }
+        let rc = unsafe { cwc_modeb_update_meta(self.h, meta.as_ptr()) };
         if rc != 0 {
             return Err(last_err());
         }
@@ -822,6 +839,35 @@ pub struct CoherentSnapshot {
     pub duplicates: usize,
 }
 
+/// Exact Metropolis Parallel Tempering replica-exchange acceptance probability:
+///   P_acc = min(1, exp((beta_a - beta_b) * (E_a - E_b))), where beta = 1 / T.
+#[inline]
+pub fn pt_accept_prob(t_a: f64, t_b: f64, e_a: f64, e_b: f64) -> f64 {
+    if t_a <= 0.0 || t_b <= 0.0 || !t_a.is_finite() || !t_b.is_finite() {
+        return 0.0;
+    }
+    let delta = (1.0 / t_a - 1.0 / t_b) * (e_a - e_b);
+    if delta >= 0.0 {
+        1.0
+    } else {
+        delta.exp().clamp(0.0, 1.0)
+    }
+}
+
+/// Geometric temperature ladder T_0 < T_1 < ... < T_{L-1}.
+pub fn geometric_temp_ladder(t_min: f32, t_max: f32, rungs: usize) -> Vec<f32> {
+    if rungs <= 1 {
+        return vec![t_min];
+    }
+    let ratio = (t_max as f64 / (t_min as f64).max(1e-6)).max(1.0);
+    (0..rungs)
+        .map(|r| {
+            let frac = (r as f64) / ((rungs - 1) as f64);
+            ((t_min as f64) * ratio.powf(frac)) as f32
+        })
+        .collect()
+}
+
 pub struct ModeBCampaignConfig {
     pub params: CwcParams,
     pub target_m: usize,
@@ -842,6 +888,13 @@ pub struct ModeBCampaignConfig {
     pub records_dir: PathBuf,
     pub label: String,
     pub alt_target_seed: Option<Vec<u32>>,
+    /// Phase 3: Extra neighbor/orbit starting seeds for multi-cohort Mode B.
+    pub extra_seeds: Vec<Vec<u32>>,
+    pub extra_seed_names: Vec<String>,
+    /// Phase 3: Parallel Tempering replica exchange cadence in GPU rounds (default 4; 0 disables).
+    pub pt_every: usize,
+    /// Phase 3: Number of geometric temperature rungs per ladder (default 8).
+    pub pt_rungs: usize,
     /// Initialization mix (H5: NO frozen seed+1 cohort!): "mixed", "melt", "lifted", "random".
     pub init_mode: String,
     pub force_pow: u32,
@@ -889,6 +942,10 @@ pub struct ModeBCampaignSummary {
     pub feedback_injections: u64,
     pub zero_e_record_hits: u64,
     pub total_duplicates_seen: u64,
+    pub pt_attempts: u64,
+    pub pt_accepts: u64,
+    pub pt_rung_accept_pct: Vec<f64>,
+    pub barrier_breaker_sweeps: u64,
     pub max_valid_drift: usize,
     pub max_valid_out_of_hull: usize,
     pub max_melted_base_drift: usize,
@@ -905,6 +962,7 @@ struct SnapJob {
     candidates: Vec<u32>,
     k_hole: usize,
     src_regime: u8,
+    src_cohort: u8,
     /// N2: Exact pre-extra valid base metrics (before removing snap_extra_k words).
     pre_extra_hash: u64,
     pre_extra_drift: usize,
@@ -914,6 +972,7 @@ struct SnapJob {
 struct SnapOutcome {
     base_hash: u64,
     src_regime: u8,
+    src_cohort: u8,
     bbmc_ms: f64,
     cand_len: u32,
     timed_out: bool,
@@ -968,8 +1027,47 @@ pub fn run_mode_b_campaign(
         None
     };
 
-    // Build genuinely melted initial island population (H5: ZERO frozen seed+1 islands!)
-    // or restore exact state from verified checkpoint.
+    // Phase 3: Build cohort layout + Parallel Tempering temperature ladders!
+    let pt_enabled = cfg.pt_every > 0 && cfg.pt_rungs >= 2 && cfg.islands >= cfg.pt_rungs;
+    let pt_rungs = if pt_enabled { cfg.pt_rungs } else { 1 };
+    let n_ladders = if pt_enabled { cfg.islands / pt_rungs } else { 0 };
+
+    let mut cohort_names: Vec<String> = Vec::new();
+    if !cfg.extra_seeds.is_empty() {
+        cohort_names.push("melt_near".into());
+        cohort_names.push("melt_deep".into());
+        for (ei, _) in cfg.extra_seeds.iter().enumerate() {
+            let nm = cfg
+                .extra_seed_names
+                .get(ei)
+                .cloned()
+                .unwrap_or_else(|| format!("extra{ei}"));
+            cohort_names.push(format!("nb_{nm}"));
+        }
+        cohort_names.push("greedy_pack".into());
+    } else {
+        cohort_names.push("melt_near".into());
+        cohort_names.push("melt_deep".into());
+        cohort_names.push(if cfg.alt_target_seed.is_some() {
+            "lifted".into()
+        } else {
+            "parity_melt".into()
+        });
+        cohort_names.push("greedy_pack".into());
+    }
+    let n_cohorts = cohort_names.len();
+    let mut island_cohort: Vec<usize> = vec![0; cfg.islands];
+    let mut ladders: Vec<Vec<usize>> = (0..n_ladders)
+        .map(|lid| (0..pt_rungs).map(|r| lid * pt_rungs + r).collect())
+        .collect();
+
+    for isl in 0..cfg.islands {
+        let group_idx = if pt_enabled { isl / pt_rungs } else { isl };
+        island_cohort[isl] = group_idx % n_cohorts;
+    }
+
+    // Build genuinely melted / neighbor-seeded / greedy-packed initial island population
+    // (H5: ZERO frozen seed+1 islands!) or restore exact state from verified checkpoint.
     let mut init_codes = Vec::with_capacity(cfg.islands * target_m);
     let mut init_meta = Vec::with_capacity(cfg.islands);
 
@@ -979,58 +1077,25 @@ pub fn run_mode_b_campaign(
         rng = Rng::from_state(ck.host_rng_state);
     } else {
         for isl in 0..cfg.islands {
-        let mut c: Vec<u32> = match cfg.init_mode.as_str() {
-            "random" => (0..target_m).map(|_| random_cw_word(p, &mut rng)).collect(),
-            "lifted" => {
-                if let Some(ref alt) = cfg.alt_target_seed {
-                    let mut v = alt.clone();
-                    let n_pert = 1 + (isl % 8);
-                    for _ in 0..n_pert {
-                        let idx = rng.below(v.len());
-                        v[idx] = random_bit_swaps(v[idx], p, 1, &mut rng);
-                    }
-                    v
-                } else {
-                    (0..target_m).map(|_| random_cw_word(p, &mut rng)).collect()
-                }
-            }
-            "melt" => {
-                let mut v = ref_seed_code.to_vec();
-                if isl % 2 == 0 {
-                    let pivot = v[rng.below(v.len())];
-                    let mut by_ov: Vec<(u32, usize)> = v
-                        .iter()
-                        .enumerate()
-                        .map(|(i, &x)| ((x & pivot).count_ones(), i))
-                        .collect();
-                    by_ov.sort_unstable_by(|a, b| b.0.cmp(&a.0));
-                    let frac_pct = 10 + ((isl / 2) % 6) * 6;
-                    let n_pert = ((v.len() * frac_pct) / 100).max(8).min(v.len());
-                    for &(_, idx) in by_ov.iter().take(n_pert) {
-                        v[idx] = random_bit_swaps(v[idx], p, 1 + rng.below(2), &mut rng);
-                    }
-                } else {
-                    let frac_pct = 12 + ((isl / 2) % 5) * 10;
-                    let n_pert = ((v.len() * frac_pct) / 100).max(8).min(v.len());
-                    for _ in 0..n_pert {
-                        let idx = rng.below(v.len());
-                        v[idx] = random_bit_swaps(v[idx], p, 1 + rng.below(2), &mut rng);
+            let cid = island_cohort[isl];
+            let mut c: Vec<u32> = match cfg.init_mode.as_str() {
+                "random" => greedy_pack_from_scratch(p, target_m, 32, &mut rng),
+                "lifted" => {
+                    if let Some(ref alt) = cfg.alt_target_seed {
+                        let mut v = alt.clone();
+                        let n_pert = 1 + (isl % 8);
+                        for _ in 0..n_pert {
+                            let idx = rng.below(v.len());
+                            v[idx] = random_bit_swaps(v[idx], p, 1, &mut rng);
+                        }
+                        v
+                    } else {
+                        greedy_pack_from_scratch(p, target_m, 32, &mut rng)
                     }
                 }
-                while v.len() < target_m {
-                    v.push(random_cw_word(p, &mut rng));
-                }
-                v
-            }
-            _ => {
-                // "mixed" (H5): ALL 4 cohorts are genuinely melted / non-frozen!
-                //   0: localized spatial core-ball melt (8%..18% words perturbed by 1..2 swaps)
-                //   1: deep spatial core-ball melt (20%..45% words)
-                //   2: lifted synthetic seed (or 100% 1-swap parity-break melt)
-                //   3: from-scratch random
-                match isl % 4 {
-                    0 => {
-                        let mut v = ref_seed_code.to_vec();
+                "melt" => {
+                    let mut v = ref_seed_code.to_vec();
+                    if isl % 2 == 0 {
                         let pivot = v[rng.below(v.len())];
                         let mut by_ov: Vec<(u32, usize)> = v
                             .iter()
@@ -1038,17 +1103,24 @@ pub fn run_mode_b_campaign(
                             .map(|(i, &x)| ((x & pivot).count_ones(), i))
                             .collect();
                         by_ov.sort_unstable_by(|a, b| b.0.cmp(&a.0));
-                        let frac_pct = 8 + ((isl / 4) % 4) * 3; // 8%, 11%, 14%, 17%
+                        let frac_pct = 10 + ((isl / 2) % 6) * 6;
                         let n_pert = ((v.len() * frac_pct) / 100).max(8).min(v.len());
                         for &(_, idx) in by_ov.iter().take(n_pert) {
                             v[idx] = random_bit_swaps(v[idx], p, 1 + rng.below(2), &mut rng);
                         }
-                        while v.len() < target_m {
-                            v.push(random_cw_word(p, &mut rng));
+                    } else {
+                        let frac_pct = 12 + ((isl / 2) % 5) * 10;
+                        let n_pert = ((v.len() * frac_pct) / 100).max(8).min(v.len());
+                        for _ in 0..n_pert {
+                            let idx = rng.below(v.len());
+                            v[idx] = random_bit_swaps(v[idx], p, 1 + rng.below(2), &mut rng);
                         }
-                        v
                     }
-                    1 => {
+                    greedy_augment_to_target(&v, p, target_m, &[], 32, &mut rng)
+                }
+                _ => {
+                    if cid == 0 {
+                        // Localized spatial core-ball melt (8%..17% words perturbed by 1..2 swaps)
                         let mut v = ref_seed_code.to_vec();
                         let pivot = v[rng.below(v.len())];
                         let mut by_ov: Vec<(u32, usize)> = v
@@ -1057,17 +1129,38 @@ pub fn run_mode_b_campaign(
                             .map(|(i, &x)| ((x & pivot).count_ones(), i))
                             .collect();
                         by_ov.sort_unstable_by(|a, b| b.0.cmp(&a.0));
-                        let frac_pct = 20 + ((isl / 4) % 6) * 5; // 20%..45%
+                        let frac_pct = 8 + ((isl / 4) % 4) * 3;
+                        let n_pert = ((v.len() * frac_pct) / 100).max(8).min(v.len());
+                        for &(_, idx) in by_ov.iter().take(n_pert) {
+                            v[idx] = random_bit_swaps(v[idx], p, 1 + rng.below(2), &mut rng);
+                        }
+                        greedy_augment_to_target(&v, p, target_m, &[], 32, &mut rng)
+                    } else if cid == 1 {
+                        // Deep spatial core-ball melt (20%..45% words)
+                        let mut v = ref_seed_code.to_vec();
+                        let pivot = v[rng.below(v.len())];
+                        let mut by_ov: Vec<(u32, usize)> = v
+                            .iter()
+                            .enumerate()
+                            .map(|(i, &x)| ((x & pivot).count_ones(), i))
+                            .collect();
+                        by_ov.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+                        let frac_pct = 20 + ((isl / 4) % 6) * 5;
                         let n_pert = ((v.len() * frac_pct) / 100).max(12).min(v.len());
                         for &(_, idx) in by_ov.iter().take(n_pert) {
                             v[idx] = random_bit_swaps(v[idx], p, 1 + rng.below(2), &mut rng);
                         }
-                        while v.len() < target_m {
-                            v.push(random_cw_word(p, &mut rng));
+                        greedy_augment_to_target(&v, p, target_m, &[], 32, &mut rng)
+                    } else if !cfg.extra_seeds.is_empty() && cid >= 2 && cid < 2 + cfg.extra_seeds.len() {
+                        // Neighbor / orbit seed cohort (outside target seed's GF(2) affine hull!)
+                        let mut v = cfg.extra_seeds[cid - 2].clone();
+                        let n_pert = if v.len() >= target_m { 2 + (isl % 10) } else { 0 };
+                        for _ in 0..n_pert {
+                            let idx = rng.below(v.len());
+                            v[idx] = random_bit_swaps(v[idx], p, 1, &mut rng);
                         }
-                        v
-                    }
-                    2 => {
+                        greedy_augment_to_target(&v, p, target_m, &[], 32, &mut rng)
+                    } else if cfg.extra_seeds.is_empty() && cid == 2 {
                         if let Some(ref alt) = cfg.alt_target_seed {
                             let mut v = alt.clone();
                             let n_pert = 1 + ((isl / 4) % 8);
@@ -1082,88 +1175,117 @@ pub fn run_mode_b_campaign(
                             for w_ref in &mut v {
                                 *w_ref = random_bit_swaps(*w_ref, p, 1, &mut rng);
                             }
-                            while v.len() < target_m {
-                                v.push(random_cw_word(p, &mut rng));
-                            }
-                            v
+                            greedy_augment_to_target(&v, p, target_m, &[], 32, &mut rng)
                         }
+                    } else {
+                        // From-scratch conflict-minimizing greedy packing
+                        greedy_pack_from_scratch(p, target_m, 32, &mut rng)
                     }
-                    _ => (0..target_m).map(|_| random_cw_word(p, &mut rng)).collect(),
                 }
-            }
-        };
-        ensure_distinct_cw_set(p, &mut c, target_m, &mut rng);
-        init_codes.extend_from_slice(&c);
+            };
+            ensure_distinct_cw_set(p, &mut c, target_m, &mut rng);
+            init_codes.extend_from_slice(&c);
 
-        let regime = (isl / 4) % 4;
-        let strict_pow = if cfg.force_pow == 1 || cfg.force_pow == 2 {
-            cfg.force_pow
-        } else if regime == 1 || (regime >= 2 && (isl / 16) % 2 == 1) {
-            2
-        } else {
-            1
-        };
-        let (temp_base, temp_reheat, margin_w, core_pct, tabu_len, stall_limit, reheat_steps) =
-            match regime {
-                0 => (
-                    0.18 + 0.06 * ((isl / 16) % 4) as f32,
-                    1.20f32,
-                    0u32,
-                    6 + (isl as u32 % 10),
-                    12 + (isl as u32 % 28),
-                    15_000,
-                    4_000,
-                ),
-                1 => (
-                    0.22 + 0.08 * ((isl / 16) % 4) as f32,
-                    1.60f32,
-                    0u32,
-                    6 + (isl as u32 % 10),
-                    12 + (isl as u32 % 28),
-                    15_000,
-                    4_000,
-                ),
-                2 => (
-                    3.2 + 1.0 * ((isl / 16) % 4) as f32,
-                    18.0f32,
-                    1 + ((isl / 16) as u32 % 2),
-                    8 + (isl as u32 % 12),
-                    14 + (isl as u32 % 28),
-                    15_000,
-                    4_000,
-                ),
-                _ => (
-                    0.08 + 0.10 * ((isl / 16) % 6) as f32,
-                    1.40 + 0.35 * ((isl / 16) % 4) as f32,
-                    0u32,
-                    8 + (isl as u32 % 14),
-                    10 + (isl as u32 % 24),
-                    12_000,
-                    5_000,
-                ),
+            let (regime, rung_in_ladder) = if pt_enabled && isl < n_ladders * pt_rungs {
+                let lid = isl / pt_rungs;
+                let r = isl % pt_rungs;
+                // Assign one consistent Hamiltonian (strict_pow, margin_w) to the entire PT ladder!
+                let reg = (lid / n_cohorts.max(1)) % 4;
+                (reg, Some(r))
+            } else {
+                ((isl / 4) % 4, None)
             };
 
-        init_meta.push(ModeBIslandMeta {
-            rng_state: rng.next_u64() | 1,
-            step: 0,
-            cur_strict_e: 0,
-            cur_conf_words: 0,
-            best_strict_e: u32::MAX,
-            best_conf_words: u32::MAX,
-            stall: 0,
-            reheat_left: reheat_steps,
-            ring_pos: 0,
-            temp_base,
-            temp_reheat,
-            tabu_len: tabu_len.min(60),
-            word_tenure: 2 + (isl as u32 % 4),
-            stall_limit,
-            reheat_steps,
-            core_pct,
-            strict_pow,
-            margin_w,
-            initialized: 0,
-        });
+            let strict_pow = if cfg.force_pow == 1 || cfg.force_pow == 2 {
+                cfg.force_pow
+            } else if regime == 1 || (regime == 3 && ((isl / pt_rungs.max(1)) % 2 == 1)) {
+                2
+            } else {
+                1
+            };
+
+            let (temp_base, temp_reheat, margin_w, core_pct, tabu_len, stall_limit, reheat_steps) =
+                if let Some(r) = rung_in_ladder {
+                    // Geometric PT ladder with uniform Hamiltonian across rungs for exact detailed balance.
+                    let (t_min, t_max, mw) = match regime {
+                        0 => (0.10f32, 1.40f32, 0u32),
+                        1 => (0.14f32, 2.20f32, 0u32),
+                        2 => (1.20f32, 16.0f32, 1u32),
+                        _ => (0.08f32, 1.80f32, 0u32),
+                    };
+                    let ladder_ts = geometric_temp_ladder(t_min, t_max, pt_rungs);
+                    let t_r = ladder_ts[r];
+                    (
+                        t_r,
+                        t_r,
+                        mw,
+                        6 + (isl as u32 % 10),
+                        12 + (isl as u32 % 24),
+                        0u32, // Disable ad-hoc reheat spikes inside PT ladders to preserve Boltzmann balance!
+                        0u32,
+                    )
+                } else {
+                    match regime {
+                        0 => (
+                            0.18 + 0.06 * ((isl / 16) % 4) as f32,
+                            1.20f32,
+                            0u32,
+                            6 + (isl as u32 % 10),
+                            12 + (isl as u32 % 28),
+                            15_000,
+                            4_000,
+                        ),
+                        1 => (
+                            0.22 + 0.08 * ((isl / 16) % 4) as f32,
+                            1.60f32,
+                            0u32,
+                            6 + (isl as u32 % 10),
+                            12 + (isl as u32 % 28),
+                            15_000,
+                            4_000,
+                        ),
+                        2 => (
+                            3.2 + 1.0 * ((isl / 16) % 4) as f32,
+                            18.0f32,
+                            1 + ((isl / 16) as u32 % 2),
+                            8 + (isl as u32 % 12),
+                            14 + (isl as u32 % 28),
+                            15_000,
+                            4_000,
+                        ),
+                        _ => (
+                            0.08 + 0.10 * ((isl / 16) % 6) as f32,
+                            1.40 + 0.35 * ((isl / 16) % 4) as f32,
+                            0u32,
+                            8 + (isl as u32 % 14),
+                            10 + (isl as u32 % 24),
+                            12_000,
+                            5_000,
+                        ),
+                    }
+                };
+
+            init_meta.push(ModeBIslandMeta {
+                rng_state: rng.next_u64() | 1,
+                step: 0,
+                cur_strict_e: 0,
+                cur_conf_words: 0,
+                best_strict_e: u32::MAX,
+                best_conf_words: u32::MAX,
+                stall: 0,
+                reheat_left: reheat_steps,
+                ring_pos: 0,
+                temp_base,
+                temp_reheat,
+                tabu_len: tabu_len.min(60),
+                word_tenure: 2 + (isl as u32 % 4),
+                stall_limit,
+                reheat_steps,
+                core_pct,
+                strict_pow,
+                margin_w,
+                initialized: 0,
+            });
         }
     }
 
@@ -1204,6 +1326,7 @@ pub fn run_mode_b_campaign(
                     let _ = tx_c.send(SnapOutcome {
                         base_hash: job.base_hash,
                         src_regime: job.src_regime,
+                        src_cohort: job.src_cohort,
                         bbmc_ms: 0.0,
                         cand_len: job.candidates.len() as u32,
                         timed_out: true,
@@ -1246,6 +1369,7 @@ pub fn run_mode_b_campaign(
                 let _ = tx_c.send(SnapOutcome {
                     base_hash: job.base_hash,
                     src_regime: job.src_regime,
+                    src_cohort: job.src_cohort,
                     bbmc_ms: clq.elapsed_ms,
                     cand_len,
                     timed_out: clq.timed_out,
@@ -1375,6 +1499,15 @@ pub fn run_mode_b_campaign(
     let mut regime_snap_tries = [0u64; 4];
     let mut regime_novel_hits = [0u64; 4];
     let mut regime_escape_hits = [0u64; 4];
+    let mut cohort_snap_tries = vec![0u64; n_cohorts];
+    let mut cohort_novel_hits = vec![0u64; n_cohorts];
+    let mut cohort_escape_hits = vec![0u64; n_cohorts];
+    let pt_pairs = pt_rungs.saturating_sub(1);
+    let mut pt_rung_attempts = vec![0u64; pt_pairs];
+    let mut pt_rung_accepts = vec![0u64; pt_pairs];
+    let mut pt_round_ctr = 0usize;
+    let mut pt_phase = 0usize;
+    let mut barrier_breaker_sweeps = 0u64;
     let mut recent_bbmc_ms: Vec<f64> = Vec::with_capacity(512);
     let mut recent_cand_len: Vec<u32> = Vec::with_capacity(512);
     let mut prev_tel_wall = t0;
@@ -1417,8 +1550,47 @@ pub fn run_mode_b_campaign(
         step_inflight = false;
         gpu_modeb_ms += ms as f64;
         total_moves += (cfg.islands * cfg.steps_per_round) as u64;
+        pt_round_ctr += 1;
 
-        // ---- Brief synchronous GPU boundary (only fast D2H/H2D island copies, ZERO CPU O(M^2)!) ----
+        // ---- Brief synchronous GPU boundary (only fast D2H/H2D island/meta copies, ZERO CPU O(M^2)!) ----
+
+        // 0. Phase 3 Parallel Tempering: alternating even/odd Metropolis replica exchange across
+        //    adjacent rungs in every temperature ladder. Swaps ONLY lightweight temp metadata
+        //    (ZERO codeword memory copies!).
+        if pt_enabled && pt_round_ctr % cfg.pt_every == 0 && !ladders.is_empty() {
+            let start_r = pt_phase & 1;
+            pt_phase = pt_phase.wrapping_add(1);
+            let mut any_swap = false;
+            for ladder in &mut ladders {
+                let mut r = start_r;
+                while r + 1 < ladder.len() {
+                    let ia = ladder[r];
+                    let ib = ladder[r + 1];
+                    let t_a = last_meta[ia].temp_base as f64;
+                    let t_b = last_meta[ib].temp_base as f64;
+                    let e_a = last_meta[ia].cur_strict_e as f64;
+                    let e_b = last_meta[ib].cur_strict_e as f64;
+                    let prob = pt_accept_prob(t_a, t_b, e_a, e_b);
+                    pt_rung_attempts[r] += 1;
+                    let u = ((rng.next_u64() >> 11) as f64) / ((1u64 << 53) as f64);
+                    if u < prob {
+                        let tmp_tb = last_meta[ia].temp_base;
+                        let tmp_tr = last_meta[ia].temp_reheat;
+                        last_meta[ia].temp_base = last_meta[ib].temp_base;
+                        last_meta[ia].temp_reheat = last_meta[ib].temp_reheat;
+                        last_meta[ib].temp_base = tmp_tb;
+                        last_meta[ib].temp_reheat = tmp_tr;
+                        ladder.swap(r, r + 1);
+                        pt_rung_accepts[r] += 1;
+                        any_swap = true;
+                    }
+                    r += 2;
+                }
+            }
+            if any_swap {
+                modeb.update_meta(&last_meta)?;
+            }
+        }
 
         // 1. N3: Apply queued winning Snap-Back feedback codes to DISTINCT worst islands!
         if !pending_injections.is_empty() {
@@ -1540,28 +1712,30 @@ pub fn run_mode_b_campaign(
             fetched_best_snaps.push((2, e_val, cw_val, isl, modeb.get_island_code(isl, true)?));
         }
 
-        // 4. Pre-fetch bounded top Snap-Back candidate island codes (skipping unchanged best
-        //    snapshots so we explore fresh islands down the list without redundant D2H copies).
-        let mut prefetched_snap_words: Vec<(u8, Vec<u32>)> = Vec::new();
+        // 4. Pre-fetch bounded top Snap-Back candidate island codes (prioritizing Phase-3
+        //    Low-Energy Barrier Breaker states E <= 6 at the front of the queue!).
+        let mut prefetched_snap_words: Vec<(u8, u8, bool, Vec<u32>)> = Vec::new();
         if cfg.snap_per_round > 0 && cfg.snap_k_max > 0 {
-            let mut cands_isl: Vec<(u32, u32, usize, bool)> = Vec::new();
+            let mut cands_isl: Vec<(u8, u32, u32, usize, bool)> = Vec::new();
             for (isl, m_i) in last_meta.iter().enumerate() {
                 if m_i.best_strict_e > 0 && m_i.best_conf_words as usize <= cfg.snap_k_max * 2 {
                     let sig = (m_i.best_strict_e, m_i.best_conf_words, m_i.step.saturating_sub(m_i.stall));
                     if fetched_best_sig.get(&isl).copied() != Some(sig) {
-                        cands_isl.push((m_i.best_conf_words, m_i.best_strict_e, isl, true));
+                        let prio = if m_i.best_strict_e <= 6 { 0u8 } else { 1u8 };
+                        cands_isl.push((prio, m_i.best_conf_words, m_i.best_strict_e, isl, true));
                     }
                 }
                 if m_i.cur_strict_e > 0
                     && m_i.cur_strict_e != m_i.best_strict_e
                     && m_i.cur_conf_words as usize <= cfg.snap_k_max * 2
                 {
-                    cands_isl.push((m_i.cur_conf_words, m_i.cur_strict_e, isl, false));
+                    let prio = if m_i.cur_strict_e <= 6 { 0u8 } else { 1u8 };
+                    cands_isl.push((prio, m_i.cur_conf_words, m_i.cur_strict_e, isl, false));
                 }
             }
-            cands_isl.sort_unstable_by_key(|&(cw, e, _, _)| (cw, e));
+            cands_isl.sort_unstable_by_key(|&(prio, cw, e, _, _)| (prio, e, cw));
             let prefetch_cap = (cfg.snap_per_round * 2).min(cands_isl.len());
-            for &(_, _, isl, use_best) in cands_isl.iter().take(prefetch_cap) {
+            for &(prio, _, _, isl, use_best) in cands_isl.iter().take(prefetch_cap) {
                 if use_best {
                     let m_i = &last_meta[isl];
                     fetched_best_sig.insert(
@@ -1569,8 +1743,13 @@ pub fn run_mode_b_campaign(
                         (m_i.best_strict_e, m_i.best_conf_words, m_i.step.saturating_sub(m_i.stall)),
                     );
                 }
-                let reg = ((isl / 4) % 4) as u8;
-                prefetched_snap_words.push((reg, modeb.get_island_code(isl, use_best)?));
+                let reg = if pt_enabled && isl < n_ladders * pt_rungs {
+                    (((isl / pt_rungs) / n_cohorts.max(1)) % 4) as u8
+                } else {
+                    ((isl / 4) % 4) as u8
+                };
+                let coh = (island_cohort[isl] as u8).min(n_cohorts.saturating_sub(1) as u8);
+                prefetched_snap_words.push((reg, coh, prio == 0, modeb.get_island_code(isl, use_best)?));
             }
         }
 
@@ -1687,7 +1866,9 @@ pub fn run_mode_b_campaign(
             inflight_snapped.remove(&out.base_hash);
             snap_completed += 1;
             let reg_i = (out.src_regime as usize).min(3);
+            let coh_i = (out.src_cohort as usize).min(n_cohorts.saturating_sub(1));
             regime_snap_tries[reg_i] += 1;
+            cohort_snap_tries[coh_i] += 1;
             if out.bbmc_ms > 0.0 {
                 if recent_bbmc_ms.len() >= 512 {
                     recent_bbmc_ms.remove(0);
@@ -1780,9 +1961,11 @@ pub fn run_mode_b_campaign(
                     if (ooh, drift) > (out.pre_extra_ooh, out.pre_extra_drift) {
                         snap_novel_hits += 1;
                         regime_novel_hits[reg_i] += 1;
+                        cohort_novel_hits[coh_i] += 1;
                         if ooh > out.pre_extra_ooh {
                             snap_escape_hits += 1;
                             regime_escape_hits[reg_i] += 1;
+                            cohort_escape_hits[coh_i] += 1;
                         }
                         max_valid_drift = max_valid_drift.max(drift);
                         if ooh > max_valid_out_of_hull {
@@ -1818,7 +2001,7 @@ pub fn run_mode_b_campaign(
 
         // Process pre-fetched Snap-Back candidates on CPU + Mode A scanner while GPU runs Mode B!
         let mut submitted_this_round = 0usize;
-        for (src_regime, words) in prefetched_snap_words {
+        for (src_regime, src_cohort, is_barrier_cand, words) in prefetched_snap_words {
             if submitted_this_round >= cfg.snap_per_round
                 || Instant::now() >= deadline
                 || stop_requested()
@@ -1826,96 +2009,120 @@ pub fn run_mode_b_campaign(
                 break;
             }
             assert_no_duplicates(&words, "snap_candidate")?;
-            let (mut valid_base, stripped) = strip_conflict_vertex_cover(p, &words, &mut rng)?;
+            let (base_stripped, stripped) = strip_conflict_vertex_cover(p, &words, &mut rng)?;
             let k_vc = stripped.len();
             if k_vc == 0 || k_vc > cfg.snap_k_max {
                 continue;
             }
             // N2: Compute pre-extra base hash, drift, and out_of_hull BEFORE removing snap_extra_k!
-            let pre_extra_hash = canonical_code_hash(&valid_base);
-            let pre_extra_drift = seed_drift(&valid_base, &seed_set);
-            let pre_extra_ooh = hull.out_of_hull_count(&valid_base);
+            let pre_extra_hash = canonical_code_hash(&base_stripped);
+            let pre_extra_drift = seed_drift(&base_stripped, &seed_set);
+            let pre_extra_ooh = hull.out_of_hull_count(&base_stripped);
             if pre_extra_drift > max_melted_base_drift {
                 max_melted_base_drift = pre_extra_drift;
             }
 
-            if cfg.snap_extra_k > 0 && valid_base.len() > cfg.snap_extra_k {
-                let mut scored: Vec<(u32, usize)> = valid_base
-                    .iter()
-                    .enumerate()
-                    .map(|(i, &w)| {
-                        let max_o = stripped
-                            .iter()
-                            .map(|&s| (w & s).count_ones())
-                            .max()
-                            .unwrap_or(0);
-                        (max_o, i)
-                    })
-                    .collect();
-                scored.sort_unstable_by(|a, b| b.0.cmp(&a.0));
-                let mut drop_mask = vec![false; valid_base.len()];
-                for &(_, idx) in scored.iter().take(cfg.snap_extra_k) {
-                    drop_mask[idx] = true;
-                }
-                valid_base = valid_base
-                    .into_iter()
-                    .enumerate()
-                    .filter(|&(i, _)| !drop_mask[i])
-                    .map(|(_, w)| w)
-                    .collect();
-            }
-
-            let base_hash = canonical_code_hash(&valid_base);
-            if completed_snapped.contains(&base_hash) || inflight_snapped.contains(&base_hash) {
-                continue;
-            }
-            let k_hole = target_m - valid_base.len();
-
-            // H4: Dynamic scan_cap regrowth on overflow!
-            let (scan, regrew) = scanner.scan_full_regrow(&valid_base, cfg.max_scan_cap)?;
-            gpu_scan_ms += scan.kernel_ms as f64;
-            snap_regrows += regrew as u64;
-            if scan.overflowed {
-                snap_overflows += 1;
-                // N6: Bounded retry counter for overflowed bases too!
-                let cnt = snap_retries.entry(base_hash).or_insert(0);
-                *cnt = cnt.saturating_add(1);
-                if *cnt >= MAX_SNAP_RETRIES {
-                    completed_snapped.insert(base_hash);
-                }
-                continue;
-            }
-            // N1: Hard BBMC candidate cap!
-            if scan.words.len() > cfg.max_bbmc_cands {
-                snap_too_large += 1;
-                completed_snapped.insert(base_hash);
-                continue;
-            }
-            if scan.words.len() < k_hole.saturating_sub(1) {
-                completed_snapped.insert(base_hash);
-                continue;
-            }
-
-            let job = SnapJob {
-                base_hash,
-                valid_base,
-                candidates: scan.words,
-                k_hole,
-                src_regime,
-                pre_extra_hash,
-                pre_extra_drift,
-                pre_extra_ooh,
+            // Phase 3 Low-Energy Barrier Breaker (E <= 6, vc <= 4):
+            // Sweep small extra_k in {0, 4, 8, 12} to test if exact Mode A + BBMC snaps straight to M+1.
+            let extra_ks: Vec<usize> = if is_barrier_cand && k_vc <= 4 {
+                vec![0, 4, 8, 12]
+            } else {
+                vec![cfg.snap_extra_k]
             };
-            match job_tx.try_send(job) {
-                Ok(()) => {
-                    inflight_snapped.insert(base_hash);
-                    snap_submitted += 1;
-                    submitted_this_round += 1;
-                }
-                Err(mpsc::TrySendError::Full(_)) => {
+
+            let mut scored_neighbors: Option<Vec<(u32, usize)>> = None;
+            for &ek in &extra_ks {
+                if Instant::now() >= deadline || stop_requested() {
                     break;
                 }
-                Err(mpsc::TrySendError::Disconnected(_)) => break,
+                let valid_base = if ek > 0 && base_stripped.len() > ek {
+                    let scored = scored_neighbors.get_or_insert_with(|| {
+                        let mut s: Vec<(u32, usize)> = base_stripped
+                            .iter()
+                            .enumerate()
+                            .map(|(i, &w)| {
+                                let max_o = stripped
+                                    .iter()
+                                    .map(|&sw| (w & sw).count_ones())
+                                    .max()
+                                    .unwrap_or(0);
+                                (max_o, i)
+                            })
+                            .collect();
+                        s.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+                        s
+                    });
+                    let mut drop_mask = vec![false; base_stripped.len()];
+                    for &(_, idx) in scored.iter().take(ek) {
+                        drop_mask[idx] = true;
+                    }
+                    base_stripped
+                        .iter()
+                        .enumerate()
+                        .filter(|&(i, _)| !drop_mask[i])
+                        .map(|(_, &w)| w)
+                        .collect()
+                } else {
+                    base_stripped.clone()
+                };
+
+                let base_hash = canonical_code_hash(&valid_base);
+                if completed_snapped.contains(&base_hash) || inflight_snapped.contains(&base_hash) {
+                    continue;
+                }
+                let k_hole = target_m - valid_base.len();
+
+                // H4: Dynamic scan_cap regrowth on overflow!
+                let (scan, regrew) = scanner.scan_full_regrow(&valid_base, cfg.max_scan_cap)?;
+                gpu_scan_ms += scan.kernel_ms as f64;
+                snap_regrows += regrew as u64;
+                if scan.overflowed {
+                    snap_overflows += 1;
+                    let cnt = snap_retries.entry(base_hash).or_insert(0);
+                    *cnt = cnt.saturating_add(1);
+                    if *cnt >= MAX_SNAP_RETRIES {
+                        completed_snapped.insert(base_hash);
+                    }
+                    continue;
+                }
+                // N1: Hard BBMC candidate cap!
+                if scan.words.len() > cfg.max_bbmc_cands {
+                    snap_too_large += 1;
+                    completed_snapped.insert(base_hash);
+                    continue;
+                }
+                if scan.words.len() < k_hole.saturating_sub(1) {
+                    completed_snapped.insert(base_hash);
+                    continue;
+                }
+
+                let job = SnapJob {
+                    base_hash,
+                    valid_base,
+                    candidates: scan.words,
+                    k_hole,
+                    src_regime,
+                    src_cohort,
+                    pre_extra_hash,
+                    pre_extra_drift,
+                    pre_extra_ooh,
+                };
+                match job_tx.try_send(job) {
+                    Ok(()) => {
+                        inflight_snapped.insert(base_hash);
+                        snap_submitted += 1;
+                        if is_barrier_cand && k_vc <= 4 && ek > 0 {
+                            barrier_breaker_sweeps += 1;
+                        }
+                        if ek == extra_ks[0] {
+                            submitted_this_round += 1;
+                        }
+                    }
+                    Err(mpsc::TrySendError::Full(_)) => {
+                        break;
+                    }
+                    Err(mpsc::TrySendError::Disconnected(_)) => break,
+                }
             }
         }
 
@@ -1992,6 +2199,14 @@ pub fn run_mode_b_campaign(
                     &regime_snap_tries,
                     &regime_novel_hits,
                     &regime_escape_hits,
+                    &island_cohort,
+                    &cohort_names,
+                    &cohort_snap_tries,
+                    &cohort_novel_hits,
+                    &cohort_escape_hits,
+                    &pt_rung_attempts,
+                    &pt_rung_accepts,
+                    barrier_breaker_sweeps,
                 );
                 tw.append_timeseries(&line);
             }
@@ -2266,6 +2481,14 @@ pub fn run_mode_b_campaign(
             &regime_snap_tries,
             &regime_novel_hits,
             &regime_escape_hits,
+            &island_cohort,
+            &cohort_names,
+            &cohort_snap_tries,
+            &cohort_novel_hits,
+            &cohort_escape_hits,
+            &pt_rung_attempts,
+            &pt_rung_accepts,
+            barrier_breaker_sweeps,
         );
         tw.append_timeseries(&line);
         let spec = format_modeb_spectrum(
@@ -2290,6 +2513,19 @@ pub fn run_mode_b_campaign(
         ovf_pct <= 5.0 && tl_pct <= 20.0 && to_pct <= 20.0 && total_duplicates_seen == 0;
     let mut saved_paths: Vec<String> = record_paths.iter().map(|p| p.display().to_string()).collect();
     saved_paths.push(best_path.display().to_string());
+    let pt_attempts: u64 = pt_rung_attempts.iter().sum();
+    let pt_accepts: u64 = pt_rung_accepts.iter().sum();
+    let pt_rung_accept_pct: Vec<f64> = pt_rung_attempts
+        .iter()
+        .zip(pt_rung_accepts.iter())
+        .map(|(&a, &acc)| if a > 0 { 100.0 * acc as f64 / a as f64 } else { 0.0 })
+        .collect();
+    let pt_overall_pct = if pt_attempts > 0 {
+        100.0 * pt_accepts as f64 / pt_attempts as f64
+    } else {
+        0.0
+    };
+
     emit_end_summary(&RunEndSummary {
         mode: "mode-b",
         label: &cfg.label,
@@ -2299,11 +2535,15 @@ pub fn run_mode_b_campaign(
         elapsed_sec,
         interrupted: stop_requested(),
         work_desc: format!(
-            "{} moves ({:.2}B cand swaps, {:.2}M mv/s) | {} Mode-A snap sweeps | {} novel hits ({} escape) | {} feedback injects | {} too_large | {} dups",
+            "{} moves ({:.2}B cand swaps, {:.2}M mv/s) | {} Mode-A snap sweeps (barrier={}) | PT acc={:.1}% ({}/{}) | {} novel hits ({} escape) | {} feedback injects | {} too_large | {} dups",
             fmt_commas(total_moves),
             (total_moves as f64 * swaps_per_move as f64) / 1e9,
             moves_per_sec / 1e6,
             fmt_commas(snap_submitted),
+            barrier_breaker_sweeps,
+            pt_overall_pct,
+            pt_accepts,
+            pt_attempts,
             snap_novel_hits,
             snap_escape_hits,
             feedback_injections,
@@ -2348,6 +2588,10 @@ pub fn run_mode_b_campaign(
         feedback_injections,
         zero_e_record_hits,
         total_duplicates_seen,
+        pt_attempts,
+        pt_accepts,
+        pt_rung_accept_pct,
+        barrier_breaker_sweeps,
         max_valid_drift,
         max_valid_out_of_hull,
         max_melted_base_drift,
@@ -2404,6 +2648,14 @@ fn format_modeb_timeseries(
     regime_tries: &[u64; 4],
     regime_novel: &[u64; 4],
     regime_escape: &[u64; 4],
+    island_cohort: &[usize],
+    cohort_names: &[String],
+    cohort_tries: &[u64],
+    cohort_novel: &[u64],
+    cohort_escape: &[u64],
+    pt_rung_attempts: &[u64],
+    pt_rung_accepts: &[u64],
+    barrier_sweeps: u64,
 ) -> String {
     let (ts, ts_epoch) = utc_now_iso_and_epoch();
     let best_s = match (best_p1.present, best_p2.present) {
@@ -2478,10 +2730,69 @@ fn format_modeb_timeseries(
             regime_escape[r],
         );
     }
+
+    // Per-cohort yields & best energy (Phase 3)
+    let n_c = cohort_names.len();
+    let mut coh_cnt = vec![0u64; n_c];
+    let mut coh_best_e = vec![u32::MAX; n_c];
+    for (isl, m_i) in meta.iter().enumerate() {
+        let c = island_cohort.get(isl).copied().unwrap_or(0).min(n_c.saturating_sub(1));
+        coh_cnt[c] += 1;
+        coh_best_e[c] = coh_best_e[c].min(m_i.best_strict_e);
+    }
+    let mut cohorts_json = String::from("{");
+    for c in 0..n_c {
+        if c > 0 {
+            cohorts_json.push(',');
+        }
+        let share = 100.0 * coh_cnt[c] as f64 / tot_isl;
+        let tries = cohort_tries.get(c).copied().unwrap_or(0);
+        let hits = cohort_novel.get(c).copied().unwrap_or(0);
+        let esc = cohort_escape.get(c).copied().unwrap_or(0);
+        let yld = if tries > 0 { 100.0 * hits as f64 / tries as f64 } else { 0.0 };
+        let be = if coh_best_e[c] == u32::MAX { 0 } else { coh_best_e[c] };
+        let safe_nm: String = cohort_names[c]
+            .chars()
+            .map(|ch| if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' { ch } else { '_' })
+            .collect();
+        use std::fmt::Write as _;
+        let _ = write!(
+            &mut cohorts_json,
+            "\"{safe_nm}\":{{\"share_pct\":{share:.2},\"tries\":{tries},\"hits\":{hits},\"escape_hits\":{esc},\"yield_pct\":{yld:.2},\"best_e\":{be}}}"
+        );
+        // Also surface cohorts in `policies` so existing cwc-dash Yield panel renders them immediately!
+        let _ = write!(
+            &mut policies,
+            ",\"coh:{safe_nm}\":{{\"share_pct\":{share:.2},\"tries\":{tries},\"hits\":{hits},\"escape_hits\":{esc},\"yield_pct\":{yld:.2},\"mean_e\":{be}}}"
+        );
+    }
+    cohorts_json.push('}');
     policies.push('}');
 
+    let pt_tot_att: u64 = pt_rung_attempts.iter().sum();
+    let pt_tot_acc: u64 = pt_rung_accepts.iter().sum();
+    let pt_accept_pct = if pt_tot_att > 0 {
+        100.0 * pt_tot_acc as f64 / pt_tot_att as f64
+    } else {
+        0.0
+    };
+    let mut pt_rungs_json = String::from("[");
+    for i in 0..pt_rung_attempts.len() {
+        if i > 0 {
+            pt_rungs_json.push(',');
+        }
+        let pct = if pt_rung_attempts[i] > 0 {
+            100.0 * pt_rung_accepts[i] as f64 / pt_rung_attempts[i] as f64
+        } else {
+            0.0
+        };
+        use std::fmt::Write as _;
+        let _ = write!(&mut pt_rungs_json, "{pct:.2}");
+    }
+    pt_rungs_json.push(']');
+
     format!(
-        "{{\"ts\":\"{ts}\",\"ts_epoch\":{ts_epoch},\"mode\":\"mode-b\",\"target\":\"A({},{},{})\",\"elapsed_sec\":{elapsed_sec:.2},\"session_elapsed_sec\":{session_elapsed_sec:.2},\"budget_sec\":{budget_sec:.1},\"moves_per_sec\":{moves_per_sec:.1},\"cand_swaps_per_sec\":{:.1},\"sweeps_per_min\":{:.1},\"total_moves\":{total_moves},\"total_sweeps\":{snap_submitted},\"gpu_busy_pct\":{gpu_busy_pct:.2},\"modeb_ms\":{modeb_ms:.2},\"scan_ms\":{scan_ms:.2},\"host_gap_ms\":{host_gap_ms:.2},\"coh_m\":{target_m},\"coh_e_p1\":{e_p1},\"coh_e_p2\":{e_p2},\"coh_cw\":{},\"coh_vc\":{},\"coh_ooh\":{},\"coh_non_mod4\":{},\"best_m\":{best_m},\"base_m\":{base_m},\"valid_ooh\":{valid_ooh},\"valid_non_mod4\":{valid_non_mod4},\"core_drift\":{drift},\"drift\":{drift},\"unique_states\":{unique_states},\"duplicates_seen\":{duplicates_seen},\"ovf_pct\":{ovf_pct:.3},\"too_large_pct\":{too_large_pct:.3},\"timeout_pct\":{timeout_pct:.3},\"bbmc_p50_ms\":{bbmc_p50:.3},\"bbmc_p95_ms\":{bbmc_p95:.3},\"cand_p50\":{cand_p50},\"cand_p95\":{cand_p95},\"scan_regrows\":{scan_regrows},\"funnel_submitted\":{snap_submitted},\"funnel_completed\":{snap_completed},\"funnel_novel_hits\":{snap_novel_hits},\"funnel_escape_hits\":{snap_escape_hits},\"funnel_injected\":{feedback_injections},\"funnel_surviving\":{inj_surviving},\"funnel_records\":{records_found},\"dip_entries\":0,\"dip_recoveries\":0,\"isl_e_min\":{e_min},\"isl_e_p10\":{e_p10},\"isl_e_p50\":{e_p50},\"isl_e_p90\":{e_p90},\"isl_e_max\":{e_max},\"isl_stall_p50\":{stall_p50},\"isl_stall_p90\":{stall_p90},\"isl_reheat_pct\":{reheat_pct:.2},\"isl_injected_alive\":{inj_alive},\"policies\":{policies}}}",
+        "{{\"ts\":\"{ts}\",\"ts_epoch\":{ts_epoch},\"mode\":\"mode-b\",\"target\":\"A({},{},{})\",\"elapsed_sec\":{elapsed_sec:.2},\"session_elapsed_sec\":{session_elapsed_sec:.2},\"budget_sec\":{budget_sec:.1},\"moves_per_sec\":{moves_per_sec:.1},\"cand_swaps_per_sec\":{:.1},\"sweeps_per_min\":{:.1},\"total_moves\":{total_moves},\"total_sweeps\":{snap_submitted},\"gpu_busy_pct\":{gpu_busy_pct:.2},\"modeb_ms\":{modeb_ms:.2},\"scan_ms\":{scan_ms:.2},\"host_gap_ms\":{host_gap_ms:.2},\"coh_m\":{target_m},\"coh_e_p1\":{e_p1},\"coh_e_p2\":{e_p2},\"coh_cw\":{},\"coh_vc\":{},\"coh_ooh\":{},\"coh_non_mod4\":{},\"best_m\":{best_m},\"base_m\":{base_m},\"valid_ooh\":{valid_ooh},\"valid_non_mod4\":{valid_non_mod4},\"core_drift\":{drift},\"drift\":{drift},\"unique_states\":{unique_states},\"duplicates_seen\":{duplicates_seen},\"ovf_pct\":{ovf_pct:.3},\"too_large_pct\":{too_large_pct:.3},\"timeout_pct\":{timeout_pct:.3},\"bbmc_p50_ms\":{bbmc_p50:.3},\"bbmc_p95_ms\":{bbmc_p95:.3},\"cand_p50\":{cand_p50},\"cand_p95\":{cand_p95},\"scan_regrows\":{scan_regrows},\"funnel_submitted\":{snap_submitted},\"funnel_completed\":{snap_completed},\"funnel_novel_hits\":{snap_novel_hits},\"funnel_escape_hits\":{snap_escape_hits},\"funnel_injected\":{feedback_injections},\"funnel_surviving\":{inj_surviving},\"funnel_records\":{records_found},\"dip_entries\":0,\"dip_recoveries\":0,\"isl_e_min\":{e_min},\"isl_e_p10\":{e_p10},\"isl_e_p50\":{e_p50},\"isl_e_p90\":{e_p90},\"isl_e_max\":{e_max},\"isl_stall_p50\":{stall_p50},\"isl_stall_p90\":{stall_p90},\"isl_reheat_pct\":{reheat_pct:.2},\"isl_injected_alive\":{inj_alive},\"pt_accept_pct\":{pt_accept_pct:.2},\"pt_rung_acc\":{pt_rungs_json},\"barrier_sweeps\":{barrier_sweeps},\"cohorts\":{cohorts_json},\"policies\":{policies}}}",
         p.n,
         p.d,
         p.w,
@@ -2542,4 +2853,36 @@ fn format_modeb_spectrum(
         best_code.len(),
         best_st.non_mod4_pairs,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parallel_tempering_metropolis_exact_detailed_balance() {
+        // Cold rung T_a = 0.25 (beta_a = 4), hot rung T_b = 0.50 (beta_b = 2) -> d_beta = +2.
+        // If cold rung has HIGHER energy than hot rung (E_a = 10 > E_b = 8), swap is always accepted (P = 1).
+        assert_eq!(pt_accept_prob(0.25, 0.50, 10.0, 8.0), 1.0);
+        // Equal energies -> P = 1.
+        assert_eq!(pt_accept_prob(0.25, 0.50, 10.0, 10.0), 1.0);
+        // Cold rung has LOWER energy (E_a = 8 < E_b = 10): delta = (4 - 2) * (8 - 10) = -4 -> exp(-4).
+        let p = pt_accept_prob(0.25, 0.50, 8.0, 10.0);
+        let expected = (-4.0f64).exp();
+        assert!((p - expected).abs() < 1e-12, "got {p}, expected {expected}");
+        // Symmetry: swapping (a, b) arguments gives identical acceptance probability.
+        let p_sym = pt_accept_prob(0.50, 0.25, 10.0, 8.0);
+        assert!((p - p_sym).abs() < 1e-12);
+        // Invalid non-positive temperatures rejected safely.
+        assert_eq!(pt_accept_prob(0.0, 0.5, 5.0, 5.0), 0.0);
+
+        // Geometric ladder monotonicity & endpoints.
+        let ts = geometric_temp_ladder(0.10, 1.60, 8);
+        assert_eq!(ts.len(), 8);
+        assert!((ts[0] - 0.10).abs() < 1e-5);
+        assert!((ts[7] - 1.60).abs() < 1e-5);
+        for w in ts.windows(2) {
+            assert!(w[1] > w[0]);
+        }
+    }
 }
