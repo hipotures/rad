@@ -186,6 +186,11 @@ pub async fn ingest_run(pool: &SqlitePool, src: &RunSource) -> Result<IngestStat
     stats.rows += ev_st.rows;
     stats.resets += ev_st.resets;
 
+    // 5. ml_refits.jsonl (Phase-4 online ML refit snapshots)
+    let ml_st = ingest_jsonl(pool, &src.id, &src.path.join("ml_refits.jsonl"), JsonlKind::MlRefits).await?;
+    stats.rows += ml_st.rows;
+    stats.resets += ml_st.resets;
+
     Ok(stats)
 }
 
@@ -193,6 +198,7 @@ pub async fn ingest_run(pool: &SqlitePool, src: &RunSource) -> Result<IngestStat
 enum JsonlKind {
     Timeseries,
     Events,
+    MlRefits,
 }
 
 async fn ingest_jsonl(
@@ -259,6 +265,13 @@ async fn ingest_jsonl(
             }
             JsonlKind::Events => {
                 sqlx::query("DELETE FROM events WHERE run_id = ?1 AND file_path = ?2")
+                    .bind(run_id)
+                    .bind(&file_key)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            JsonlKind::MlRefits => {
+                sqlx::query("DELETE FROM ml_refits WHERE run_id = ?1 AND file_path = ?2")
                     .bind(run_id)
                     .bind(&file_key)
                     .execute(&mut *tx)
@@ -370,6 +383,29 @@ async fn ingest_jsonl(
                 .bind(ts_epoch)
                 .bind(event)
                 .bind(message)
+                .bind(line)
+                .execute(&mut *tx)
+                .await?;
+            }
+            JsonlKind::MlRefits => {
+                let gate_open = v.get("gate_open").and_then(|x| x.as_bool()).unwrap_or(false) as i64;
+                sqlx::query(
+                    "INSERT INTO ml_refits (
+                        run_id, file_path, ts, ts_epoch, elapsed_sec, refit_idx,
+                        cost_r2, cost_mae, hard_auc, gate_open, pt_t_scale, payload_json
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                )
+                .bind(run_id)
+                .bind(&file_key)
+                .bind(&ts)
+                .bind(ts_epoch)
+                .bind(v_f64(&v, "elapsed_sec").unwrap_or(0.0))
+                .bind(v_i64(&v, "refit_idx").unwrap_or(0))
+                .bind(v_f64(&v, "cost_r2"))
+                .bind(v_f64(&v, "cost_mae"))
+                .bind(v_f64(&v, "hard_auc"))
+                .bind(gate_open)
+                .bind(v_f64(&v, "pt_t_scale"))
                 .bind(line)
                 .execute(&mut *tx)
                 .await?;

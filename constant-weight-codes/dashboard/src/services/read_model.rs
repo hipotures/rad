@@ -520,6 +520,40 @@ pub fn build_kpis(run: &RunRow, latest: Option<&TsRow>, host: Option<&HostRow>) 
         tone: "neutral".into(),
     });
 
+    // 9. Phase-4 ML Meta-Controller status (when run emits `ml` telemetry)
+    if let Some(ml) = payload.get("ml").and_then(|v| v.as_object()) {
+        let tier = ml.get("tier").and_then(|v| v.as_i64()).unwrap_or(1);
+        let refits = ml.get("refits").and_then(|v| v.as_i64()).unwrap_or(0);
+        let r2 = ml.get("cost_r2").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let auc = ml.get("hard_auc").and_then(|v| v.as_f64()).unwrap_or(0.5);
+        let t_scale = ml.get("pt_t_scale").and_then(|v| v.as_f64()).unwrap_or(1.0);
+        let climbs = ml.get("climb_injects").and_then(|v| v.as_i64()).unwrap_or(0);
+        let paws = ml.get("paws_active").and_then(|v| v.as_bool()).unwrap_or(false);
+        let gate_open = ml.get("gate_open").and_then(|v| v.as_bool()).unwrap_or(false);
+        let ml_val = if refits > 0 {
+            format!("T{tier} · R² {r2:.2}")
+        } else {
+            format!("T{tier} · PT×{t_scale:.2}")
+        };
+        let ml_tone = if gate_open {
+            "ok"
+        } else if refits > 0 {
+            "info"
+        } else {
+            "neutral"
+        };
+        out.push(KpiItem {
+            key: "ml_ctrl".into(),
+            label: "ML Controller".into(),
+            value: ml_val,
+            sub: format!(
+                "AUC {auc:.2} · PT×{t_scale:.2} · refits={refits} · climb={climbs}{}",
+                if paws { " · PAWS" } else { "" }
+            ),
+            tone: ml_tone.into(),
+        });
+    }
+
     out
 }
 
@@ -537,6 +571,9 @@ pub fn build_diagnostics(run: &RunRow, latest: Option<&TsRow>, events: &[EventRo
     if run.mode == "mode-b" {
         funnel.push(json!({ "stage": "Injected", "count": gi("funnel_injected") }));
         funnel.push(json!({ "stage": "Surviving", "count": gi("funnel_surviving") }));
+        if let Some(climbs) = p.get("ml").and_then(|m| m.get("climb_injects")).and_then(|v| v.as_i64()) {
+            funnel.push(json!({ "stage": "Climb Injects", "count": climbs }));
+        }
     }
     funnel.push(json!({ "stage": "Records", "count": gi("funnel_records") }));
 

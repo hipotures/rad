@@ -247,6 +247,36 @@ __device__ __forceinline__ void eval_swap_deltas_prod(
   out_is_dup = is_dup;
 }
 
+// Phase-4 PAWS / Breakout Local Search weighted swap scoring helper:
+// scales soft conflict deltas by per-neighbor dynamic conflict weights s_act_wt[k] in [1..8]
+// while keeping out_dstrict 100% mathematically exact (unweighted).
+__device__ __forceinline__ void eval_swap_deltas_paws(
+    int b1, int b0, int w, int n_act,
+    const uint32_t* __restrict__ s_act_word,
+    const uint8_t* __restrict__ s_act_ov,
+    const uint8_t* __restrict__ s_act_wt,
+    const int32_t* __restrict__ s_pen_soft,
+    const int32_t* __restrict__ s_pen_strict,
+    int32_t& out_dsoft, int32_t& out_dstrict, bool& out_is_dup) {
+  int32_t delta_soft = 0;
+  int32_t delta_strict = 0;
+  bool is_dup = false;
+  for (int k = 0; k < n_act; ++k) {
+    const uint32_t w0 = s_act_word[k];
+    const int o0 = static_cast<int>(s_act_ov[k]);
+    const int no0 = o0 + static_cast<int>((w0 >> b0) & 1u) - static_cast<int>((w0 >> b1) & 1u);
+    if (no0 == w) {
+      is_dup = true;
+    }
+    const int wt = static_cast<int>(s_act_wt[k]);
+    delta_soft += wt * (s_pen_soft[no0] - s_pen_soft[o0]);
+    delta_strict += s_pen_strict[no0] - s_pen_strict[o0];
+  }
+  out_dsoft = delta_soft;
+  out_dstrict = delta_strict;
+  out_is_dup = is_dup;
+}
+
 __global__ void __launch_bounds__(kBBlock)
 cwc_mode_b_kernel(int n, int w, int max_ov, int m, int n_steps,
                   uint32_t* __restrict__ d_codes,
@@ -265,6 +295,8 @@ cwc_mode_b_kernel(int n, int w, int max_ov, int m, int n_steps,
   uint32_t* s_word_tabu = s_act_word + m;
   uint16_t* s_conf_deg = reinterpret_cast<uint16_t*>(s_word_tabu + m);
   uint8_t* s_act_ov = reinterpret_cast<uint8_t*>(s_conf_deg + m_pad2);
+  uint8_t* s_word_wt = s_act_ov + m;
+  uint8_t* s_act_wt = s_word_wt + m;
 
   __shared__ int32_t s_pen_strict[34];
   __shared__ int32_t s_pen_soft[34];
@@ -302,13 +334,16 @@ cwc_mode_b_kernel(int n, int w, int max_ov, int m, int n_steps,
   __syncthreads();
 
   // Build exact penalty lookup tables in shared memory (o in 0..33).
+  // Lower 16 bits of margin_w = soft kissing-margin weight; upper 16 bits = PAWS breakout period (0=off).
+  const uint32_t eff_margin_w = s_meta.margin_w & 0xFFFFu;
+  const uint32_t paws_period = (s_meta.margin_w >> 16) & 0xFFFFu;
   if (tid < 34) {
     int o = tid;
     int ex = o - max_ov;
     int ps = (ex > 0) ? ((s_meta.strict_pow == 2u) ? (ex * ex) : ex) : 0;
-    int scale = (s_meta.margin_w > 0u) ? 16 : 1;
+    int scale = (eff_margin_w > 0u) ? 16 : 1;
     int psoft = ps * scale;
-    if (o == max_ov) psoft += static_cast<int>(s_meta.margin_w);
+    if (o == max_ov) psoft += static_cast<int>(eff_margin_w);
     s_pen_strict[o] = ps;
     s_pen_soft[o] = psoft;
   }
@@ -320,6 +355,7 @@ cwc_mode_b_kernel(int n, int w, int max_ov, int m, int n_steps,
   for (int j = tid; j < m; j += kBBlock) {
     s_code[j] = d_codes[base_m + j];
     s_word_tabu[j] = (s_meta.initialized != 0u) ? d_word_tabus[base_m + j] : 0u;
+    s_word_wt[j] = 1u;
     if (s_meta.initialized == 1u) {
       s_conf_e[j] = d_conf_e[base_m + j];
       s_conf_deg[j] = d_conf_deg[base_m + j];
@@ -380,10 +416,27 @@ cwc_mode_b_kernel(int n, int w, int max_ov, int m, int n_steps,
 
   const int n_zeros = n - w;
   const int n_swaps = w * n_zeros;
-  const int min_act_ov = (s_meta.margin_w > 0u) ? (max_ov > 0 ? max_ov - 1 : 0) : max_ov;
+  const int min_act_ov = (eff_margin_w > 0u) ? (max_ov > 0 ? max_ov - 1 : 0) : max_ov;
 
   for (int it = 0; it < n_steps; ++it) {
     if (s_stop_now) break;
+
+    // Phase-4 PAWS / Breakout dynamic conflict weighting (zero global memory, shared-mem only):
+    // When stalled, amplify weights of persistently conflicting words (up to 8x) and decay periodically.
+    if (paws_period > 0u && it > 0 && (static_cast<uint32_t>(it) % paws_period) == 0u &&
+        s_meta.stall >= paws_period) {
+      const bool do_decay = ((static_cast<uint32_t>(it) % (paws_period * 4u)) == 0u);
+      for (int j = tid; j < m; j += kBBlock) {
+        uint8_t wt = s_word_wt[j];
+        if (s_conf_deg[j] > 0u) {
+          if (wt < 8u) wt = static_cast<uint8_t>(wt + 1u);
+        } else if (do_decay && wt > 1u) {
+          wt = static_cast<uint8_t>(wt - 1u);
+        }
+        s_word_wt[j] = wt;
+      }
+      __syncthreads();
+    }
 
     // ------------------------------------------------------------------
     // Step 0: Advance RNG & determine move mode (conflict vs core nudge)
@@ -486,6 +539,9 @@ cwc_mode_b_kernel(int n, int w, int max_ov, int m, int n_steps,
         const uint32_t pos = atomicAdd(&s_n_act, 1u);
         s_act_word[pos] = xj;
         s_act_ov[pos] = static_cast<uint8_t>(ov);
+        if (paws_period > 0u) {
+          s_act_wt[pos] = s_word_wt[j];
+        }
       }
     }
     const uint32_t tlen = (s_meta.tabu_len < kTabuRingSize) ? s_meta.tabu_len : kTabuRingSize;
@@ -514,9 +570,15 @@ cwc_mode_b_kernel(int n, int w, int max_ov, int m, int n_steps,
       int32_t delta_soft = 0;
       int32_t delta_strict = 0;
       bool is_dup = false;
-      eval_swap_deltas_prod(b1, b0, w, n_act, s_act_word, s_act_ov,
-                            s_pen_soft, s_pen_strict,
-                            delta_soft, delta_strict, is_dup);
+      if (paws_period > 0u) {
+        eval_swap_deltas_paws(b1, b0, w, n_act, s_act_word, s_act_ov, s_act_wt,
+                              s_pen_soft, s_pen_strict,
+                              delta_soft, delta_strict, is_dup);
+      } else {
+        eval_swap_deltas_prod(b1, b0, w, n_act, s_act_word, s_act_ov,
+                              s_pen_soft, s_pen_strict,
+                              delta_soft, delta_strict, is_dup);
+      }
 
       s_swap_dsoft[tid] = delta_soft;
       s_swap_dstrict[tid] = delta_strict;
@@ -856,7 +918,7 @@ int cwc_modeb_step_async(void* handle, int n_steps) {
   const int m = h->m;
   const int m_pad2 = (m + 1) & ~1;
   const size_t smem_bytes =
-      static_cast<size_t>(m) * (sizeof(uint32_t) * 4 + sizeof(uint8_t)) +
+      static_cast<size_t>(m) * (sizeof(uint32_t) * 4 + sizeof(uint8_t) * 3) +
       static_cast<size_t>(m_pad2) * sizeof(uint16_t) + 64;
   if (smem_bytes > 48u * 1024u) {
     CK_B(cudaFuncSetAttribute(cwc_mode_b_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize,

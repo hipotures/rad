@@ -201,6 +201,8 @@
       search: 'Search Progress & Structural Escape',
       pipeline: 'GPU↔CPU Pipeline Health',
       policy_population: 'Regime / Hole-Policy Yield & Island Population',
+      ml_cal: 'ML Meta-Controller Calibration & Top Features',
+      ml_routing: 'ML Cohort Routing, PT Auto-Tuner & Shadow Audit',
       host_gpu: 'Host & RTX 4090 Resources',
     };
     for (const g of groups) {
@@ -279,15 +281,18 @@
       }, true);
     }
 
-    // 2. Island Population Distribution (scatter energy/drift vs stall, color by injected/reheat)
+    // 2. Island Population Distribution (Cur E vs PT Temp T when available — fixed X-axis! — else vs Stall)
     const cIsl = S.diagCharts.get('diag-islands');
     const isls = spec.islands || [];
-    $('#diag-islands-sub').textContent = 'p10=' + fmtNum(q.e_p10) + ' p50=' + fmtNum(q.e_p50) + ' p90=' + fmtNum(q.e_p90)
-      + ' · stall p50=' + fmtNum(q.stall_p50) + ' · inj=' + (q.injected_alive ?? 0);
+    const hasTemp = diag.mode === 'mode-b' && isls.some((it) => typeof it.temp === 'number' && it.temp > 0);
+    $('#diag-islands-sub').textContent = (hasTemp ? 'E(T) Boltzmann map · ' : '')
+      + 'p10=' + fmtNum(q.e_p10) + ' p50=' + fmtNum(q.e_p50) + ' p90=' + fmtNum(q.e_p90)
+      + ' · inj=' + (q.injected_alive ?? 0);
     if (cIsl) {
       const normalPts = [], injPts = [], reheatPts = [];
       for (const it of isls) {
-        const pt = [it.stall || 0, it.cur_e || 0, it.id, it.regime || '', it.best_e || 0];
+        const xVal = hasTemp ? (it.temp || 0) : (it.stall || 0);
+        const pt = [xVal, it.cur_e || 0, it.id, it.regime || '', it.best_e || 0, it.stall || 0, it.cohort ?? 0];
         if (it.injected) injPts.push(pt);
         else if (it.reheat) reheatPts.push(pt);
         else normalPts.push(pt);
@@ -300,10 +305,15 @@
           trigger: 'item',
           formatter: (p) => {
             const v = p.value;
-            return '<b>Island #' + v[2] + '</b> (' + esc(v[3]) + ')<br>Cur E/Drift: <b>' + v[1] + '</b> · Best: ' + v[4] + '<br>Stall: <b>' + v[0] + '</b>';
+            const xLine = hasTemp
+              ? 'PT Temp T: <b>' + fmtNum(v[0]) + '</b> · Cohort #' + v[6] + ' · Stall: ' + fmtNum(v[5])
+              : 'Stall: <b>' + fmtNum(v[0]) + '</b>';
+            return '<b>Island #' + v[2] + '</b> (' + esc(v[3]) + ')<br>Cur E/Drift: <b>' + v[1] + '</b> · Best: ' + v[4] + '<br>' + xLine;
           },
         },
-        xAxis: { type: 'value', name: 'Stall', nameLocation: 'middle', nameGap: 18 },
+        xAxis: hasTemp
+          ? { type: 'log', name: 'PT Temp (T, log)', nameLocation: 'middle', nameGap: 18, min: 0.03 }
+          : { type: 'value', name: 'Stall', nameLocation: 'middle', nameGap: 18 },
         yAxis: {
           type: 'value',
           name: diag.mode === 'mode-b' ? 'Cur E' : 'Drift',

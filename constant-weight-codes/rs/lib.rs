@@ -4,6 +4,7 @@ pub mod dr;
 pub mod gpu;
 pub mod lift;
 pub mod maxclique;
+pub mod ml_ctrl;
 pub mod mode_b;
 pub mod neighbor;
 pub mod orbit;

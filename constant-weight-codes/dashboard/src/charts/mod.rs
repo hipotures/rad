@@ -479,7 +479,229 @@ pub fn build_all(
     }
 
     // ---------------------------------------------------------------------
-    // Group 4: Host & RTX 4090 Resources
+    // Group 4 & 5: Phase-4 ML Meta-Controller Calibration, Features, Routing & Shadow Audit
+    // ---------------------------------------------------------------------
+    let has_ml = ts.iter().any(|r| r.payload().get("ml").is_some());
+    if has_ml {
+        let ml_f = |r: &TsRow, k: &str| -> Option<f64> {
+            r.payload().get("ml").and_then(|m| m.get(k)).and_then(|v| v.as_f64())
+        };
+        let ml_i = |r: &TsRow, k: &str| -> Option<f64> {
+            r.payload()
+                .get("ml")
+                .and_then(|m| m.get(k))
+                .and_then(|v| v.as_i64())
+                .map(|x| x as f64)
+        };
+
+        // Chart ML-1: Tier-2 ML Calibration [REFIT] (R2, Hard AUC, Shadow Prec/AUC, MAE)
+        {
+            let latest_ml = ts.last().and_then(|r| r.payload().get("ml").cloned());
+            let mut notes = Vec::new();
+            if let Some(m) = latest_ml {
+                let tier = m.get("tier").and_then(|v| v.as_i64()).unwrap_or(1);
+                let refits = m.get("refits").and_then(|v| v.as_i64()).unwrap_or(0);
+                let samples = m.get("samples").and_then(|v| v.as_i64()).unwrap_or(0);
+                let gate = m.get("gate_open").and_then(|v| v.as_bool()).unwrap_or(false);
+                notes.push(format!("Tier-{tier} · gate={} · refits={refits} · samples={samples}", if gate { "OPEN" } else { "CLOSED" }));
+            }
+            let series = vec![
+                time_series(ts, "Cost R²", 0, None, true, |r| ml_f(r, "cost_r2")),
+                time_series(ts, "Hard/TO AUC", 0, None, false, |r| ml_f(r, "hard_auc")),
+                time_series(ts, "Shadow Prec", 0, Some("dashed"), false, |r| ml_f(r, "shadow_prec")),
+                time_series(ts, "Shadow AUC", 0, Some("dotted"), false, |r| ml_f(r, "shadow_auc")),
+                time_series(ts, "Cost MAE", 1, Some("dotted"), false, |r| ml_f(r, "cost_mae")),
+            ];
+            charts.push(ChartDelta {
+                id: "ml_calibration".into(),
+                group: "ml_cal".into(),
+                title: "Tier-2 ML Calibration [REFIT]".into(),
+                notes,
+                horizontal: false,
+                percent: false,
+                x_axis: XAxisSpec { kind: "time".into(), name: "Time".into() },
+                y_axes: vec![
+                    y_axis("Score (R² / AUC)", "left", Some(-0.2), Some(1.05)),
+                    y_axis("Cost MAE", "right", Some(0.0), None),
+                ],
+                series,
+                mark_lines: vec![
+                    MarkLine {
+                        axis: "y".into(),
+                        y_axis: 0,
+                        value: 0.05,
+                        label: "R² gate (0.05)".into(),
+                        tone: "info".into(),
+                    },
+                    MarkLine {
+                        axis: "y".into(),
+                        y_axis: 0,
+                        value: 0.65,
+                        label: "AUC gate (0.65)".into(),
+                        tone: "warn".into(),
+                    },
+                    MarkLine {
+                        axis: "y".into(),
+                        y_axis: 0,
+                        value: 0.85,
+                        label: "Shadow go-live (0.85)".into(),
+                        tone: "ok".into(),
+                    },
+                ],
+            });
+        }
+
+        // Chart ML-2: Latest GBDT Top Features (horizontal bar chart of split-gain importances)
+        {
+            let mut feat_data: Vec<[Value; 2]> = Vec::new();
+            let mut feat_notes = Vec::new();
+            if let Some(last_row) = ts.last() {
+                let p = last_row.payload();
+                if let Some(ml) = p.get("ml") {
+                    let refits = ml.get("refits").and_then(|v| v.as_i64()).unwrap_or(0);
+                    feat_notes.push(format!("normalized split-gain % · refit #{refits}"));
+                    if let Some(arr) = ml.get("top_features").and_then(|v| v.as_array()) {
+                        for item in arr {
+                            if let Some(pair) = item.as_array()
+                                && pair.len() >= 2
+                                && let (Some(nm), Some(imp)) = (pair[0].as_str(), pair[1].as_f64())
+                            {
+                                feat_data.push([json!(nm), json!((imp * 10000.0).round() / 100.0)]);
+                            }
+                        }
+                    }
+                }
+            }
+            if feat_data.is_empty() {
+                feat_data.push([json!("waiting for refit #1 (48 holes)"), json!(0.0)]);
+            }
+            charts.push(ChartDelta {
+                id: "ml_features".into(),
+                group: "ml_cal".into(),
+                title: "Latest GBDT Top Features".into(),
+                notes: feat_notes,
+                horizontal: true,
+                percent: false,
+                x_axis: XAxisSpec { kind: "category".into(), name: "Feature".into() },
+                y_axes: vec![y_axis("Split Gain %", "left", Some(0.0), None)],
+                series: vec![SeriesSpec {
+                    name: "Importance %".into(),
+                    kind: "bar".into(),
+                    y_axis: 0,
+                    style: None,
+                    area: false,
+                    stack: None,
+                    data: feat_data,
+                }],
+                mark_lines: Vec::new(),
+            });
+        }
+
+        // Chart ML-3: ML Cohort Routing & Adaptive PT Temperature Control
+        {
+            let mut arm_keys: Vec<String> = Vec::new();
+            if let Some(last_row) = ts.last()
+                && let Some(obj) = last_row
+                    .payload()
+                    .get("ml")
+                    .and_then(|m| m.get("arm_shares"))
+                    .and_then(|v| v.as_object())
+            {
+                let mut pairs: Vec<(String, f64)> = obj
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.as_f64().unwrap_or(0.0)))
+                    .collect();
+                pairs.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                arm_keys = pairs.into_iter().take(5).map(|(k, _)| k).collect();
+            }
+            let mut series = Vec::new();
+            for ak in &arm_keys {
+                let key_c = ak.clone();
+                let short_lbl = if ak.len() > 20 {
+                    format!("{}…", &ak[..19])
+                } else {
+                    ak.clone()
+                };
+                series.push(time_series(ts, &short_lbl, 0, None, false, move |r| {
+                    r.payload()
+                        .get("ml")
+                        .and_then(|m| m.get("arm_shares"))
+                        .and_then(|v| v.get(&key_c))
+                        .and_then(|x| x.as_f64())
+                }));
+            }
+            series.push(time_series(ts, "PT Acc %", 0, Some("dashed"), true, |r| {
+                r.payload().get("pt_accept_pct").and_then(|v| v.as_f64())
+            }));
+            series.push(time_series(ts, "PT T-Scale", 1, None, false, |r| ml_f(r, "pt_t_scale")));
+
+            let t_scale = ts.last().and_then(|r| ml_f(r, "pt_t_scale")).unwrap_or(1.0);
+            let pt_upd = ts.last().and_then(|r| ml_i(r, "pt_updates")).unwrap_or(0.0) as i64;
+            charts.push(ChartDelta {
+                id: "ml_routing".into(),
+                group: "ml_routing".into(),
+                title: "ML Cohort Routing & PT Temperature Auto-Tuner".into(),
+                notes: vec![format!("PT T-scale={t_scale:.3} ({pt_upd} adjustments) · target PT acc 22–32%")],
+                horizontal: false,
+                percent: false,
+                x_axis: XAxisSpec { kind: "time".into(), name: "Time".into() },
+                y_axes: vec![
+                    y_axis("Share % / PT Acc %", "left", Some(0.0), None),
+                    y_axis("PT T-Scale", "right", Some(0.3), Some(2.6)),
+                ],
+                series,
+                mark_lines: vec![
+                    MarkLine {
+                        axis: "y".into(),
+                        y_axis: 0,
+                        value: 27.0,
+                        label: "PT target 27%".into(),
+                        tone: "ok".into(),
+                    },
+                    MarkLine {
+                        axis: "y".into(),
+                        y_axis: 1,
+                        value: 1.0,
+                        label: "T-scale 1.0".into(),
+                        tone: "info".into(),
+                    },
+                ],
+            });
+        }
+
+        // Chart ML-4: Shadow Gate, 10% Audit Bucket & Cohort Climbing
+        {
+            let latest_ready = ts
+                .last()
+                .and_then(|r| r.payload().get("ml").and_then(|m| m.get("shadow_ready")).and_then(|v| v.as_bool()))
+                .unwrap_or(false);
+            let series = vec![
+                time_series(ts, "Shadow Flagged", 0, None, true, |r| ml_i(r, "shadow_flagged")),
+                time_series(ts, "Shadow TP", 0, None, false, |r| ml_i(r, "shadow_tp")),
+                time_series(ts, "Audit Bucket (10%)", 0, Some("dashed"), false, |r| ml_i(r, "audit_n")),
+                time_series(ts, "Climb Injects", 0, None, false, |r| ml_i(r, "climb_injects")),
+                time_series(ts, "ML Refits", 1, Some("dotted"), false, |r| ml_i(r, "refits")),
+            ];
+            charts.push(ChartDelta {
+                id: "ml_shadow".into(),
+                group: "ml_routing".into(),
+                title: "Shadow Gate, Audit Bucket & Cohort Climbing".into(),
+                notes: vec![format!("shadow go-live ready={} · deterministic 10% audit bucket", if latest_ready { "YES" } else { "no" })],
+                horizontal: false,
+                percent: false,
+                x_axis: XAxisSpec { kind: "time".into(), name: "Time".into() },
+                y_axes: vec![
+                    y_axis("Count", "left", Some(0.0), None),
+                    y_axis("Refits", "right", Some(0.0), None),
+                ],
+                series,
+                mark_lines: Vec::new(),
+            });
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Group 6: Host & RTX 4090 Resources
     // ---------------------------------------------------------------------
     {
         let series = vec![

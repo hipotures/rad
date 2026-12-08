@@ -596,6 +596,7 @@ pub struct RunTelemetryWriter {
     meta: RunMeta,
     ts_file: File,
     ev_file: File,
+    ml_file: Option<File>,
     metrics_timer: HeartbeatTimer,
     spectrum_timer: HeartbeatTimer,
     pid: u32,
@@ -656,6 +657,7 @@ impl RunTelemetryWriter {
             meta,
             ts_file,
             ev_file,
+            ml_file: None,
             metrics_timer: HeartbeatTimer::new(metrics_sec),
             spectrum_timer: HeartbeatTimer::new(spec_sec),
             pid,
@@ -688,6 +690,22 @@ impl RunTelemetryWriter {
     pub fn append_timeseries(&mut self, json_line: &str) {
         let _ = writeln!(self.ts_file, "{json_line}");
         let _ = self.ts_file.flush();
+    }
+
+    pub fn append_ml_refit(&mut self, json_line: &str) {
+        if self.ml_file.is_none() {
+            if let Ok(f) = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(self.dir.join("ml_refits.jsonl"))
+            {
+                self.ml_file = Some(f);
+            }
+        }
+        if let Some(ref mut f) = self.ml_file {
+            let _ = writeln!(f, "{json_line}");
+            let _ = f.flush();
+        }
     }
 
     pub fn emit_event(&mut self, event: &str, message: &str, extra_fields: &str) {

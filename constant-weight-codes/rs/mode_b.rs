@@ -18,6 +18,7 @@ use crate::code::{
 use crate::dr::{percentile_f64, percentile_u32};
 use crate::gpu::GpuScanner;
 use crate::maxclique::solve_snap_back_budgeted;
+use crate::ml_ctrl::{CwcMlController, HoleObservation, N_ML_FEATURES, refit_report_jsonl};
 use crate::neighbor::{greedy_augment_to_target, greedy_pack_from_scratch};
 use crate::telemetry::{
     HeartbeatTimer, RunEndSummary, RunMeta, RunTelemetryWriter, emit_end_summary,
@@ -967,6 +968,9 @@ struct SnapJob {
     pre_extra_hash: u64,
     pre_extra_drift: usize,
     pre_extra_ooh: usize,
+    /// Phase-4 ML causal feature vector and pre-solve shadow hard-hole probability.
+    ml_features: [f64; N_ML_FEATURES],
+    pred_hard_prob: f64,
 }
 
 struct SnapOutcome {
@@ -980,8 +984,25 @@ struct SnapOutcome {
     pre_extra_hash: u64,
     pre_extra_drift: usize,
     pre_extra_ooh: usize,
+    ml_features: [f64; N_ML_FEATURES],
+    pred_hard_prob: f64,
     upgrade_code: Option<Vec<u32>>,
     alt_codes: Vec<Vec<u32>>,
+}
+
+/// Fast greedy clique completion over Mode-A candidates for sub-record cohort climbing.
+/// Guaranteed valid because every candidate already satisfies `ov <= max_ov` vs `valid_base`.
+fn greedy_climb_from_candidates(valid_base: &[u32], candidates: &[u32], max_ov: u32) -> Vec<u32> {
+    let mut out = valid_base.to_vec();
+    let mut added: Vec<u32> = Vec::new();
+    for &c in candidates {
+        if added.iter().all(|&a| (a & c).count_ones() <= max_ov) {
+            added.push(c);
+            out.push(c);
+        }
+    }
+    out.sort_unstable();
+    out
 }
 
 #[cfg(feature = "gpu")]
@@ -1211,7 +1232,8 @@ pub fn run_mode_b_campaign(
                         0 => (0.08f32, 1.15f32, 0u32),
                         1 => (0.12f32, 1.75f32, 0u32),
                         2 => (0.90f32, 10.0f32, 1u32),
-                        _ => (0.06f32, 1.40f32, 0u32),
+                        // Phase 4: regime 3 enables PAWS dynamic conflict weighting (period=64 in upper 16 bits).
+                        _ => (0.08f32, 1.40f32, 64u32 << 16),
                     };
                     let ladder_ts = geometric_temp_ladder(t_min, t_max, pt_rungs);
                     let t_r = ladder_ts[r];
@@ -1334,6 +1356,8 @@ pub fn run_mode_b_campaign(
                         pre_extra_hash: job.pre_extra_hash,
                         pre_extra_drift: job.pre_extra_drift,
                         pre_extra_ooh: job.pre_extra_ooh,
+                        ml_features: job.ml_features,
+                        pred_hard_prob: job.pred_hard_prob,
                         upgrade_code: None,
                         alt_codes: Vec::new(),
                     });
@@ -1377,6 +1401,8 @@ pub fn run_mode_b_campaign(
                     pre_extra_hash: job.pre_extra_hash,
                     pre_extra_drift: job.pre_extra_drift,
                     pre_extra_ooh: job.pre_extra_ooh,
+                    ml_features: job.ml_features,
+                    pred_hard_prob: job.pred_hard_prob,
                     upgrade_code,
                     alt_codes,
                 });
@@ -1507,7 +1533,13 @@ pub fn run_mode_b_campaign(
     let mut pt_rung_accepts = vec![0u64; pt_pairs];
     let mut pt_round_ctr = 0usize;
     let mut pt_phase = 0usize;
+    let mut pt_win_attempts = 0u64;
+    let mut pt_win_accepts = 0u64;
+    let mut pt_tune_cycles = 0usize;
     let mut barrier_breaker_sweeps = 0u64;
+    let mut ml_ctrl = CwcMlController::new(cohort_names.clone());
+    let mut cohort_best_m: Vec<usize> = vec![0; n_cohorts];
+    let mut pending_climb_injections: Vec<(usize, Vec<u32>)> = Vec::new();
     let mut recent_bbmc_ms: Vec<f64> = Vec::with_capacity(512);
     let mut recent_cand_len: Vec<u32> = Vec::with_capacity(512);
     let mut prev_tel_wall = t0;
@@ -1572,6 +1604,7 @@ pub fn run_mode_b_campaign(
                     let e_b = last_meta[ib].cur_strict_e as f64;
                     let prob = pt_accept_prob(t_a, t_b, e_a, e_b);
                     pt_rung_attempts[r] += 1;
+                    pt_win_attempts += 1;
                     let u = ((rng.next_u64() >> 11) as f64) / ((1u64 << 53) as f64);
                     if u < prob {
                         let tmp_tb = last_meta[ia].temp_base;
@@ -1582,13 +1615,64 @@ pub fn run_mode_b_campaign(
                         last_meta[ib].temp_reheat = tmp_tr;
                         ladder.swap(r, r + 1);
                         pt_rung_accepts[r] += 1;
+                        pt_win_accepts += 1;
                         any_swap = true;
                     }
                     r += 2;
                 }
             }
-            if any_swap {
+            // Phase-4 Robbins-Monro PT temperature scale auto-tuner (every 20 PT exchange cycles).
+            pt_tune_cycles += 1;
+            let mut tuned_temps = false;
+            if pt_tune_cycles >= 20 && pt_win_attempts >= 200 {
+                let win_acc = pt_win_accepts as f64 / pt_win_attempts as f64;
+                pt_tune_cycles = 0;
+                pt_win_attempts = 0;
+                pt_win_accepts = 0;
+                if let Some(factor) = ml_ctrl.update_pt_temperature_scale(win_acc) {
+                    let f32_fac = factor as f32;
+                    for m_i in &mut last_meta {
+                        if m_i.temp_base > 0.0 {
+                            m_i.temp_base = (m_i.temp_base * f32_fac).clamp(0.02, 40.0);
+                            m_i.temp_reheat = (m_i.temp_reheat * f32_fac).clamp(0.02, 40.0);
+                        }
+                    }
+                    tuned_temps = true;
+                }
+            }
+            if any_swap || tuned_temps {
                 modeb.update_meta(&last_meta)?;
+            }
+        }
+
+        // 1b. Phase-4 Sub-record cohort climbing injections: seed each climbing non-base cohort's
+        //     worst island with its newly climbed valid packing augmented to target_m!
+        if !pending_climb_injections.is_empty() {
+            let mut climb_used: HashSet<usize> = HashSet::new();
+            for (coh_id, valid_code) in pending_climb_injections.drain(..) {
+                if let Some((worst_isl, _)) = last_meta
+                    .iter()
+                    .enumerate()
+                    .filter(|(isl, _)| island_cohort[*isl] == coh_id && !climb_used.contains(isl))
+                    .max_by_key(|(_, m_i)| (m_i.cur_strict_e, m_i.stall))
+                {
+                    climb_used.insert(worst_isl);
+                    let mut aug = greedy_augment_to_target(&valid_code, p, target_m, &[], 32, &mut rng);
+                    ensure_distinct_cw_set(p, &mut aug, target_m, &mut rng);
+                    let mut reset_m = last_meta[worst_isl];
+                    reset_m.initialized = 0;
+                    reset_m.step = 0;
+                    reset_m.cur_strict_e = 0;
+                    reset_m.stall = 0;
+                    reset_m.best_strict_e = u32::MAX;
+                    reset_m.best_conf_words = u32::MAX;
+                    reset_m.rng_state = rng.next_u64() | 1;
+                    modeb.set_island(worst_isl, &aug, &reset_m)?;
+                    last_meta[worst_isl] = reset_m;
+                    isl_injected[worst_isl] = true;
+                    fetched_best_sig.remove(&worst_isl);
+                    ml_ctrl.climb_injects += 1;
+                }
             }
         }
 
@@ -1715,7 +1799,7 @@ pub fn run_mode_b_campaign(
         // 4. Pre-fetch bounded Snap-Back candidate island codes using per-cohort stratification
         //    so low-E base-seed clones never starve out-of-hull neighbor/orbit cohorts, while
         //    prioritizing Phase-3 Low-Energy Barrier Breaker states (E <= 12) at the front!
-        let mut prefetched_snap_words: Vec<(u8, u8, bool, Vec<u32>)> = Vec::new();
+        let mut prefetched_snap_words: Vec<(u8, u8, bool, u32, u32, Vec<u32>)> = Vec::new();
         if cfg.snap_per_round > 0 && cfg.snap_k_max > 0 {
             let cw_pre_cap = cfg.snap_k_max.saturating_mul(3);
             let mut per_coh: Vec<Vec<(u8, u32, u32, usize, bool)>> = vec![Vec::new(); n_cohorts.max(1)];
@@ -1788,7 +1872,10 @@ pub fn run_mode_b_campaign(
                     ((isl / 4) % 4) as u8
                 };
                 let coh = (island_cohort[isl] as u8).min(n_cohorts.saturating_sub(1) as u8);
-                prefetched_snap_words.push((reg, coh, prio == 0, modeb.get_island_code(isl, use_best)?));
+                let m_snap = &last_meta[isl];
+                let e_snap = if use_best { m_snap.best_strict_e } else { m_snap.cur_strict_e };
+                let cw_snap = if use_best { m_snap.best_conf_words } else { m_snap.cur_conf_words };
+                prefetched_snap_words.push((reg, coh, prio == 0, e_snap, cw_snap, modeb.get_island_code(isl, use_best)?));
             }
         }
 
@@ -1923,6 +2010,24 @@ pub fn run_mode_b_campaign(
             if out.skipped_too_large {
                 snap_too_large += 1;
                 completed_snapped.insert(out.base_hash);
+                let obs = HoleObservation {
+                    features: out.ml_features,
+                    cohort_id: coh_i,
+                    base_hash: out.base_hash,
+                    bbmc_ms: out.bbmc_ms,
+                    cand_len: out.cand_len as usize,
+                    timed_out: false,
+                    too_large: true,
+                    reward: -0.05,
+                    pred_hard_prob: out.pred_hard_prob,
+                };
+                if let Some(rep) = ml_ctrl.observe(obs) {
+                    if let Some(ref mut tw) = tel {
+                        let (ts_s, ts_e) = utc_now_iso_and_epoch();
+                        let line = refit_report_jsonl(&ts_s, ts_e as u64, prev_elapsed_sec + t0.elapsed().as_secs_f64(), &rep);
+                        tw.append_ml_refit(&line);
+                    }
+                }
                 continue;
             }
             if out.timed_out {
@@ -1937,7 +2042,9 @@ pub fn run_mode_b_campaign(
                 completed_snapped.insert(out.base_hash);
             }
 
+            let mut ml_reward = 0.0f64;
             if let Some(full) = out.upgrade_code {
+                ml_reward = 1.0;
                 verify_code(p, &full)?;
                 let h = canonical_code_hash(&full);
                 if saved_record_hashes.insert(h) {
@@ -2033,14 +2140,52 @@ pub fn run_mode_b_campaign(
                     }
                 }
                 if let Some((_, _, win_code)) = best_alt {
+                    ml_reward = 0.6;
                     pending_injections.push(win_code);
+                }
+            }
+
+            let obs = HoleObservation {
+                features: out.ml_features,
+                cohort_id: coh_i,
+                base_hash: out.base_hash,
+                bbmc_ms: out.bbmc_ms,
+                cand_len: out.cand_len as usize,
+                timed_out: out.timed_out,
+                too_large: out.skipped_too_large,
+                reward: if out.timed_out { ml_reward - 0.05 } else { ml_reward },
+                pred_hard_prob: out.pred_hard_prob,
+            };
+            if let Some(rep) = ml_ctrl.observe(obs) {
+                if let Some(ref mut tw) = tel {
+                    let (ts_s, ts_e) = utc_now_iso_and_epoch();
+                    let line = refit_report_jsonl(&ts_s, ts_e as u64, prev_elapsed_sec + t0.elapsed().as_secs_f64(), &rep);
+                    tw.append_ml_refit(&line);
+                    if rep.refit_idx <= 3 || rep.refit_idx % 5 == 0 {
+                        tw.emit_event(
+                            "ML_REFIT",
+                            &format!(
+                                "Tier-{} refit #{}: R2={:.3} AUC={:.3} gate={} pt_scale={:.3}",
+                                ml_ctrl.tier(),
+                                rep.refit_idx,
+                                rep.cost_r2,
+                                rep.hard_auc,
+                                rep.gate_open,
+                                rep.pt_t_scale,
+                            ),
+                            &format!(
+                                "\"refit_idx\":{},\"cost_r2\":{:.4},\"hard_auc\":{:.4},\"gate_open\":{}",
+                                rep.refit_idx, rep.cost_r2, rep.hard_auc, rep.gate_open
+                            ),
+                        );
+                    }
                 }
             }
         }
 
         // Process pre-fetched Snap-Back candidates on CPU + Mode A scanner while GPU runs Mode B!
         let mut submitted_this_round = 0usize;
-        for (src_regime, src_cohort, is_barrier_cand, words) in prefetched_snap_words {
+        for (src_regime, src_cohort, is_barrier_cand, e_snap, cw_snap, words) in prefetched_snap_words {
             if submitted_this_round >= cfg.snap_per_round
                 || Instant::now() >= deadline
                 || stop_requested()
@@ -2132,10 +2277,41 @@ pub fn run_mode_b_campaign(
                     completed_snapped.insert(base_hash);
                     continue;
                 }
+                // Phase-4 Sub-record cohort climbing: for non-base cohorts (coh >= 2), even if
+                // scan.words cannot reach base_record_m yet, greedily pack a strictly larger valid
+                // out-of-hull code and feed it back into that cohort's worst island!
+                let coh_idx = (src_cohort as usize).min(n_cohorts.saturating_sub(1));
+                if coh_idx >= 2 && !scan.words.is_empty() && scan.words.len() < k_hole.saturating_sub(1) {
+                    let climbed = greedy_climb_from_candidates(&valid_base, &scan.words, p.max_overlap());
+                    if climbed.len() > cohort_best_m[coh_idx] && climbed.len() < base_record_m {
+                        cohort_best_m[coh_idx] = climbed.len();
+                        pending_climb_injections.push((coh_idx, climbed));
+                    }
+                    completed_snapped.insert(base_hash);
+                    continue;
+                }
                 if scan.words.len() < k_hole.saturating_sub(1) {
                     completed_snapped.insert(base_hash);
                     continue;
                 }
+
+                let el_frac = (t0.elapsed().as_secs_f64() / cfg.seconds.max(1.0)).clamp(0.0, 1.0);
+                let ml_features = ml_ctrl.build_features(
+                    e_snap,
+                    cw_snap,
+                    k_vc,
+                    ek,
+                    k_hole,
+                    target_m,
+                    pre_extra_drift,
+                    pre_extra_ooh,
+                    0,
+                    scan.words.len(),
+                    coh_idx,
+                    src_regime as usize,
+                    el_frac,
+                );
+                let pred_hard_prob = ml_ctrl.predict_hard_prob(&ml_features);
 
                 let job = SnapJob {
                     base_hash,
@@ -2147,6 +2323,8 @@ pub fn run_mode_b_campaign(
                     pre_extra_hash,
                     pre_extra_drift,
                     pre_extra_ooh,
+                    ml_features,
+                    pred_hard_prob,
                 };
                 match job_tx.try_send(job) {
                     Ok(()) => {
@@ -2202,6 +2380,7 @@ pub fn run_mode_b_campaign(
                     tw.emit_event("WARNING", &format!("BBMC timeout rate {to_pct:.1}% exceeds 20% threshold"), "");
                 }
 
+                let ml_json = ml_ctrl.telemetry_json(pt_enabled);
                 let line = format_modeb_timeseries(
                     p,
                     target_m,
@@ -2249,6 +2428,7 @@ pub fn run_mode_b_campaign(
                     &pt_rung_attempts,
                     &pt_rung_accepts,
                     barrier_breaker_sweeps,
+                    &ml_json,
                 );
                 tw.append_timeseries(&line);
             }
@@ -2262,6 +2442,7 @@ pub fn run_mode_b_campaign(
                     &hull,
                     &last_meta_for_tel,
                     &isl_injected,
+                    &island_cohort,
                 );
                 tw.write_spectrum_atomic(&spec);
             }
@@ -2484,6 +2665,7 @@ pub fn run_mode_b_campaign(
         } else {
             moves_per_sec
         };
+        let ml_json = ml_ctrl.telemetry_json(pt_enabled);
         let line = format_modeb_timeseries(
             p,
             target_m,
@@ -2531,6 +2713,7 @@ pub fn run_mode_b_campaign(
             &pt_rung_attempts,
             &pt_rung_accepts,
             barrier_breaker_sweeps,
+            &ml_json,
         );
         tw.append_timeseries(&line);
         let spec = format_modeb_spectrum(
@@ -2542,6 +2725,7 @@ pub fn run_mode_b_campaign(
             &hull,
             &last_meta_for_tel,
             &isl_injected,
+            &island_cohort,
         );
         tw.write_spectrum_atomic(&spec);
         tw.finish(
@@ -2698,6 +2882,7 @@ fn format_modeb_timeseries(
     pt_rung_attempts: &[u64],
     pt_rung_accepts: &[u64],
     barrier_sweeps: u64,
+    ml_json: &str,
 ) -> String {
     let (ts, ts_epoch) = utc_now_iso_and_epoch();
     let best_s = match (best_p1.present, best_p2.present) {
@@ -2748,7 +2933,7 @@ fn format_modeb_timeseries(
         }
     }
 
-    let reg_names = ["r0_p1_cool", "r1_p2_quad", "r2_margin", "r3_reheat"];
+    let reg_names = ["r0_p1_cool", "r1_p2_quad", "r2_margin", "r3_paws"];
     let tot_isl = meta.len().max(1) as f64;
     let mut policies = String::from("{");
     for r in 0..4 {
@@ -2834,7 +3019,7 @@ fn format_modeb_timeseries(
     pt_rungs_json.push(']');
 
     format!(
-        "{{\"ts\":\"{ts}\",\"ts_epoch\":{ts_epoch},\"mode\":\"mode-b\",\"target\":\"A({},{},{})\",\"elapsed_sec\":{elapsed_sec:.2},\"session_elapsed_sec\":{session_elapsed_sec:.2},\"budget_sec\":{budget_sec:.1},\"moves_per_sec\":{moves_per_sec:.1},\"cand_swaps_per_sec\":{:.1},\"sweeps_per_min\":{:.1},\"total_moves\":{total_moves},\"total_sweeps\":{snap_submitted},\"gpu_busy_pct\":{gpu_busy_pct:.2},\"modeb_ms\":{modeb_ms:.2},\"scan_ms\":{scan_ms:.2},\"host_gap_ms\":{host_gap_ms:.2},\"coh_m\":{target_m},\"coh_e_p1\":{e_p1},\"coh_e_p2\":{e_p2},\"coh_cw\":{},\"coh_vc\":{},\"coh_ooh\":{},\"coh_non_mod4\":{},\"best_m\":{best_m},\"base_m\":{base_m},\"valid_ooh\":{valid_ooh},\"valid_non_mod4\":{valid_non_mod4},\"core_drift\":{drift},\"drift\":{drift},\"unique_states\":{unique_states},\"duplicates_seen\":{duplicates_seen},\"ovf_pct\":{ovf_pct:.3},\"too_large_pct\":{too_large_pct:.3},\"timeout_pct\":{timeout_pct:.3},\"bbmc_p50_ms\":{bbmc_p50:.3},\"bbmc_p95_ms\":{bbmc_p95:.3},\"cand_p50\":{cand_p50},\"cand_p95\":{cand_p95},\"scan_regrows\":{scan_regrows},\"funnel_submitted\":{snap_submitted},\"funnel_completed\":{snap_completed},\"funnel_novel_hits\":{snap_novel_hits},\"funnel_escape_hits\":{snap_escape_hits},\"funnel_injected\":{feedback_injections},\"funnel_surviving\":{inj_surviving},\"funnel_records\":{records_found},\"dip_entries\":0,\"dip_recoveries\":0,\"isl_e_min\":{e_min},\"isl_e_p10\":{e_p10},\"isl_e_p50\":{e_p50},\"isl_e_p90\":{e_p90},\"isl_e_max\":{e_max},\"isl_stall_p50\":{stall_p50},\"isl_stall_p90\":{stall_p90},\"isl_reheat_pct\":{reheat_pct:.2},\"isl_injected_alive\":{inj_alive},\"pt_accept_pct\":{pt_accept_pct:.2},\"pt_rung_acc\":{pt_rungs_json},\"barrier_sweeps\":{barrier_sweeps},\"cohorts\":{cohorts_json},\"policies\":{policies}}}",
+        "{{\"ts\":\"{ts}\",\"ts_epoch\":{ts_epoch},\"mode\":\"mode-b\",\"target\":\"A({},{},{})\",\"elapsed_sec\":{elapsed_sec:.2},\"session_elapsed_sec\":{session_elapsed_sec:.2},\"budget_sec\":{budget_sec:.1},\"moves_per_sec\":{moves_per_sec:.1},\"cand_swaps_per_sec\":{:.1},\"sweeps_per_min\":{:.1},\"total_moves\":{total_moves},\"total_sweeps\":{snap_submitted},\"gpu_busy_pct\":{gpu_busy_pct:.2},\"modeb_ms\":{modeb_ms:.2},\"scan_ms\":{scan_ms:.2},\"host_gap_ms\":{host_gap_ms:.2},\"coh_m\":{target_m},\"coh_e_p1\":{e_p1},\"coh_e_p2\":{e_p2},\"coh_cw\":{},\"coh_vc\":{},\"coh_ooh\":{},\"coh_non_mod4\":{},\"best_m\":{best_m},\"base_m\":{base_m},\"valid_ooh\":{valid_ooh},\"valid_non_mod4\":{valid_non_mod4},\"core_drift\":{drift},\"drift\":{drift},\"unique_states\":{unique_states},\"duplicates_seen\":{duplicates_seen},\"ovf_pct\":{ovf_pct:.3},\"too_large_pct\":{too_large_pct:.3},\"timeout_pct\":{timeout_pct:.3},\"bbmc_p50_ms\":{bbmc_p50:.3},\"bbmc_p95_ms\":{bbmc_p95:.3},\"cand_p50\":{cand_p50},\"cand_p95\":{cand_p95},\"scan_regrows\":{scan_regrows},\"funnel_submitted\":{snap_submitted},\"funnel_completed\":{snap_completed},\"funnel_novel_hits\":{snap_novel_hits},\"funnel_escape_hits\":{snap_escape_hits},\"funnel_injected\":{feedback_injections},\"funnel_surviving\":{inj_surviving},\"funnel_records\":{records_found},\"dip_entries\":0,\"dip_recoveries\":0,\"isl_e_min\":{e_min},\"isl_e_p10\":{e_p10},\"isl_e_p50\":{e_p50},\"isl_e_p90\":{e_p90},\"isl_e_max\":{e_max},\"isl_stall_p50\":{stall_p50},\"isl_stall_p90\":{stall_p90},\"isl_reheat_pct\":{reheat_pct:.2},\"isl_injected_alive\":{inj_alive},\"pt_accept_pct\":{pt_accept_pct:.2},\"pt_rung_acc\":{pt_rungs_json},\"barrier_sweeps\":{barrier_sweeps},\"ml\":{ml_json},\"cohorts\":{cohorts_json},\"policies\":{policies}}}",
         p.n,
         p.d,
         p.w,
@@ -2857,6 +3042,7 @@ fn format_modeb_spectrum(
     hull: &AffineHullF2,
     meta: &[ModeBIslandMeta],
     isl_injected: &[bool],
+    island_cohort: &[usize],
 ) -> String {
     let (ts, ts_epoch) = utc_now_iso_and_epoch();
     let best_st = analyze_structure(best_code, hull);
@@ -2874,10 +3060,12 @@ fn format_modeb_spectrum(
         first = false;
         let reg = (idx / 4) % 4;
         let inj = idx < isl_injected.len() && isl_injected[idx];
+        let coh = island_cohort.get(idx).copied().unwrap_or(0);
         use std::fmt::Write as _;
         let _ = write!(
             &mut isls,
-            "{{\"id\":{idx},\"regime\":\"r{reg}\",\"pow\":{},\"cur_e\":{},\"best_e\":{},\"cw\":{},\"stall\":{},\"reheat\":{},\"injected\":{inj}}}",
+            "{{\"id\":{idx},\"regime\":\"r{reg}\",\"cohort\":{coh},\"temp\":{:.4},\"pow\":{},\"cur_e\":{},\"best_e\":{},\"cw\":{},\"stall\":{},\"reheat\":{},\"injected\":{inj}}}",
+            m_i.temp_base,
             m_i.strict_pow,
             m_i.cur_strict_e,
             m_i.best_strict_e,
