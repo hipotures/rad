@@ -12,6 +12,7 @@
 //!   cwc dr-bench --n N --d D --w W --seed-file FILE --k-list 12,16,20 --seconds S [options]
 //!       Pipelined GPU + Rust BBMC Destroy & Repair benchmark with anti-cycling & drift metrics
 
+use cwc::cavity::{CavitySearchConfig, run_cavity_search};
 use cwc::code::{
     AffineHullF2, CwcParams, Rng, dist_hist_json, greedy_code, load_seed, load_words_unchecked,
     save_canonical_hex, save_raw_hex, verify_code,
@@ -20,7 +21,7 @@ use cwc::dr::{
     DestroyKind, DrConfig, percentile_f32, percentile_f64, percentile_u32, run_dr_benchmark,
     select_hole,
 };
-use cwc::gpu::{GpuScanner, cpu_bruteforce_reservoir_tiles, cpu_bruteforce_tiles};
+use cwc::gpu::{GpuScanner, cpu_bruteforce_cavities_tiles, cpu_bruteforce_reservoir_tiles, cpu_bruteforce_tiles};
 use cwc::lift::{LiftConfig, run_lift_seed};
 use cwc::maxclique::solve_hole_repair;
 use cwc::mode_b::{ModeBCampaignConfig, run_mode_b_campaign, run_mode_b_parity};
@@ -254,6 +255,32 @@ fn cmd_parity(args: &[String]) {
             "PASS full-reservoir+screen parity A({n},{d},{w}) K={res_k}: entries={} ({:.3} ms)",
             gpu_entries.len(),
             res.kernel_ms
+        );
+
+        // Cavity scan parity on full code (exact E(x, C) <= max_e)
+        let cav_max_e = 6u32;
+        let gpu_cav = scanner
+            .scan_cavities(&full_code, cav_max_e, 1_000_000, None)
+            .unwrap_or_else(|e| die(e));
+        assert!(!gpu_cav.overflowed, "parity cavity scan overflowed");
+        let cpu_cav = cpu_bruteforce_cavities_tiles(
+            p,
+            &full_code,
+            cav_max_e,
+            &scanner.tiles,
+            &scanner.lo_words,
+            &scanner.lo_offsets,
+        );
+        assert_eq!(
+            gpu_cav.words, cpu_cav,
+            "FULL CAVITY SCAN PARITY MISMATCH on A({n},{d},{w}) max_e={cav_max_e}: gpu={} vs cpu={}",
+            gpu_cav.words.len(),
+            cpu_cav.len()
+        );
+        println!(
+            "PASS full-cavity-scan parity A({n},{d},{w}) max_e={cav_max_e}: entries={} ({:.3} ms)",
+            gpu_cav.words.len(),
+            gpu_cav.kernel_ms
         );
     }
 
@@ -1641,11 +1668,117 @@ fn cmd_normalize_seed(args: &[String]) {
     }
 }
 
+fn cmd_cavity(args: &[String]) {
+    let (mut n, mut d, mut w) = (31u32, 14u32, 15u32);
+    let mut seed_file = PathBuf::from("seeds/a31_14_15_72.hex");
+    let mut seconds = 120.0f64;
+    let mut e_slack = 2u32;
+    let mut extra_r_list = vec![0usize, 2, 4, 6, 8, 10, 12];
+    let mut pair_attack = true;
+    let mut max_cavities_per_basin = 256usize;
+    let mut max_frontier = 128usize;
+    let mut max_scan_cap = 262_144u32;
+    let mut max_bbmc_cands = cwc::maxclique::DEFAULT_MAX_BBMC_CANDS;
+    let mut bbmc_node_budget = 500_000u64;
+    let mut bbmc_time_ms = 100u64;
+    let mut workers = 4usize;
+    let mut seed = 42u64;
+    let mut out_dir = PathBuf::from("work/cavity");
+    let mut records_dir = PathBuf::from("work/records");
+    let mut label = String::new();
+    let mut report_sec = 30u64;
+    let mut run_dir: Option<PathBuf> = None;
+    let mut metrics_sec = 5u64;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--n" => { n = args[i + 1].parse().unwrap(); i += 2; }
+            "--d" => { d = args[i + 1].parse().unwrap(); i += 2; }
+            "--w" => { w = args[i + 1].parse().unwrap(); i += 2; }
+            "--seed-file" => { seed_file = PathBuf::from(&args[i + 1]); i += 2; }
+            "--seconds" => { seconds = args[i + 1].parse().unwrap(); i += 2; }
+            "--e-slack" => { e_slack = args[i + 1].parse().unwrap(); i += 2; }
+            "--r-list" => { extra_r_list = parse_usize_list(&args[i + 1]); i += 2; }
+            "--no-pairs" => { pair_attack = false; i += 1; }
+            "--max-cavities" => { max_cavities_per_basin = args[i + 1].parse().unwrap(); i += 2; }
+            "--max-frontier" => { max_frontier = args[i + 1].parse().unwrap(); i += 2; }
+            "--max-scan-cap" => { max_scan_cap = args[i + 1].parse().unwrap(); i += 2; }
+            "--max-bbmc-cands" => { max_bbmc_cands = args[i + 1].parse().unwrap(); i += 2; }
+            "--node-budget" => { bbmc_node_budget = args[i + 1].parse().unwrap(); i += 2; }
+            "--bbmc-ms" => { bbmc_time_ms = args[i + 1].parse().unwrap(); i += 2; }
+            "--workers" => { workers = args[i + 1].parse().unwrap(); i += 2; }
+            "--seed" => { seed = args[i + 1].parse().unwrap(); i += 2; }
+            "--out-dir" => { out_dir = PathBuf::from(&args[i + 1]); i += 2; }
+            "--records-dir" => { records_dir = PathBuf::from(&args[i + 1]); i += 2; }
+            "--label" => { label = args[i + 1].clone(); i += 2; }
+            "--report-sec" => { report_sec = args[i + 1].parse().unwrap(); i += 2; }
+            "--run-dir" => { run_dir = Some(PathBuf::from(&args[i + 1])); i += 2; }
+            "--metrics-sec" => { metrics_sec = args[i + 1].parse().unwrap(); i += 2; }
+            other => die(format!("unknown cavity arg: {other}")),
+        }
+    }
+    let p = CwcParams::new(n, d, w).unwrap_or_else(|e| die(e));
+    let ref_seed = load_seed(&seed_file, p).unwrap_or_else(|e| die(e));
+    let seed_sha256 = sha256_file(&seed_file).unwrap_or_default();
+    if label.is_empty() {
+        label = format!("cavity_a{n}_{d}_{w}_M{}", ref_seed.len());
+    }
+    let cfg = CavitySearchConfig {
+        params: p,
+        seconds,
+        e_slack,
+        extra_r_list,
+        pair_attack,
+        max_cavities_per_basin,
+        max_frontier,
+        max_scan_cap,
+        max_bbmc_cands,
+        bbmc_node_budget,
+        bbmc_time_ms,
+        workers,
+        seed,
+        out_dir,
+        records_dir,
+        label: label.clone(),
+        report_sec,
+        run_dir: resolve_run_dir(run_dir, "cavity", &label),
+        metrics_sec,
+        seed_path: seed_file.display().to_string(),
+        seed_sha256,
+        argv: std::env::args().collect(),
+    };
+    let s = run_cavity_search(&ref_seed, &cfg).unwrap_or_else(|e| die(e));
+    println!(
+        "{{\"label\":\"{}\",\"n\":{n},\"d\":{d},\"w\":{w},\"base_record_m\":{},\"best_valid_size\":{},\"seed_e_min\":{},\"seed_e_min_count\":{},\"best_e_min\":{},\"elapsed_sec\":{:.2},\"scans_run\":{},\"bbmc_submitted\":{},\"bbmc_completed\":{},\"bbmc_timeouts\":{},\"bbmc_too_large\":{},\"distinct_m_codes\":{},\"distinct_dist_hists\":{},\"max_valid_drift\":{},\"max_valid_ooh\":{},\"record_paths\":{:?}}}",
+        s.label,
+        s.base_record_m,
+        s.best_valid_size,
+        s.seed_e_min,
+        s.seed_e_min_count,
+        s.best_e_min,
+        s.elapsed_sec,
+        s.scans_run,
+        s.bbmc_submitted,
+        s.bbmc_completed,
+        s.bbmc_timeouts,
+        s.bbmc_too_large,
+        s.distinct_m_codes,
+        s.distinct_dist_hists,
+        s.max_valid_drift,
+        s.max_valid_ooh,
+        s.record_paths
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>(),
+    );
+}
+
 fn main() {
     install_signal_handlers();
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 2 {
-        die("usage: cwc triage|prepare-submission|normalize-seed|seed-neighbor|orbit-search|parity|parity-mode-b|inspect|seed-plus1|lift-seed|mode-b|bench-gpu|bench-reservoir|dr [options]");
+        die("usage: cwc triage|prepare-submission|normalize-seed|seed-neighbor|orbit-search|cavity|parity|parity-mode-b|inspect|seed-plus1|lift-seed|mode-b|bench-gpu|bench-reservoir|dr [options]");
     }
     match args[1].as_str() {
         "triage" => cmd_triage(&args[2..]),
@@ -1653,6 +1786,7 @@ fn main() {
         "normalize-seed" => cmd_normalize_seed(&args[2..]),
         "seed-neighbor" => cmd_seed_neighbor(&args[2..]),
         "orbit-search" => cmd_orbit_search(&args[2..]),
+        "cavity" => cmd_cavity(&args[2..]),
         "parity" => cmd_parity(&args[2..]),
         "parity-mode-b" => cmd_parity_mode_b(&args[2..]),
         "inspect" => cmd_inspect(&args[2..]),

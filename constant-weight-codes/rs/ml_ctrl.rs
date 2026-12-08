@@ -34,7 +34,7 @@ pub const ML_FEATURE_NAMES: [&str; N_ML_FEATURES] = [
     "regime_id",
     "cohort_ema_cand",
     "cohort_ema_ms",
-    "elapsed_frac",
+    "conflict_density",
 ];
 
 pub const TIER2_R2_GATE: f64 = 0.05;
@@ -611,6 +611,7 @@ pub struct CwcMlController {
     arm_pulls: Vec<f64>,
     cohort_ema_cand: Vec<f64>,
     cohort_ema_ms: Vec<f64>,
+    cohort_min_e: Vec<u32>,
     buf: VecDeque<HoleObservation>,
     obs_since_refit: usize,
     pub total_obs: u64,
@@ -650,6 +651,7 @@ impl CwcMlController {
             arm_pulls: vec![1.0; k],
             cohort_ema_cand: vec![20.0; k],
             cohort_ema_ms: vec![0.05; k],
+            cohort_min_e: vec![u32::MAX; k],
             buf: VecDeque::with_capacity(MAX_TRAIN_BUFFER),
             obs_since_refit: 0,
             total_obs: 0,
@@ -697,11 +699,11 @@ impl CwcMlController {
         cand_len: usize,
         cohort_id: usize,
         regime_id: usize,
-        elapsed_frac: f64,
     ) -> [f64; N_ML_FEATURES] {
         let m = target_m.max(1) as f64;
         let cid = cohort_id.min(self.cohort_ema_cand.len() - 1);
         let max_pairs = (m * (m - 1.0) * 0.5).max(1.0);
+        let conflict_density = e_strict as f64 / conf_words.max(1) as f64;
         [
             e_strict as f64,
             conf_words as f64,
@@ -718,8 +720,16 @@ impl CwcMlController {
             regime_id as f64,
             (1.0 + self.cohort_ema_cand[cid]).ln(),
             (1.0 + self.cohort_ema_ms[cid]).ln(),
-            elapsed_frac.clamp(0.0, 1.0),
+            conflict_density,
         ]
+    }
+
+    /// Feed live per-cohort minimum strict conflict energy from GPU islands so UCB1 never
+    /// over-rewards stalled high-E cohorts that fail to produce Snap-Back sweeps.
+    pub fn update_cohort_min_e(&mut self, min_e: &[u32]) {
+        for (dst, &v) in self.cohort_min_e.iter_mut().zip(min_e.iter()) {
+            *dst = v;
+        }
     }
 
     /// Predict probability that a hole is hard/expensive (timeout / too_large / high BBMC cost).
@@ -775,7 +785,8 @@ impl CwcMlController {
         Some(applied)
     }
 
-    /// Compute softmax/UCB cohort target shares with a hard minimum floor (never starves any cohort).
+    /// Compute softmax/UCB cohort target shares with a hard minimum floor (never starves any cohort),
+    /// damped by live GPU `cohort_min_e` gap so stalled high-E cohorts cannot hijack exploration.
     pub fn arm_shares(&self) -> Vec<(String, f64)> {
         let k = self.arm_names.len();
         if k == 0 {
@@ -783,10 +794,22 @@ impl CwcMlController {
         }
         let tot_pulls: f64 = self.arm_pulls.iter().sum::<f64>().max(1.0);
         let ln_t = (tot_pulls + 1.0).ln();
+        let global_min_e = self
+            .cohort_min_e
+            .iter()
+            .copied()
+            .filter(|&v| v < u32::MAX)
+            .min();
         let mut scores = Vec::with_capacity(k);
         for i in 0..k {
-            let bonus = 0.15 * (ln_t / self.arm_pulls[i].max(1.0)).sqrt();
-            scores.push(self.arm_ema_reward[i] + bonus);
+            let e_gap = match (global_min_e, self.cohort_min_e.get(i).copied()) {
+                (Some(g), Some(v)) if v < u32::MAX => v.saturating_sub(g) as f64,
+                _ => 0.0,
+            };
+            let damp = 1.0 / (1.0 + 0.25 * e_gap);
+            let bonus = damp * 0.15 * (ln_t / self.arm_pulls[i].max(1.0)).sqrt();
+            let e_pen = -0.025 * e_gap.min(30.0);
+            scores.push(self.arm_ema_reward[i] + bonus + e_pen);
         }
         let max_s = scores.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         let exps: Vec<f64> = scores.iter().map(|&s| ((s - max_s) * 4.0).exp()).collect();
@@ -1139,7 +1162,7 @@ mod tests {
             let cid = (i % 3) as usize;
             let cand_len = if cid == 2 { 800 + (i as usize * 17) % 400 } else { 10 + (i as usize % 30) };
             let bbmc_ms = if cid == 2 { 3.5 + (i % 5) as f64 } else { 0.01 };
-            let feat = ctrl.build_features(8 + (i % 10) as u32, 6, 2, 4, 6, 113, 10, 5, 20, cand_len, cid, 0, i as f64 / 100.0);
+            let feat = ctrl.build_features(8 + (i % 10) as u32, 6, 2, 4, 6, 113, 10, 5, 20, cand_len, cid, 0);
             let p_hard = ctrl.predict_hard_prob(&feat);
             let obs = HoleObservation {
                 features: feat,
@@ -1163,5 +1186,18 @@ mod tests {
         assert!(!ctrl.latest_top_features.is_empty());
         let j = ctrl.telemetry_json(true);
         assert!(j.contains("\"tier\":2") && j.contains("\"paws_active\":true"));
+
+        // Verify GPU energy-gap damping prevents stalled high-E cohorts from hogging UCB share.
+        let mut ctrl2 = CwcMlController::new(vec!["melt_near".into(), "nb_stalled".into()]);
+        ctrl2.arm_pulls[0] = 50.0;
+        ctrl2.arm_pulls[1] = 1.0;
+        ctrl2.update_cohort_min_e(&[6, 52]);
+        let shares = ctrl2.arm_shares();
+        assert!(
+            shares[0].1 > shares[1].1 * 2.0,
+            "active low-E cohort ({:.1}%) should dominate stalled high-E cohort ({:.1}%)",
+            shares[0].1,
+            shares[1].1
+        );
     }
 }

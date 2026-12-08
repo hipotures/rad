@@ -285,6 +285,130 @@ cwc_reservoir_kernel(const uint32_t* __restrict__ code, int code_len,
   }
 }
 
+// Mode A3: Exact Low-Energy Cavity Scanner.
+// Extracts every universe word x NOT in `code` whose total strict conflict energy
+//   E(x, C) = sum_{c in code} max(0, popc(x & c) - max_ov) <= max_e.
+// Dynamic shared memory layout:
+//   uint32_t s_packed[code_len]
+//   uint32_t s_active[code_len]
+//   uint8_t  s_bin[code_len]
+__global__ void __launch_bounds__(kBlockSize)
+cwc_cavity_scan_kernel(const uint32_t* __restrict__ code, int code_len,
+                       const uint16_t* __restrict__ lo_words,
+                       const uint32_t* __restrict__ lo_offsets,
+                       const uint16_t* __restrict__ tiles, int n_tiles,
+                       int w, int max_ov, int max_e,
+                       uint32_t* __restrict__ out_words,
+                       uint16_t* __restrict__ out_e,
+                       uint32_t out_cap,
+                       uint32_t* __restrict__ out_count) {
+  extern __shared__ unsigned char smem[];
+  uint32_t* s_packed = reinterpret_cast<uint32_t*>(smem);
+  uint32_t* s_active = s_packed + code_len;
+  uint8_t* s_bin = reinterpret_cast<uint8_t*>(s_active + code_len);
+
+  __shared__ uint32_t s_counts[kBins];
+  __shared__ uint32_t s_offsets[kBins];
+  __shared__ uint32_t s_base_min_e;
+  __shared__ uint32_t s_total;
+
+  const int tid = threadIdx.x;
+  const int tile_idx = blockIdx.x;
+  if (tile_idx >= n_tiles) return;
+
+  const uint32_t x_hi = static_cast<uint32_t>(tiles[tile_idx]);
+  const int w_hi = __popc(x_hi);
+  const int w_lo = w - w_hi;
+  if (w_lo < 0 || w_lo > 16) return;
+
+  if (tid < kBins) s_counts[tid] = 0u;
+  if (tid == 0) {
+    s_base_min_e = 0u;
+    s_total = 0u;
+  }
+  __syncthreads();
+
+  for (int j = tid; j < code_len; j += kBlockSize) {
+    const uint32_t c = code[j];
+    const uint32_t c_hi = c >> 16;
+    const uint32_t c_lo = c & 0xFFFFu;
+    const int oh = __popc(x_hi & c_hi);
+    const int r = max_ov - oh;
+    const uint32_t same_hi_flag = (c_hi == x_hi) ? (1u << 24) : 0u;
+    if (r < 0) {
+      atomicAdd(&s_base_min_e, static_cast<uint32_t>(-r));
+      s_bin[j] = 0u;
+      s_packed[j] = same_hi_flag | (static_cast<uint32_t>(r + 32) << 16) | c_lo;
+      atomicAdd(&s_counts[0], 1u);
+    } else {
+      const int cl = __popc(c_lo);
+      const uint8_t bin = (r <= 16) ? d_kill_bin[w_lo][cl][r] : 255u;
+      s_bin[j] = bin;
+      if (bin < kBins) {
+        s_packed[j] = same_hi_flag | (static_cast<uint32_t>(r + 32) << 16) | c_lo;
+        atomicAdd(&s_counts[bin], 1u);
+      }
+    }
+  }
+  __syncthreads();
+
+  if (static_cast<int>(s_base_min_e) > max_e) return;
+
+  if (tid == 0) {
+    uint32_t acc = 0u;
+    for (int b = 0; b < kBins; ++b) {
+      s_offsets[b] = acc;
+      acc += s_counts[b];
+    }
+    s_total = acc;
+  }
+  __syncthreads();
+
+  for (int j = tid; j < code_len; j += kBlockSize) {
+    const uint8_t bin = s_bin[j];
+    if (bin < kBins) {
+      const uint32_t pos = atomicAdd(&s_offsets[bin], 1u);
+      s_active[pos] = s_packed[j];
+    }
+  }
+  __syncthreads();
+
+  const int n_active = static_cast<int>(s_total);
+  const uint32_t lo_start = lo_offsets[w_lo];
+  const uint32_t lo_end = lo_offsets[w_lo + 1];
+  const uint32_t hi_shifted = x_hi << 16;
+
+  for (uint32_t idx = lo_start + tid; idx < lo_end; idx += kBlockSize) {
+    const uint32_t x_lo = static_cast<uint32_t>(lo_words[idx]);
+    int e = 0;
+    bool ok = true;
+    for (int k = 0; k < n_active; ++k) {
+      const uint32_t p0 = s_active[k];
+      const uint32_t c_lo = p0 & 0xFFFFu;
+      if ((p0 & (1u << 24)) && x_lo == c_lo) {
+        ok = false;
+        break;
+      }
+      const int r = static_cast<int>((p0 >> 16) & 0xFFu) - 32;
+      const int diff = __popc(x_lo & c_lo) - r;
+      if (diff > 0) {
+        e += diff;
+        if (e > max_e) {
+          ok = false;
+          break;
+        }
+      }
+    }
+    if (ok) {
+      const uint32_t slot = atomicAdd(out_count, 1u);
+      if (slot < out_cap) {
+        out_words[slot] = hi_shifted | x_lo;
+        out_e[slot] = static_cast<uint16_t>(e);
+      }
+    }
+  }
+}
+
 struct CwcGpuHandle {
   int n, w, max_ov;
   uint16_t* d_lo_words;
@@ -305,6 +429,10 @@ struct CwcGpuHandle {
   uint16_t* d_res_cidx;
   uint32_t res_cap;
   int res_max_k;
+  // Cavity scan output buffers (allocated lazily)
+  uint32_t* d_cav_words;
+  uint16_t* d_cav_e;
+  uint32_t cav_cap;
   cudaEvent_t ev_start, ev_stop;
 };
 
@@ -514,6 +642,87 @@ int cwc_gpu_reservoir(void* handle,
   return 0;
 }
 
+int cwc_gpu_scan_cavities(void* handle,
+                          const uint32_t* code, int code_len,
+                          int max_e,
+                          const uint16_t* custom_tiles, int n_custom_tiles,
+                          uint32_t* host_out_words,
+                          uint16_t* host_out_e,
+                          uint32_t host_out_cap,
+                          uint32_t* total_found, float* kernel_ms) {
+  if (max_e < 0) {
+    snprintf(g_err, sizeof g_err, "max_e=%d must be >= 0", max_e);
+    return 1;
+  }
+  CwcGpuHandle* h = static_cast<CwcGpuHandle*>(handle);
+  if (ensure_code_cap(h, code_len) != 0) return 1;
+  if (code_len > 0) {
+    CK(cudaMemcpy(h->d_code, code, static_cast<size_t>(code_len) * sizeof(uint32_t), cudaMemcpyHostToDevice));
+  }
+
+  if (host_out_cap > h->cav_cap) {
+    uint32_t* new_w = nullptr;
+    uint16_t* new_e = nullptr;
+    CK(cudaMalloc(&new_w, static_cast<size_t>(host_out_cap) * sizeof(uint32_t)));
+    if (cudaMalloc(&new_e, static_cast<size_t>(host_out_cap) * sizeof(uint16_t)) != cudaSuccess) {
+      cudaFree(new_w);
+      snprintf(g_err, sizeof g_err, "cudaMalloc d_cav_e failed for cap=%u", host_out_cap);
+      return 1;
+    }
+    if (h->d_cav_words) cudaFree(h->d_cav_words);
+    if (h->d_cav_e) cudaFree(h->d_cav_e);
+    h->d_cav_words = new_w;
+    h->d_cav_e = new_e;
+    h->cav_cap = host_out_cap;
+  }
+
+  const uint16_t* d_t = h->d_tiles;
+  int nt = h->n_tiles;
+  if (custom_tiles != nullptr && n_custom_tiles > 0) {
+    if (n_custom_tiles > h->custom_tiles_cap) {
+      uint16_t* new_tiles = nullptr;
+      CK(cudaMalloc(&new_tiles, static_cast<size_t>(n_custom_tiles) * sizeof(uint16_t)));
+      if (h->d_custom_tiles) cudaFree(h->d_custom_tiles);
+      h->d_custom_tiles = new_tiles;
+      h->custom_tiles_cap = n_custom_tiles;
+    }
+    CK(cudaMemcpy(h->d_custom_tiles, custom_tiles,
+                  static_cast<size_t>(n_custom_tiles) * sizeof(uint16_t), cudaMemcpyHostToDevice));
+    d_t = h->d_custom_tiles;
+    nt = n_custom_tiles;
+  }
+
+  CK(cudaMemset(h->d_out_count, 0, sizeof(uint32_t)));
+  const size_t smem_bytes =
+      static_cast<size_t>(code_len) * (sizeof(uint32_t) * 2 + sizeof(uint8_t)) + 64;
+  if (smem_bytes > 48u * 1024u) {
+    CK(cudaFuncSetAttribute(cwc_cavity_scan_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize,
+                            static_cast<int>(smem_bytes)));
+  }
+
+  CK(cudaEventRecord(h->ev_start));
+  cwc_cavity_scan_kernel<<<nt, kBlockSize, smem_bytes>>>(
+      h->d_code, code_len, h->d_lo_words, h->d_lo_offsets,
+      d_t, nt, h->w, h->max_ov, max_e,
+      h->d_cav_words, h->d_cav_e, host_out_cap, h->d_out_count);
+  CK(cudaGetLastError());
+  CK(cudaEventRecord(h->ev_stop));
+  CK(cudaEventSynchronize(h->ev_stop));
+  CK(cudaEventElapsedTime(kernel_ms, h->ev_start, h->ev_stop));
+
+  uint32_t found = 0;
+  CK(cudaMemcpy(&found, h->d_out_count, sizeof(uint32_t), cudaMemcpyDeviceToHost));
+  const uint32_t to_copy = found < host_out_cap ? found : host_out_cap;
+  if (to_copy > 0) {
+    CK(cudaMemcpy(host_out_words, h->d_cav_words,
+                  static_cast<size_t>(to_copy) * sizeof(uint32_t), cudaMemcpyDeviceToHost));
+    CK(cudaMemcpy(host_out_e, h->d_cav_e,
+                  static_cast<size_t>(to_copy) * sizeof(uint16_t), cudaMemcpyDeviceToHost));
+  }
+  *total_found = found;
+  return 0;
+}
+
 void cwc_gpu_destroy(void* handle) {
   CwcGpuHandle* h = static_cast<CwcGpuHandle*>(handle);
   if (!h) return;
@@ -527,6 +736,8 @@ void cwc_gpu_destroy(void* handle) {
   if (h->d_res_words) cudaFree(h->d_res_words);
   if (h->d_res_nconf) cudaFree(h->d_res_nconf);
   if (h->d_res_cidx) cudaFree(h->d_res_cidx);
+  if (h->d_cav_words) cudaFree(h->d_cav_words);
+  if (h->d_cav_e) cudaFree(h->d_cav_e);
   cudaEventDestroy(h->ev_start);
   cudaEventDestroy(h->ev_stop);
   delete h;

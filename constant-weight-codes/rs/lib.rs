@@ -1,3 +1,4 @@
+pub mod cavity;
 pub mod checkpoint;
 pub mod code;
 pub mod dr;

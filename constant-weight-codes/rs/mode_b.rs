@@ -1054,7 +1054,15 @@ pub fn run_mode_b_campaign(
     let n_ladders = if pt_enabled { cfg.islands / pt_rungs } else { 0 };
 
     let mut cohort_names: Vec<String> = Vec::new();
-    if !cfg.extra_seeds.is_empty() {
+    if cfg.init_mode == "cavity" {
+        cohort_names.push("cavity_direct".into());
+        cohort_names.push("cavity_shell".into());
+        cohort_names.push("melt_near".into());
+        cohort_names.push("melt_deep".into());
+    } else if cfg.init_mode == "melt" {
+        cohort_names.push("melt_near".into());
+        cohort_names.push("melt_deep".into());
+    } else if !cfg.extra_seeds.is_empty() {
         cohort_names.push("melt_near".into());
         cohort_names.push("melt_deep".into());
         for (ei, _) in cfg.extra_seeds.iter().enumerate() {
@@ -1087,7 +1095,27 @@ pub fn run_mode_b_campaign(
         island_cohort[isl] = group_idx % n_cohorts;
     }
 
-    // Build genuinely melted / neighbor-seeded / greedy-packed initial island population
+    let mut scanner = GpuScanner::new(p, 32_768.min(cfg.max_scan_cap))?;
+    let cavity_pool: Vec<(u32, u16)> = if cfg.init_mode == "cavity" && loaded_ckpt.is_none() {
+        let (e_min, cav) = scanner.scan_min_e_cavities(ref_seed_code, 2, 16_384)?;
+        let n_min = cav.words.iter().filter(|&&(_, e)| e as u32 == e_min).count();
+        emit_stderr_line(&format!(
+            "Mode B cavity init: exact E_min={e_min} ({n_min} words at E={e_min}, {} total <= E={}) in {:.2} ms",
+            cav.words.len(),
+            cav.max_e,
+            cav.kernel_ms,
+        ));
+        cav.words
+    } else {
+        Vec::new()
+    };
+    let cavity_min_only_len = if let Some(&(_, e0)) = cavity_pool.first() {
+        cavity_pool.iter().take_while(|&&(_, e)| e == e0).count().max(1)
+    } else {
+        0
+    };
+
+    // Build genuinely melted / cavity-seeded / neighbor-seeded / greedy-packed initial island population
     // (H5: ZERO frozen seed+1 islands!) or restore exact state from verified checkpoint.
     let mut init_codes = Vec::with_capacity(cfg.islands * target_m);
     let mut init_meta = Vec::with_capacity(cfg.islands);
@@ -1100,6 +1128,79 @@ pub fn run_mode_b_campaign(
         for isl in 0..cfg.islands {
             let cid = island_cohort[isl];
             let mut c: Vec<u32> = match cfg.init_mode.as_str() {
+                "cavity" => {
+                    let mut v = ref_seed_code.to_vec();
+                    let max_ov = p.max_overlap();
+                    if cid == 0 && !cavity_pool.is_empty() {
+                        // Direct min-E cavity seed + light perturbation on its conflict set N(x)
+                        let xw = cavity_pool[isl % cavity_min_only_len].0;
+                        let mut conf_idx: Vec<usize> = v
+                            .iter()
+                            .enumerate()
+                            .filter(|&(_, &cw)| (cw & xw).count_ones() > max_ov)
+                            .map(|(i, _)| i)
+                            .collect();
+                        rng.shuffle(&mut conf_idx);
+                        let n_pert = (1 + (isl / 4) % 3).min(conf_idx.len());
+                        for &idx in conf_idx.iter().take(n_pert) {
+                            v[idx] = random_bit_swaps(v[idx], p, 1, &mut rng);
+                        }
+                        if v.len() < target_m {
+                            v.push(xw);
+                        }
+                        greedy_augment_to_target(&v, p, target_m, &[], 32, &mut rng)
+                    } else if cid == 1 && !cavity_pool.is_empty() {
+                        // Cavity shell seed: exact cavity word + medium perturbation on N(x) & 1-hop shell
+                        let xw = cavity_pool[isl % cavity_pool.len()].0;
+                        let mut by_ov: Vec<(u32, usize)> = v
+                            .iter()
+                            .enumerate()
+                            .map(|(i, &cw)| ((cw & xw).count_ones(), i))
+                            .collect();
+                        by_ov.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+                        let n_pert = (6 + (isl / 4) % 8).min(v.len());
+                        for &(_, idx) in by_ov.iter().take(n_pert) {
+                            v[idx] = random_bit_swaps(v[idx], p, 1 + rng.below(2), &mut rng);
+                        }
+                        if v.len() < target_m {
+                            v.push(xw);
+                        }
+                        greedy_augment_to_target(&v, p, target_m, &[], 32, &mut rng)
+                    } else if cid == 2 {
+                        // Localized spatial core-ball melt (8%..17% words)
+                        let pivot = v[rng.below(v.len())];
+                        let mut by_ov: Vec<(u32, usize)> = v
+                            .iter()
+                            .enumerate()
+                            .map(|(i, &x)| ((x & pivot).count_ones(), i))
+                            .collect();
+                        by_ov.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+                        let frac_pct = 8 + ((isl / 4) % 4) * 3;
+                        let n_pert = ((v.len() * frac_pct) / 100).max(8).min(v.len());
+                        for &(_, idx) in by_ov.iter().take(n_pert) {
+                            v[idx] = random_bit_swaps(v[idx], p, 1 + rng.below(2), &mut rng);
+                        }
+                        if !cavity_pool.is_empty() && v.len() < target_m {
+                            v.push(cavity_pool[rng.below(cavity_pool.len())].0);
+                        }
+                        greedy_augment_to_target(&v, p, target_m, &[], 32, &mut rng)
+                    } else {
+                        // Deep spatial core-ball melt (18%..36% words)
+                        let pivot = v[rng.below(v.len())];
+                        let mut by_ov: Vec<(u32, usize)> = v
+                            .iter()
+                            .enumerate()
+                            .map(|(i, &x)| ((x & pivot).count_ones(), i))
+                            .collect();
+                        by_ov.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+                        let frac_pct = 18 + ((isl / 4) % 5) * 4;
+                        let n_pert = ((v.len() * frac_pct) / 100).max(12).min(v.len());
+                        for &(_, idx) in by_ov.iter().take(n_pert) {
+                            v[idx] = random_bit_swaps(v[idx], p, 1 + rng.below(2), &mut rng);
+                        }
+                        greedy_augment_to_target(&v, p, target_m, &[], 32, &mut rng)
+                    }
+                }
                 "random" => greedy_pack_from_scratch(p, target_m, 32, &mut rng),
                 "lifted" => {
                     if let Some(ref alt) = cfg.alt_target_seed {
@@ -1315,7 +1416,6 @@ pub fn run_mode_b_campaign(
     if let Some(ref ck) = loaded_ckpt {
         modeb.restore_state(&ck.codes, &ck.best_codes, &ck.tabu_rings, &ck.word_tabus, &ck.meta)?;
     }
-    let mut scanner = GpuScanner::new(p, 32_768.min(cfg.max_scan_cap))?;
 
     // P2 + N1: Background CPU BBMC worker pool with immediate abort on deadline or SIGINT!
     let n_workers = cfg.snap_workers.max(1);
@@ -1488,8 +1588,11 @@ pub fn run_mode_b_campaign(
     let swaps_per_move = (p.w * (p.n - p.w)) as u64;
 
     // Optional structured run-dir telemetry writer (zero cost when --run-dir is not set).
+    let hull_is_full = hull.dim >= (p.n as usize).saturating_sub(1);
     let seed_stats = analyze_structure(ref_seed_code, &hull);
     let seed_dist_json = dist_hist_json(&seed_stats.dist_hist);
+    let mut seen_dist_sigs: HashSet<String> = HashSet::new();
+    seen_dist_sigs.insert(seed_dist_json.clone());
     let mut tel = if let Some(ref rdir) = cfg.run_dir {
         let meta = RunMeta {
             run_id: String::new(),
@@ -1583,6 +1686,20 @@ pub fn run_mode_b_campaign(
         gpu_modeb_ms += ms as f64;
         total_moves += (cfg.islands * cfg.steps_per_round) as u64;
         pt_round_ctr += 1;
+
+        // Feed live per-cohort minimum GPU energy into ML bandit so stalled high-E cohorts
+        // never steal UCB exploration weight from active low-E cohorts.
+        {
+            let mut coh_min_e = vec![u32::MAX; n_cohorts.max(1)];
+            for (isl, m_i) in last_meta.iter().enumerate() {
+                let cid = island_cohort[isl].min(coh_min_e.len() - 1);
+                let e_eff = m_i.best_strict_e.min(m_i.cur_strict_e);
+                if e_eff < coh_min_e[cid] {
+                    coh_min_e[cid] = e_eff;
+                }
+            }
+            ml_ctrl.update_cohort_min_e(&coh_min_e);
+        }
 
         // ---- Brief synchronous GPU boundary (only fast D2H/H2D island/meta copies, ZERO CPU O(M^2)!) ----
 
@@ -2092,8 +2209,9 @@ pub fn run_mode_b_campaign(
                 }
             } else {
                 // N2: Strict pre-extra base check — reject self-reconstructions and require strict
-                // lexicographic gain `(ooh, drift) > (pre_extra_ooh, pre_extra_drift)`!
-                let mut best_alt: Option<(usize, usize, Vec<u32>)> = None;
+                // novelty gain. When `hull_dim >= n - 1` (`ooh` is vacuous), rank by
+                // `(novel_dist_hist, drift)` instead of `(ooh, drift)`!
+                let mut best_alt: Option<(usize, usize, usize, Vec<u32>)> = None;
                 for full in out.alt_codes {
                     if verify_code(p, &full).is_err() {
                         continue;
@@ -2103,20 +2221,51 @@ pub fn run_mode_b_campaign(
                         continue;
                     }
                     let drift = seed_drift(&full, &seed_set);
-                    let ooh = hull.out_of_hull_count(&full);
-                    if (ooh, drift) > (out.pre_extra_ooh, out.pre_extra_drift) {
+                    let st = analyze_structure(&full, &hull);
+                    let ooh = st.out_of_hull;
+                    let dsig = dist_hist_json(&st.dist_hist);
+                    let novel_dist = seen_dist_sigs.insert(dsig);
+                    let is_novel = if hull_is_full {
+                        novel_dist || drift > out.pre_extra_drift
+                    } else {
+                        novel_dist || (ooh, drift) > (out.pre_extra_ooh, out.pre_extra_drift)
+                    };
+                    if is_novel {
                         snap_novel_hits += 1;
                         regime_novel_hits[reg_i] += 1;
                         cohort_novel_hits[coh_i] += 1;
-                        if ooh > out.pre_extra_ooh {
+                        if ooh > out.pre_extra_ooh || (hull_is_full && novel_dist) {
                             snap_escape_hits += 1;
                             regime_escape_hits[reg_i] += 1;
                             cohort_escape_hits[coh_i] += 1;
                         }
                         max_valid_drift = max_valid_drift.max(drift);
+                        if novel_dist {
+                            let bpath = cfg.out_dir.join(format!(
+                                "{}_basin_M{}_drift{}_{h:016x}.hex",
+                                cfg.label,
+                                full.len(),
+                                drift
+                            ));
+                            let _ = save_canonical_hex(&bpath, p, &full);
+                            if let Some(ref mut tw) = tel {
+                                tw.emit_event(
+                                    "NEW_BASIN",
+                                    &format!(
+                                        "Non-isomorphic valid M={} basin (dist_sigs={}) drift={} ooh={} non_mod4={}",
+                                        full.len(),
+                                        seen_dist_sigs.len(),
+                                        drift,
+                                        ooh,
+                                        st.non_mod4_pairs,
+                                    ),
+                                    &format!("\"m\":{},\"drift\":{drift},\"ooh\":{ooh},\"dist_sigs\":{}", full.len(), seen_dist_sigs.len()),
+                                );
+                            }
+                        }
                         if ooh > max_valid_out_of_hull {
                             max_valid_out_of_hull = ooh;
-                            let nm4 = analyze_structure(&full, &hull).non_mod4_pairs;
+                            let nm4 = st.non_mod4_pairs;
                             emit_hull_escape(full.len(), ooh, nm4, drift);
                             if let Some(ref mut tw) = tel {
                                 tw.emit_event(
@@ -2126,21 +2275,32 @@ pub fn run_mode_b_campaign(
                                 );
                             }
                         }
-                        if full.len() >= best_valid_size
-                            && (ooh, drift) > (best_valid_ooh, seed_drift(&best_valid_code, &seed_set))
-                        {
+                        let rank_key = if hull_is_full {
+                            (0usize, usize::from(novel_dist), drift)
+                        } else {
+                            (ooh, usize::from(novel_dist), drift)
+                        };
+                        let cur_best_key = if hull_is_full {
+                            (0usize, 0usize, seed_drift(&best_valid_code, &seed_set))
+                        } else {
+                            (best_valid_ooh, 0usize, seed_drift(&best_valid_code, &seed_set))
+                        };
+                        if full.len() >= best_valid_size && rank_key > cur_best_key {
                             best_valid_size = full.len();
                             best_valid_ooh = ooh;
                             best_valid_code = full.clone();
-                            best_valid_nm4 = analyze_structure(&best_valid_code, &hull).non_mod4_pairs;
+                            best_valid_nm4 = st.non_mod4_pairs;
                         }
-                        if best_alt.as_ref().map_or(true, |(bo, bd, _)| (ooh, drift) > (*bo, *bd)) {
-                            best_alt = Some((ooh, drift, full));
+                        if best_alt
+                            .as_ref()
+                            .map_or(true, |&(bo, bn, bd, _)| rank_key > (bo, bn, bd))
+                        {
+                            best_alt = Some((rank_key.0, rank_key.1, rank_key.2, full));
                         }
                     }
                 }
-                if let Some((_, _, win_code)) = best_alt {
-                    ml_reward = 0.6;
+                if let Some((_, bn, _, win_code)) = best_alt {
+                    ml_reward = if bn > 0 { 0.85 } else { 0.6 };
                     pending_injections.push(win_code);
                 }
             }
@@ -2295,7 +2455,6 @@ pub fn run_mode_b_campaign(
                     continue;
                 }
 
-                let el_frac = (t0.elapsed().as_secs_f64() / cfg.seconds.max(1.0)).clamp(0.0, 1.0);
                 let ml_features = ml_ctrl.build_features(
                     e_snap,
                     cw_snap,
@@ -2309,7 +2468,6 @@ pub fn run_mode_b_campaign(
                     scan.words.len(),
                     coh_idx,
                     src_regime as usize,
-                    el_frac,
                 );
                 let pred_hard_prob = ml_ctrl.predict_hard_prob(&ml_features);
 

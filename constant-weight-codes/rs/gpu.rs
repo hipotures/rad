@@ -111,6 +111,15 @@ pub struct ScanResult {
     pub kernel_ms: f32,
 }
 
+/// Result of a GPU exhaustive low-energy cavity scan (all universe words x not in C with E(x, C) <= max_e).
+pub struct CavityScanResult {
+    pub words: Vec<(u32, u16)>,
+    pub total_found: u32,
+    pub overflowed: bool,
+    pub kernel_ms: f32,
+    pub max_e: u32,
+}
+
 /// Compact low-conflict reservoir R_{<=K}(C) with per-word conflicting codeword indices.
 pub struct Reservoir {
     pub max_k: usize,
@@ -238,6 +247,19 @@ unsafe extern "C" {
         host_out_words: *mut u32,
         host_out_nconf: *mut u8,
         host_out_cidx: *mut u16,
+        host_out_cap: u32,
+        total_found: *mut u32,
+        kernel_ms: *mut f32,
+    ) -> i32;
+    fn cwc_gpu_scan_cavities(
+        handle: *mut c_void,
+        code: *const u32,
+        code_len: i32,
+        max_e: i32,
+        custom_tiles: *const u16,
+        n_custom_tiles: i32,
+        host_out_words: *mut u32,
+        host_out_e: *mut u16,
         host_out_cap: u32,
         total_found: *mut u32,
         kernel_ms: *mut f32,
@@ -460,6 +482,92 @@ impl GpuScanner {
             kernel_ms,
         })
     }
+
+    /// Exhaustive GPU cavity scan: returns all universe words x not in `code` with E(x, code) <= max_e.
+    pub fn scan_cavities(
+        &self,
+        code: &[u32],
+        max_e: u32,
+        cap: u32,
+        custom_tiles: Option<&[u16]>,
+    ) -> Result<CavityScanResult, String> {
+        let mut raw_w = vec![0u32; cap as usize];
+        let mut raw_e = vec![0u16; cap as usize];
+        let mut total_found = 0u32;
+        let mut kernel_ms = 0f32;
+        let (tptr, tlen) = match custom_tiles {
+            Some(ts) => (ts.as_ptr(), ts.len() as i32),
+            None => (std::ptr::null(), 0),
+        };
+        let rc = unsafe {
+            cwc_gpu_scan_cavities(
+                self.h,
+                code.as_ptr(),
+                code.len() as i32,
+                max_e as i32,
+                tptr,
+                tlen,
+                raw_w.as_mut_ptr(),
+                raw_e.as_mut_ptr(),
+                cap,
+                &mut total_found,
+                &mut kernel_ms,
+            )
+        };
+        if rc != 0 {
+            return Err(last_err());
+        }
+        let copied = (total_found as usize).min(cap as usize);
+        let mut words: Vec<(u32, u16)> = (0..copied).map(|i| (raw_w[i], raw_e[i])).collect();
+        words.sort_unstable_by_key(|&(w, e)| (e, w));
+        Ok(CavityScanResult {
+            words,
+            total_found,
+            overflowed: total_found > cap,
+            kernel_ms,
+            max_e,
+        })
+    }
+
+    /// Auto-discover the exact minimum single-word insertion energy E_min(code) across all C(n, w),
+    /// then return all cavity words with E(x, code) <= E_min + slack (capped at `cap`).
+    pub fn scan_min_e_cavities(
+        &self,
+        code: &[u32],
+        slack: u32,
+        cap: u32,
+    ) -> Result<(u32, CavityScanResult), String> {
+        let probes = [0u32, 2, 4, 6, 8, 10, 12, 16, 24, 32, 48, 64];
+        let mut total_ms = 0f32;
+        let mut found_res: Option<CavityScanResult> = None;
+        for &pe in &probes {
+            let res = self.scan_cavities(code, pe, cap, None)?;
+            total_ms += res.kernel_ms;
+            if res.total_found > 0 {
+                found_res = Some(res);
+                break;
+            }
+        }
+        let mut res = found_res.ok_or_else(|| "scan_min_e_cavities found no words up to E=64".to_string())?;
+        let e_min = res.words.iter().map(|&(_, e)| e as u32).min().unwrap_or(res.max_e);
+        let want_e = e_min.saturating_add(slack);
+        if want_e > res.max_e {
+            let mut res2 = self.scan_cavities(code, want_e, cap, None)?;
+            res2.kernel_ms += total_ms;
+            return Ok((e_min, res2));
+        }
+        // Filter to <= want_e cleanly (also check if probe overflowed while want_e < probe_e)
+        if res.overflowed && want_e < res.max_e {
+            let mut res2 = self.scan_cavities(code, want_e, cap, None)?;
+            res2.kernel_ms += total_ms;
+            return Ok((e_min, res2));
+        }
+        res.words.retain(|&(_, e)| (e as u32) <= want_e);
+        res.total_found = res.words.len() as u32;
+        res.max_e = want_e;
+        res.kernel_ms = total_ms;
+        Ok((e_min, res))
+    }
 }
 
 #[cfg(feature = "gpu")]
@@ -534,6 +642,50 @@ pub fn cpu_bruteforce_reservoir_tiles(
         }
     }
     out.sort_unstable_by_key(|e| e.0);
+    out
+}
+
+/// Naive CPU brute-force reference for zero-trust cavity scan parity verification.
+pub fn cpu_bruteforce_cavities_tiles(
+    p: CwcParams,
+    code: &[u32],
+    max_e: u32,
+    tiles: &[u16],
+    lo_words: &[u16],
+    lo_offsets: &[u32; 18],
+) -> Vec<(u32, u16)> {
+    let max_ov = p.max_overlap();
+    let code_set: std::collections::HashSet<u32> = code.iter().copied().collect();
+    let mut out = Vec::new();
+    for &x_hi_u16 in tiles {
+        let x_hi = x_hi_u16 as u32;
+        let w_hi = x_hi.count_ones();
+        if w_hi > p.w || p.w - w_hi > 16 {
+            continue;
+        }
+        let w_lo = (p.w - w_hi) as usize;
+        let hi_s = x_hi << 16;
+        for &x_lo_u16 in &lo_words[lo_offsets[w_lo] as usize..lo_offsets[w_lo + 1] as usize] {
+            let x = hi_s | (x_lo_u16 as u32);
+            if code_set.contains(&x) {
+                continue;
+            }
+            let mut e = 0u32;
+            for &c in code {
+                let ov = (x & c).count_ones();
+                if ov > max_ov {
+                    e += ov - max_ov;
+                    if e > max_e {
+                        break;
+                    }
+                }
+            }
+            if e <= max_e {
+                out.push((x, e as u16));
+            }
+        }
+    }
+    out.sort_unstable_by_key(|&(w, e)| (e, w));
     out
 }
 
