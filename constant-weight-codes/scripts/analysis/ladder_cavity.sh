@@ -4,6 +4,7 @@
 # pairwise-overlap distribution with the 72-word record (equal => possibly isomorphic, different => new basin).
 #
 # Usage (from constant-weight-codes/): scripts/analysis/ladder_cavity.sh <start.hex> <label> [seed=42] [seconds=60] [max_m=73]
+# Each rung also writes cwc-dash telemetry to work/runs/<UTC>-cavity-<label>_M<m> (--run-dir auto).
 # Output: ${LADDER_ROOT:-work/ladder}/<label>/M<m>/{records,basins}, M<m>.json (summary), M<m>.log (stderr), ladder.tsv
 set -euo pipefail
 START=$1; LABEL=$2; SEED=${3:-42}; SECS=${4:-60}; MAX_M=${5:-73}
@@ -18,7 +19,7 @@ while :; do
   rung=$ROOT/M$m
   echo "== rung M=$m base=$base"
   ./target/release/cwc cavity --n 31 --d 14 --w 15 --seed-file "$base" --seconds "$SECS" --seed "$SEED" \
-    --workers 12 --out-dir "$rung/basins" --records-dir "$rung/records" --label "${LABEL}_M$m" \
+    --workers 12 --out-dir "$rung/basins" --records-dir "$rung/records" --label "${LABEL}_M$m" --run-dir auto \
     > "$rung.json" 2> "$rung.log"
   next=$(ls "$rung/records"/*_M$((m + 1))_*.hex 2>/dev/null | head -1 || true)
   if [ -z "$next" ]; then
