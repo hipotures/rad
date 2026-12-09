@@ -35,6 +35,7 @@
   --tm-chart-1: #2c6d8e; --tm-chart-2: #b9652a; --tm-chart-3: #4f7f30; --tm-chart-4: #7d4c96;
   --tm-chart-5: #8b7310; --tm-chart-6: #a2311f; --tm-chart-7: #4b5966; --tm-chart-8: #237a70;
   --tm-chart-grid: #d8d5c9; --tm-chart-axis: #6d7268; --tm-chart-threshold: #a2311f; --tm-chart-target: #4f7f30;
+  --tm-chart-focus: #2563eb;
   --tm-chart-fill-opacity: 0.18;
   --tm-shadow-raised: 2px 2px 0 rgb(43 49 42 / 0.14);
   --tm-shadow-overlay: 4px 4px 0 rgb(43 49 42 / 0.22);
@@ -55,6 +56,7 @@
   --tm-chart-1: #72b2d8; --tm-chart-2: #e39c5c; --tm-chart-3: #9fcc76; --tm-chart-4: #c69de2;
   --tm-chart-5: #e2c862; --tm-chart-6: #f08879; --tm-chart-7: #aab6c0; --tm-chart-8: #5ec4b5;
   --tm-chart-grid: #464b51; --tm-chart-axis: #9aa09a; --tm-chart-threshold: #f08879; --tm-chart-target: #9fcc76;
+  --tm-chart-focus: #3b82f6;
   --tm-chart-fill-opacity: 0.22;
   --tm-shadow-raised: 2px 2px 0 rgb(10 12 14 / 0.3);
   --tm-shadow-overlay: 4px 4px 0 rgb(10 12 14 / 0.45);
@@ -75,6 +77,7 @@
   --tm-chart-1: #d79560; --tm-chart-2: #92c2dc; --tm-chart-3: #b0c986; --tm-chart-4: #d0a2dc;
   --tm-chart-5: #e8c873; --tm-chart-6: #f08e7a; --tm-chart-7: #bba893; --tm-chart-8: #74c3b4;
   --tm-chart-grid: #57443a; --tm-chart-axis: #b39d85; --tm-chart-threshold: #f08e7a; --tm-chart-target: #b0c986;
+  --tm-chart-focus: #5b9ef5;
   --tm-chart-fill-opacity: 0.22;
   --tm-shadow-raised: 2px 2px 0 rgb(20 12 8 / 0.35);
   --tm-shadow-overlay: 4px 4px 0 rgb(20 12 8 / 0.5);
@@ -176,6 +179,10 @@ main { padding: var(--tm-space-3) var(--tm-space-4) var(--tm-space-4); max-width
 .tm-panel__body { display: grid; flex: 1; min-height: 0; gap: var(--tm-bw-1); background: var(--tm-ink);
   grid-template-columns: repeat(auto-fit, minmax(400px, 1fr)); }
 .tm-cell { position: relative; min-width: 0; display: flex; flex-direction: column; background: var(--tm-surface); }
+.tm-cell--focused { z-index: 3; outline: var(--tm-bw-1) solid var(--tm-chart-focus); outline-offset: 0;
+  box-shadow: inset 0 0 0 1px var(--tm-chart-focus); }
+.tm-cell--focused .tm-cell__title { color: var(--tm-chart-focus); }
+.tm-cell--focused .tm-cell__title::after { content: " · ZOOM"; font-weight: var(--tm-weight-semibold); }
 
 .tm-icon-btn { display: inline-grid; place-items: center; width: 1.5rem; height: 1.5rem; padding: 0; border: 0;
   border-radius: var(--tm-radius-control); background: transparent; color: var(--tm-text-2); cursor: pointer; }
@@ -196,7 +203,7 @@ main { padding: var(--tm-space-3) var(--tm-space-4) var(--tm-space-4); max-width
 .tm-dialog__chart { --zoom-ratio: 8 / 3;
   --zoom-w: min(calc(100vw - 2 * clamp(0.5rem, 5vw, 5rem)), calc((100dvh - 6rem) * var(--zoom-ratio)));
   width: var(--zoom-w); aspect-ratio: var(--zoom-ratio); }
-.tm-cell__title { padding: var(--tm-space-1) var(--tm-panel-pad) 0; font: var(--tm-text-2xs) var(--tm-font-mono); text-transform: uppercase;
+.tm-cell__title { padding: var(--tm-space-1) 2rem 0 var(--tm-panel-pad); font: var(--tm-text-2xs) var(--tm-font-mono); text-transform: uppercase;
   letter-spacing: var(--tm-tracking-label); color: var(--tm-text-2); }
 .tm-cell__notes { padding: 2px var(--tm-panel-pad) 0; min-height: 1.1em; font: var(--tm-text-2xs)/1.3 var(--tm-font-mono);
   color: var(--tm-text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

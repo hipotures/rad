@@ -22,7 +22,7 @@
     follow: localStorage.getItem('cwcdash.follow') === '1', followSeen: null,
     gen: null, rev: null, hostId: null,
     models: new Map(), charts: new Map(), diagCharts: new Map(), layoutKey: '',
-    lastPayload: null, lastBytes: 0, lastAt: null, zoom: null,
+    lastPayload: null, lastBytes: 0, lastAt: null, zoom: null, focusedChart: null,
   };
 
   function readHash() {
@@ -123,6 +123,12 @@
       });
     }
     const catAxis = { type: 'category', data: cats, name: m.x_axis.name, nameLocation: 'end', nameGap: 4, axisLabel: { interval: 0, hideOverlap: false } };
+    const insideZoom = { type: 'inside', filterMode: 'none' };
+    if (!opts.zoomed) insideZoom.disabled = !opts.focused;
+    if (opts.zoomRange) {
+      insideZoom.start = opts.zoomRange.start;
+      insideZoom.end = opts.zoomRange.end;
+    }
     return {
       legend: { type: 'scroll', data: m.series.map((s) => s.name), right: opts.zoomed ? 8 : 36 },
       grid: horizontal
@@ -144,16 +150,55 @@
       yAxis: horizontal ? { ...catAxis, name: '', inverse: true } : valueAxes,
       dataZoom: !isTime ? []
         : opts.zoomed
-          ? [{ type: 'inside', filterMode: 'none' }, { type: 'slider', filterMode: 'none', bottom: 10, height: 18, showDetail: false, brushSelect: false }]
-          : [{ type: 'inside', filterMode: 'none' }],
+          ? [insideZoom, { type: 'slider', filterMode: 'none', bottom: 10, height: 18, showDetail: false, brushSelect: false }]
+          : [insideZoom],
       series,
     };
   }
 
-  function renderChart(id) {
+  function isZoomableChart(id) {
+    const m = S.models.get(id);
+    return !!(m && m.x_axis && m.x_axis.type === 'time');
+  }
+
+  function setFocusedChart(id) {
+    const next = id && S.charts.has(id) && isZoomableChart(id) ? id : null;
+    if (S.focusedChart === next) return;
+    const prev = S.focusedChart;
+    S.focusedChart = next;
+    if (prev) {
+      const prevCell = document.querySelector('[data-cell="' + prev + '"]');
+      if (prevCell) prevCell.classList.remove('tm-cell--focused');
+      const prevChart = S.charts.get(prev);
+      if (prevChart && isZoomableChart(prev)) {
+        prevChart.setOption({ dataZoom: [{ type: 'inside', disabled: true }] });
+      }
+    }
+    if (next) {
+      const nextCell = document.querySelector('[data-cell="' + next + '"]');
+      if (nextCell) nextCell.classList.add('tm-cell--focused');
+      const nextChart = S.charts.get(next);
+      if (nextChart) {
+        nextChart.setOption({ dataZoom: [{ type: 'inside', disabled: false }] });
+      }
+    }
+  }
+
+  function renderChart(id, opts = {}) {
     const m = S.models.get(id), chart = S.charts.get(id);
     if (!m || !chart) return;
-    chart.setOption(buildOption(m), { replaceMerge: ['series', 'xAxis', 'yAxis', 'dataZoom'] });
+    let zoomRange = null;
+    if (opts.preserveZoom && m.x_axis.type === 'time') {
+      const cur = chart.getOption();
+      const dz = cur && cur.dataZoom && cur.dataZoom[0];
+      if (dz && dz.start != null && dz.end != null && (dz.start > 0 || dz.end < 100)) {
+        zoomRange = { start: dz.start, end: dz.end };
+      }
+    }
+    chart.setOption(
+      buildOption(m, { focused: S.focusedChart === id, zoomRange }),
+      { replaceMerge: ['series', 'xAxis', 'yAxis', 'dataZoom'] },
+    );
     const notes = document.querySelector('[data-notes="' + id + '"]');
     if (notes) notes.textContent = (m.notes || []).join(' · ');
     if (S.zoom && S.zoom.id === id) renderZoom();
@@ -166,6 +211,7 @@
     const m = S.models.get(id);
     const dlg = $('#zoom');
     if (!m || !dlg) return;
+    setFocusedChart(null);
     closeZoom();
     $('#zoom-title').textContent = m.title;
     dlg.showModal();
@@ -189,6 +235,7 @@
   function buildLayout(charts) {
     const key = charts.map((c) => c.group + ':' + c.id).join('|');
     if (key === S.layoutKey) return;
+    S.focusedChart = null;
     for (const c of S.charts.values()) TM.dispose(c);
     S.charts.clear();
     const root = $('#panels');
@@ -219,10 +266,18 @@
         const zoom = el('button', { type: 'button', class: 'tm-icon-btn tm-cell__zoom', 'aria-label': 'Expand chart: ' + c.title });
         zoom.innerHTML = EXPAND_ICON;
         zoom.addEventListener('click', () => openZoom(c.id));
-        const cell = el('div', { class: 'tm-cell' },
+        const zoomable = !!(c.x_axis && c.x_axis.type === 'time');
+        const cell = el('div', { class: 'tm-cell', 'data-cell': c.id },
           el('div', { class: 'tm-cell__title', text: c.title }),
           el('div', { class: 'tm-cell__notes', 'data-notes': c.id }),
           zoom, box);
+        if (zoomable) {
+          cell.addEventListener('click', (e) => {
+            if (e.target.closest('.tm-cell__zoom')) return;
+            if (window.getSelection && window.getSelection().toString()) return;
+            setFocusedChart(c.id);
+          });
+        }
         body.append(cell);
       }
       root.append(panel);
@@ -419,7 +474,7 @@
   }
 
   function showNoRuns(watch) {
-    S.run = null; S.gen = null; S.rev = null; S.hostId = null;
+    S.run = null; S.gen = null; S.rev = null; S.hostId = null; S.focusedChart = null;
     for (const c of S.charts.values()) TM.dispose(c);
     S.charts.clear(); S.models.clear(); S.layoutKey = '';
     for (const id of ['#run', '#baseline']) fillSelect($(id), [], null);
@@ -505,7 +560,7 @@
     renderKpis(d.kpis);
     buildLayout(d.charts);
     S.models.clear();
-    for (const c of d.charts) { S.models.set(c.id, c); renderChart(c.id); }
+    for (const c of d.charts) { S.models.set(c.id, c); renderChart(c.id, { preserveZoom: kind === 'diff' }); }
     renderDiagnostics(d);
     S.lastAt = new Date();
     setStatus(kind + ' ' + (S.lastBytes / 1024).toFixed(1) + ' KB · rev ' + S.rev + ' · ' + fmtTime(S.lastAt.getTime()));
@@ -553,7 +608,7 @@
     S.theme = t;
     for (const b of document.querySelectorAll('#theme button')) b.setAttribute('aria-pressed', String(b.dataset.v === t));
     TM.refresh();
-    for (const id of S.models.keys()) renderChart(id);
+    for (const id of S.models.keys()) renderChart(id, { preserveZoom: true });
     if (S.lastPayload) renderDiagnostics(S.lastPayload);
     requestAnimationFrame(() => document.documentElement.classList.remove('tm-theme-switching'));
   }
@@ -602,10 +657,19 @@
     });
     $('#refresh').addEventListener('click', () => { S.countdown = DIFF_EVERY_SEC; guarded(loadAll); });
     $('#reset-view').addEventListener('click', () => {
+      setFocusedChart(null);
       for (const ch of S.charts.values()) ch.dispatchAction({ type: 'dataZoom', start: 0, end: 100 });
       S.window = '15m';
       for (const b of document.querySelectorAll('#window button')) b.setAttribute('aria-pressed', String(b.dataset.v === '15m'));
       guarded(snapshot);
+    });
+    document.addEventListener('pointerdown', (e) => {
+      if (!S.focusedChart) return;
+      const cell = e.target && e.target.closest ? e.target.closest('[data-cell]') : null;
+      if (!cell || cell.dataset.cell !== S.focusedChart) setFocusedChart(null);
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && S.focusedChart && !$('#zoom').open) setFocusedChart(null);
     });
     const dlg = $('#zoom');
     $('#zoom-close').addEventListener('click', closeZoom);
