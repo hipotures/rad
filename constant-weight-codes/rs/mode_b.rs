@@ -2865,6 +2865,7 @@ pub fn run_mode_b_campaign(
                     &regime_novel_hits,
                     &regime_escape_hits,
                     &island_cohort,
+                    &island_regime,
                     &cohort_names,
                     &cohort_snap_tries,
                     &cohort_novel_hits,
@@ -3156,6 +3157,7 @@ pub fn run_mode_b_campaign(
             &regime_novel_hits,
             &regime_escape_hits,
             &island_cohort,
+            &island_regime,
             &cohort_names,
             &cohort_snap_tries,
             &cohort_novel_hits,
@@ -3327,6 +3329,7 @@ fn format_modeb_timeseries(
     regime_novel: &[u64; 4],
     regime_escape: &[u64; 4],
     island_cohort: &[usize],
+    island_regime: &[usize],
     cohort_names: &[String],
     cohort_tries: &[u64],
     cohort_novel: &[u64],
@@ -3356,18 +3359,26 @@ fn format_modeb_timeseries(
     let mut inj_alive = 0usize;
     let mut reg_cnt = [0u64; 4];
     let mut reg_esum = [0u64; 4];
+    let mut reg_ecnt = [0u64; 4];
     for (isl, m_i) in meta.iter().enumerate() {
+        if isl < isl_injected.len() && isl_injected[isl] {
+            inj_alive += 1;
+        }
+        let r = island_regime.get(isl).copied().unwrap_or((isl / 4) % 4).min(3);
+        reg_cnt[r] += 1;
+        // Islands just (re)seeded by the host carry a cur_strict_e = 0 placeholder until the GPU
+        // re-initializes them (`initialized == 0`); they are excluded from the energy/stall stats
+        // (previously they showed up as a spurious isl_e_min = 0).
+        if m_i.initialized == 0 {
+            continue;
+        }
         cur_es.push(m_i.cur_strict_e);
         stalls.push(m_i.stall);
         if m_i.reheat_left > 0 {
             reheat_cnt += 1;
         }
-        if isl < isl_injected.len() && isl_injected[isl] {
-            inj_alive += 1;
-        }
-        let r = (isl / 4) % 4;
-        reg_cnt[r] += 1;
         reg_esum[r] += m_i.cur_strict_e as u64;
+        reg_ecnt[r] += 1;
     }
     let e_min = cur_es.iter().copied().min().unwrap_or(0);
     let e_p10 = percentile_u32(&cur_es, 0.10);
@@ -3393,7 +3404,7 @@ fn format_modeb_timeseries(
             policies.push(',');
         }
         let share = 100.0 * reg_cnt[r] as f64 / tot_isl;
-        let mean_e = if reg_cnt[r] > 0 { reg_esum[r] as f64 / reg_cnt[r] as f64 } else { 0.0 };
+        let mean_e = if reg_ecnt[r] > 0 { reg_esum[r] as f64 / reg_ecnt[r] as f64 } else { 0.0 };
         let yield_pct = if regime_tries[r] > 0 {
             100.0 * regime_novel[r] as f64 / regime_tries[r] as f64
         } else {
