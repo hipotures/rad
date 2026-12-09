@@ -156,6 +156,128 @@ cwc_scan_kernel(const uint32_t* __restrict__ code, int code_len,
   }
 }
 
+// Mode A batched (A1): exhaustive conflict-free candidate extraction for up to 32 "holes" of one
+// base code in a single pass. Hole h is the sub-code {code[j] : bit h of pres[j] is set}; the
+// candidate set of hole h is exactly what cwc_scan_kernel returns for that sub-code.
+//   - A codeword killing the whole tile through its upper bits (r < 0) kills the tile only for the
+//     holes that contain it (s_dead is a hole mask).
+//   - Kill bins 0..15 hold codewords present in every hole (their conflict ends the candidate),
+//     bins 16..31 hold the remaining codewords; the scan order only affects speed, not the result.
+//   - A candidate keeps `alive` = holes it is still conflict-free in; it exits once alive == 0.
+//   - Output: (word, alive-hole mask) pairs; *out_count is the exact total (may exceed out_cap).
+// Dynamic shared memory layout:
+//   uint32_t s_packed[code_len]
+//   uint32_t s_active[code_len]
+//   uint32_t s_apres[code_len]
+//   uint8_t  s_bin[code_len]
+constexpr int kBatchBins = 2 * kBins;
+
+__global__ void __launch_bounds__(kBlockSize)
+cwc_scan_batch_kernel(const uint32_t* __restrict__ code, const uint32_t* __restrict__ pres,
+                      int code_len, uint32_t full_mask,
+                      const uint16_t* __restrict__ lo_words,
+                      const uint32_t* __restrict__ lo_offsets,
+                      const uint16_t* __restrict__ tiles, int n_tiles,
+                      int w, int max_ov,
+                      uint32_t* __restrict__ out_words, uint32_t* __restrict__ out_mask,
+                      uint32_t out_cap, uint32_t* __restrict__ out_count) {
+  extern __shared__ unsigned char smem[];
+  uint32_t* s_packed = reinterpret_cast<uint32_t*>(smem);
+  uint32_t* s_active = s_packed + code_len;
+  uint32_t* s_apres = s_active + code_len;
+  uint8_t* s_bin = reinterpret_cast<uint8_t*>(s_apres + code_len);
+
+  __shared__ uint32_t s_counts[kBatchBins];
+  __shared__ uint32_t s_offsets[kBatchBins];
+  __shared__ uint32_t s_dead;
+  __shared__ uint32_t s_total;
+
+  const int tid = threadIdx.x;
+  const int tile_idx = blockIdx.x;
+  if (tile_idx >= n_tiles) return;
+
+  const uint32_t x_hi = static_cast<uint32_t>(tiles[tile_idx]);
+  const int w_hi = __popc(x_hi);
+  const int w_lo = w - w_hi;
+  if (w_lo < 0 || w_lo > 16) return;
+
+  if (tid < kBatchBins) s_counts[tid] = 0u;
+  if (tid == 0) {
+    s_dead = 0u;
+    s_total = 0u;
+  }
+  __syncthreads();
+
+  for (int j = tid; j < code_len; j += kBlockSize) {
+    const uint32_t c = code[j];
+    const uint32_t pm = pres[j] & full_mask;
+    const uint32_t c_lo = c & 0xFFFFu;
+    const int r = max_ov - __popc(x_hi & (c >> 16));
+    if (pm == 0u) {
+      s_bin[j] = 255u;  // absent from every hole
+    } else if (r < 0) {
+      atomicOr(&s_dead, pm);
+      s_bin[j] = 255u;
+    } else {
+      const uint8_t b0 = (r <= 16) ? d_kill_bin[w_lo][__popc(c_lo)][r] : 255u;
+      const uint8_t bin =
+          (b0 < kBins) ? static_cast<uint8_t>(pm == full_mask ? b0 : b0 + kBins) : 255u;
+      s_bin[j] = bin;
+      if (bin < kBatchBins) {
+        s_packed[j] = (static_cast<uint32_t>(r) << 16) | c_lo;
+        atomicAdd(&s_counts[bin], 1u);
+      }
+    }
+  }
+  __syncthreads();
+
+  const uint32_t alive0 = full_mask & ~s_dead;
+  if (alive0 == 0u) return;
+
+  if (tid == 0) {
+    uint32_t acc = 0u;
+    for (int b = 0; b < kBatchBins; ++b) {
+      s_offsets[b] = acc;
+      acc += s_counts[b];
+    }
+    s_total = acc;
+  }
+  __syncthreads();
+
+  for (int j = tid; j < code_len; j += kBlockSize) {
+    const uint8_t bin = s_bin[j];
+    if (bin < kBatchBins) {
+      const uint32_t pos = atomicAdd(&s_offsets[bin], 1u);
+      s_active[pos] = s_packed[j];
+      s_apres[pos] = pres[j] & full_mask;
+    }
+  }
+  __syncthreads();
+
+  const int n_active = static_cast<int>(s_total);
+  const uint32_t lo_end = lo_offsets[w_lo + 1];
+  const uint32_t hi_shifted = x_hi << 16;
+
+  for (uint32_t idx = lo_offsets[w_lo] + tid; idx < lo_end; idx += kBlockSize) {
+    const uint32_t x_lo = static_cast<uint32_t>(lo_words[idx]);
+    uint32_t alive = alive0;
+    for (int k = 0; k < n_active; ++k) {
+      const uint32_t p0 = s_active[k];
+      if (__popc(x_lo & (p0 & 0xFFFFu)) > static_cast<int>(p0 >> 16)) {
+        alive &= ~s_apres[k];
+        if (alive == 0u) break;
+      }
+    }
+    if (alive != 0u) {
+      const uint32_t slot = atomicAdd(out_count, 1u);
+      if (slot < out_cap) {
+        out_words[slot] = hi_shifted | x_lo;
+        out_mask[slot] = alive;
+      }
+    }
+  }
+}
+
 // Mode A2: Low-Conflict Reservoir Builder R_{<=K}(C).
 // Extracts every universe word with <= max_k conflicts against `code`, together with
 // the exact list of conflicting codeword indices (0..code_len-1).
@@ -433,6 +555,12 @@ struct CwcGpuHandle {
   uint32_t* d_cav_words;
   uint16_t* d_cav_e;
   uint32_t cav_cap;
+  // Batched scan (A1) buffers (allocated lazily)
+  uint32_t* d_pres;
+  int pres_cap;
+  uint32_t* d_bat_words;
+  uint32_t* d_bat_mask;
+  uint32_t bat_cap;
   cudaEvent_t ev_start, ev_stop;
 };
 
@@ -550,6 +678,84 @@ int cwc_gpu_scan(void* handle,
   const uint32_t to_copy = found < eff_cap ? found : eff_cap;
   if (to_copy > 0) {
     CK(cudaMemcpy(host_out_words, h->d_out_words,
+                  static_cast<size_t>(to_copy) * sizeof(uint32_t), cudaMemcpyDeviceToHost));
+  }
+  *total_found = found;
+  return 0;
+}
+
+// A1: batched multi-hole scan. `pres[j]` bit h = codeword j is present in hole h (n_holes <= 32).
+// Writes min(total, host_out_cap) (word, hole-mask) pairs; *total_found is the exact pair count, so
+// the caller detects overflow as *total_found > host_out_cap (never silently truncated).
+int cwc_gpu_scan_batch(void* handle,
+                       const uint32_t* code, const uint32_t* pres, int code_len, int n_holes,
+                       uint32_t* host_out_words, uint32_t* host_out_mask, uint32_t host_out_cap,
+                       uint32_t* total_found, float* kernel_ms) {
+  CwcGpuHandle* h = static_cast<CwcGpuHandle*>(handle);
+  if (n_holes < 1 || n_holes > 32) {
+    snprintf(g_err, sizeof g_err, "cwc_gpu_scan_batch: n_holes=%d out of range 1..=32", n_holes);
+    return 1;
+  }
+  if (host_out_cap == 0u) {
+    snprintf(g_err, sizeof g_err, "cwc_gpu_scan_batch: host_out_cap must be > 0");
+    return 1;
+  }
+  if (ensure_code_cap(h, code_len) != 0) return 1;
+  if (code_len > h->pres_cap) {
+    const int cap = code_len < 1024 ? 1024 : code_len * 2;
+    uint32_t* nb = nullptr;
+    CK(cudaMalloc(&nb, static_cast<size_t>(cap) * sizeof(uint32_t)));
+    if (h->d_pres) cudaFree(h->d_pres);
+    h->d_pres = nb;
+    h->pres_cap = cap;
+  }
+  if (host_out_cap > h->bat_cap) {
+    uint32_t* nw = nullptr;
+    uint32_t* nm = nullptr;
+    CK(cudaMalloc(&nw, static_cast<size_t>(host_out_cap) * sizeof(uint32_t)));
+    if (cudaMalloc(&nm, static_cast<size_t>(host_out_cap) * sizeof(uint32_t)) != cudaSuccess) {
+      cudaFree(nw);
+      snprintf(g_err, sizeof g_err, "cwc_gpu_scan_batch: cudaMalloc of %u mask slots failed",
+               host_out_cap);
+      return 1;
+    }
+    if (h->d_bat_words) cudaFree(h->d_bat_words);
+    if (h->d_bat_mask) cudaFree(h->d_bat_mask);
+    h->d_bat_words = nw;
+    h->d_bat_mask = nm;
+    h->bat_cap = host_out_cap;
+  }
+  if (code_len > 0) {
+    CK(cudaMemcpy(h->d_code, code, static_cast<size_t>(code_len) * sizeof(uint32_t), cudaMemcpyHostToDevice));
+    CK(cudaMemcpy(h->d_pres, pres, static_cast<size_t>(code_len) * sizeof(uint32_t), cudaMemcpyHostToDevice));
+  }
+  const uint32_t full_mask = (n_holes == 32) ? 0xFFFFFFFFu : ((1u << n_holes) - 1u);
+
+  CK(cudaMemset(h->d_out_count, 0, sizeof(uint32_t)));
+  const size_t smem_bytes =
+      static_cast<size_t>(code_len) * (sizeof(uint32_t) * 3 + sizeof(uint8_t)) + 64;
+  if (smem_bytes > 48u * 1024u) {
+    CK(cudaFuncSetAttribute(cwc_scan_batch_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize,
+                            static_cast<int>(smem_bytes)));
+  }
+
+  CK(cudaEventRecord(h->ev_start));
+  cwc_scan_batch_kernel<<<h->n_tiles, kBlockSize, smem_bytes>>>(
+      h->d_code, h->d_pres, code_len, full_mask, h->d_lo_words, h->d_lo_offsets,
+      h->d_tiles, h->n_tiles, h->w, h->max_ov,
+      h->d_bat_words, h->d_bat_mask, host_out_cap, h->d_out_count);
+  CK(cudaGetLastError());
+  CK(cudaEventRecord(h->ev_stop));
+  CK(cudaEventSynchronize(h->ev_stop));
+  CK(cudaEventElapsedTime(kernel_ms, h->ev_start, h->ev_stop));
+
+  uint32_t found = 0;
+  CK(cudaMemcpy(&found, h->d_out_count, sizeof(uint32_t), cudaMemcpyDeviceToHost));
+  const uint32_t to_copy = found < host_out_cap ? found : host_out_cap;
+  if (to_copy > 0) {
+    CK(cudaMemcpy(host_out_words, h->d_bat_words,
+                  static_cast<size_t>(to_copy) * sizeof(uint32_t), cudaMemcpyDeviceToHost));
+    CK(cudaMemcpy(host_out_mask, h->d_bat_mask,
                   static_cast<size_t>(to_copy) * sizeof(uint32_t), cudaMemcpyDeviceToHost));
   }
   *total_found = found;
@@ -738,6 +944,9 @@ void cwc_gpu_destroy(void* handle) {
   if (h->d_res_cidx) cudaFree(h->d_res_cidx);
   if (h->d_cav_words) cudaFree(h->d_cav_words);
   if (h->d_cav_e) cudaFree(h->d_cav_e);
+  if (h->d_pres) cudaFree(h->d_pres);
+  if (h->d_bat_words) cudaFree(h->d_bat_words);
+  if (h->d_bat_mask) cudaFree(h->d_bat_mask);
   cudaEventDestroy(h->ev_start);
   cudaEventDestroy(h->ev_stop);
   delete h;

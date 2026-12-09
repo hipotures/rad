@@ -44,6 +44,173 @@ on the implemented code, and the "before" binary is the `caf1dc109` build
 | `orbit-search` A(31,14,15) `dihedral:31`, enum ms (median of 3) | 155.8 | 54.2 | 2.87× | orbits 16 = 16 |
 | `orbit-search` A(31,14,15) `agl:31:6`, enum ms (median of 3) | 152.4 | 55.3 | 2.76× | orbits 1 = 1; best M=62 `VERIFIED`, identical canonical SHA-256 |
 
+## Phase B implementation status (2026-12-09)
+
+Phase B (A1 batched scan with batched D&R, and B5 block-size dispatch) is implemented on top of
+Phase A (`c17bc43ad`). All numbers in this section were measured on the implemented code, on an
+RTX 4090.
+
+### A1: batched multi-hole scan (`cuda/cwc_gpu.cu`, `rs/gpu.rs`)
+
+- New kernel `cwc_scan_batch_kernel` and FFI entry `cwc_gpu_scan_batch`. Hole h is the base code
+  restricted to the words whose `u32` presence mask has bit h set, for B ≤ 32 holes.
+  - Codewords present in every hole go into kill bins 0–15; the other codewords go into bins 16–31.
+  - A tile killed through the upper bits is killed only for the holes that contain the killing word.
+  - Each candidate tracks an `alive` hole mask and exits early when it reaches 0.
+  - The output is (word, hole-mask) pairs plus an exact pair count.
+- Rust API:
+  - `GpuScanner::scan_batch(base_code, holes) -> BatchScanResult`, with per-hole sorted lists,
+    `total_pairs`, `overflowed` and `kernel_ms`.
+  - `scan_batch_regrow`: one H4 regrowth, up to the cap.
+- Overflow is reported for the whole batch. On overflow every per-hole list is returned **empty**;
+  a partial list is never returned.
+- B = 1 is routed to the unchanged single-hole `cwc_scan_kernel`.
+- `cwc parity` now includes a batched-scan check against B sequential single-hole scans (sorted
+  per-hole sets):
+  - targets: A(31,14,15) M=72, A(32,12,13) M=441 and A(28,12,13) M=112;
+  - B ∈ {1, 4, 16, 32} × k ∈ {4, 12, 16};
+  - plus the overflow (empty lists, exact total) and regrow path.
+  - Result: all **EXACT**. On the parity holes, batched kernel time is 11.0 ms vs 69.5 ms
+    sequential (A31) and 11.5 ms vs 97.0 ms (A32,12,13).
+
+### A1: batched D&R (`rs/dr.rs`, `cwc dr --batch-holes B`, default 16)
+
+Each island step works as follows:
+1. Generate up to B holes from the island's current code. Each hole draws its own k from
+   `--k-list` and its own policy (adaptive / surgical / phase-1).
+2. Drop identical hole index sets, with up to 4 resamples per slot.
+3. Run one `scan_batch_regrow`.
+4. Count overflowed and too-large holes per hole, before any O(|V|²) allocation.
+5. Send every remaining hole to the worker pool, which runs `solve_hole_repair_budgeted` with the
+   unchanged budgets, `--max-bbmc-cands`, deadline and stop flag.
+6. Workers pre-score their alternatives outside the pool lock (out-of-hull count, canonical hash).
+7. The worker that finishes the last hole applies the batch (`apply_batch`):
+   - **Accounting is per hole:**
+     - `total_holes`, `too_large_holes`, `overflow_holes`, `global_step`, policy tries;
+     - amortised GPU ms per hole, BBMC ms, candidate sizes, timeouts.
+   - **Policy credit is per hole.** Every hole that produced a novel, escape-admissible
+     alternative is credited a policy hit (and an escape hit if it raises out-of-hull). The
+     adaptive yields and the 5 % floor therefore stay per-hole statistics.
+   - **Move selection:**
+     - A strict upgrade wins, highest out-of-hull first. It goes through `apply_upgrade`, which
+       includes the M7 post-dip rule.
+     - Otherwise the best novel replacement across the batch is chosen. Under `--prefer-escape`
+       that is highest out-of-hull then novelty; otherwise novelty, with the top 4 shuffled. It is
+       applied through `apply_alt_move`.
+   - Stall and dip-recovery budgets advance by the number of completed holes.
+
+The upgrade and replacement bodies were moved verbatim into `apply_upgrade` and `apply_alt_move`.
+The single-hole path (`--batch-holes 1`) calls the same helpers and is otherwise unchanged.
+
+- **Controlled-dip attempts** always use the single-hole path, so `--dip-max` / `--dip-stall`
+  semantics are unchanged.
+- **Producer blocking:** the work channel capacity covers `islands × B` items, so the producer
+  never blocks on `send`.
+- **Telemetry:** `timeseries.jsonl` adds `batch_holes` and `gpu_ms_per_hole`.
+  - `sweeps_per_min` is already holes per minute, and `gpu_busy_pct` is unchanged.
+  - `cwc-dash` ingests fields by name, so the schema is not broken.
+
+Time-equal A/B (15 s, seed 2026, `--surgical --adaptive-policy`, 16 islands, 8 workers; best
+emitted code `VERIFIED` by `scripts/verify_cwc.py` in all 6 runs):
+
+| Target (k-list) | B | holes/min | × | unique states | escape accepts | max ooh (drift) | gpu_busy | BBMC p50/p95 ms | GPU ms/hole p50 | ovf / to % |
+|---|---|---|---|---|---|---|---|---|---|---|
+| A(32,12,13) (14,16,18,20) | 1 | 84,448 | 1.00 | 6,284 | 441 | 6 (24) | 82.0 % | 0.003 / 0.007 | 0.582 | 0 / 0 |
+| A(32,12,13) (14,16,18,20) | 16 | 545,014 | **6.45** | **8,437** | **773** | 6 (25) | 61.0 % | 0.002 / 0.006 | 0.067 | 0 / 0 |
+| A(32,12,13) (14,16,18,20) | 32 | 576,184 | 6.82 | 4,503 | 490 | 6 (24) | 58.8 % | 0.003 / 0.008 | 0.061 | 0 / 0 |
+| A(31,14,15) (12,14,16,18) | 1 | 102,316 | 1.00 | 1 | 0 | 0 (0) | 71.6 % | 0.009 / 0.206 | 0.420 | 0 / 0 |
+| A(31,14,15) (12,14,16,18) | 16 | 327,300 | 3.20 | 1 | 0 | 0 (0) | 46.8 % | 0.009 / 0.227 | 0.086 | 0 / 0 |
+| A(31,14,15) (12,14,16,18) | 32 | 424,402 | 4.15 | 1 | 0 | 0 (0) | 32.5 % | 0.010 / 0.249 | 0.046 | 0 / 0 |
+
+Interpretation:
+- **B = 16 is the right default.** It gives 6.45× holes/min and +34 % unique states per unit time
+  on A(32,12,13).
+- B = 32 scans more holes but applies only one move per batch, so the accepted-move rate falls
+  below B = 1.
+- On A(31,14,15) no k ∈ 12..18 hole yields any novel replacement at any B: the M=72 record is
+  rigid under these hole sizes, consistent with §3.D3.
+- After batching, the host producer is the bottleneck, which is why gpu_busy falls to 33–61 %.
+  It spends its time on hole generation and rem-code assembly.
+
+SIGINT during `--batch-holes 16`: the run was interrupted 6 s into a 60 s budget.
+
+| Target | Exit latency | Checkpoint | `--resume` |
+|---|---|---|---|
+| A(31,14,15) | 0.15 s | saved atomically | continued 28,560 → 50,224 holes |
+| A(32,12,13) | 0.08 s | saved atomically | continued 53,808 → 90,256 holes; final code `valid_run=true` |
+
+Mode B Barrier Breaker reuse was **not** batched, and is left single-hole on purpose:
+- Its `extra_k ∈ {0,4,8,12}` bases are nested subsets of one stripped code, so they could share a
+  batch.
+- But the per-`extra_k` capacity gate, retry accounting and cohort climbing depend on the scan
+  results of the preceding `extra_k`, so batching would change semantics.
+- The path ran 0 sweeps in every measured campaign, and snap scans overlap the Mode B kernel.
+  The expected gain is ≈ 0.
+
+### B5: templated 128/256-thread Mode B kernel (`cuda/mode_b.cu`, `--block-threads auto|128|256`)
+
+- `cwc_mode_b_kernel<BT>` is instantiated for BT = 128 and 256, and the warp-reduction helpers are
+  templated on the warp count.
+- Step B loops over `(255 + BT) / BT` passes: 1 pass for 256 threads, 2 for 128.
+- The per-swap RNG and the stored deltas are keyed by the swap index. Ties keep the lowest swap index
+  within a thread and across the block, so both block sizes select the same move.
+- `cwc parity-mode-b` now runs:
+  - the 256- and the 128-thread kernels from the same state, each against the CPU recomputation;
+  - a bit-for-bit comparison of the two after every round (codes, best codes, tabu, PAWS weights,
+    meta);
+  - a 256 → 128 cross-kernel resume.
+  - Result on all 4 targets: **PASS, 0 duplicates**.
+
+Crossover calibration (production `cwc mode-b`, 5 s/point, seed 5, 768 islands, moves/s):
+
+| M | 73 | 113 | 156 | 177 | 244 | 310 | 407 | 442 | 647 |
+|---|---|---|---|---|---|---|---|---|---|
+| 128 threads | 118.6M | 101.1M | 84.3M | 75.2M / 74.5M | 73.1M | 55.1M | 54.9M | 46.7M | 39.0M |
+| 256 threads | 102.3M | 93.4M | 81.5M | 74.0M / 73.8M | 77.4M | 55.2M | 60.7M | 50.9M | 41.9M |
+| 128 vs 256 | +16 % | +8 % | +3.4 % | +1.0–1.7 % | −5.5 % | −0.1 % | −10 % | −8 % | −7 % |
+
+From this sweep, `auto` uses 128 threads for M ≤ 200 (`AUTO_BLOCK128_MAX_M`) and 256 above. Check
+runs with `auto` confirm the winner is picked:
+
+| Target | `auto` moves/s | Winner moves/s |
+|---|---|---|
+| M = 73 | 118.3M | 128 threads: 118.6M |
+| M = 442 | 50.6M | 256 threads: 50.9M |
+
+### B8 check (A(32,12,13), `auto`, 15 s, seed 5)
+
+| `--steps-per-round` | moves/s | snaps completed | novel / escape hits | best p1 E | isl_e_min | host_gap ms/5 s |
+|---|---|---|---|---|---|---|
+| 2000 (default) | 50.47M | 966 | 201 / 28 | 1 | 2 | 87.1 |
+| 4000 | 51.48M (+2.0 %) | 877 (−9 %) | 171 / 26 | 1 | 1 | 62.5 |
+
+The default is unchanged: 4000 is not better on both throughput and snap/escape yield.
+
+### ptxas (`-Xptxas -v`, sm_89)
+
+| Kernel | Registers | Spill stores |
+|---|---|---|
+| `cwc_mode_b_kernel<256>` | 48 | 0 |
+| `cwc_mode_b_kernel<128>` | 56 | 0 |
+| `cwc_mode_b_eval_step_b_kernel` | 22 | 0 |
+| `cwc_scan_batch_kernel` (new) | 40 | 0 |
+| `cwc_scan_kernel` (unchanged) | 22 | 0 |
+| `cwc_reservoir_kernel` / `cwc_cavity_scan_kernel` (unchanged) | 39 / 22 | 0 / 0 |
+
+### Updated hunting commands
+
+```bash
+# Batched D&R (default --batch-holes 16), e.g. A(32,12,13) escape hunting:
+./target/release/cwc dr --n 32 --d 12 --w 13 --seed-file seeds/a32_12_13_441.hex \
+  --k-list 14,16,18,20 --surgical --adaptive-policy --prefer-escape --seconds 3600 \
+  --checkpoint work/ckpt/dr_a32_12_13.ckpt --run-dir auto
+# Mode B with automatic block-size dispatch (128 threads for M <= 200):
+./target/release/cwc mode-b --n 31 --d 14 --w 15 --seed-file seeds/a31_14_15_72.hex \
+  --seconds 3600 --block-threads auto --checkpoint work/ckpt/mb_a31.ckpt --run-dir auto
+# Legacy single-hole D&R for A/B comparison:
+./target/release/cwc dr ... --batch-holes 1
+```
+
 ---
 
 ## 1. Executive summary and ranked decision table

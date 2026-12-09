@@ -112,6 +112,18 @@ pub struct ScanResult {
 }
 
 /// Result of a GPU exhaustive low-energy cavity scan (all universe words x not in C with E(x, C) <= max_e).
+/// A1 batched multi-hole scan result. Hole `h` is `base_code` minus the words at `holes[h]`.
+pub struct BatchScanResult {
+    /// Per-hole conflict-free candidate lists, each sorted ascending (hole order preserved).
+    pub per_hole: Vec<Vec<u32>>,
+    /// Exact number of (word, hole-mask) pairs found by the kernel (single-hole: words found).
+    pub total_pairs: u32,
+    /// True when the device output buffer overflowed; then NO per-hole list is complete and all
+    /// lists are returned empty (no silent truncation).
+    pub overflowed: bool,
+    pub kernel_ms: f32,
+}
+
 pub struct CavityScanResult {
     pub words: Vec<(u32, u16)>,
     pub total_found: u32,
@@ -260,6 +272,18 @@ unsafe extern "C" {
         n_custom_tiles: i32,
         host_out_words: *mut u32,
         host_out_e: *mut u16,
+        host_out_cap: u32,
+        total_found: *mut u32,
+        kernel_ms: *mut f32,
+    ) -> i32;
+    fn cwc_gpu_scan_batch(
+        handle: *mut c_void,
+        code: *const u32,
+        pres: *const u32,
+        code_len: i32,
+        n_holes: i32,
+        host_out_words: *mut u32,
+        host_out_mask: *mut u32,
         host_out_cap: u32,
         total_found: *mut u32,
         kernel_ms: *mut f32,
@@ -430,6 +454,114 @@ impl GpuScanner {
             overflowed: total_found > self.scan_cap,
             kernel_ms,
         })
+    }
+
+    /// A1: scan up to 32 holes of one base code in a single kernel launch. `holes[h]` lists the
+    /// indices of `base_code` removed in hole `h`. One hole uses the unchanged single-hole
+    /// `cwc_scan_kernel` (the batched kernel is slower at B = 1). The per-hole lists are exactly
+    /// the sets `scan_full(base_code minus holes[h])` returns (verified in `cwc parity`).
+    pub fn scan_batch(&self, base_code: &[u32], holes: &[Vec<usize>]) -> Result<BatchScanResult, String> {
+        let b = holes.len();
+        if b == 0 || b > 32 {
+            return Err(format!("scan_batch: {b} holes (must be 1..=32)"));
+        }
+        let mut pres = vec![0u32; base_code.len()];
+        let full: u32 = if b == 32 { u32::MAX } else { (1u32 << b) - 1 };
+        pres.iter_mut().for_each(|x| *x = full);
+        for (h, hole) in holes.iter().enumerate() {
+            for &j in hole {
+                if j >= base_code.len() {
+                    return Err(format!("scan_batch: hole {h} index {j} >= base code length {}", base_code.len()));
+                }
+                pres[j] &= !(1u32 << h);
+            }
+        }
+        if b == 1 {
+            let rem: Vec<u32> = base_code
+                .iter()
+                .zip(&pres)
+                .filter(|&(_, &pm)| pm != 0)
+                .map(|(&x, _)| x)
+                .collect();
+            let r = self.scan_full(&rem)?;
+            let mut words = r.words;
+            if r.overflowed {
+                words.clear();
+            } else {
+                words.sort_unstable();
+            }
+            return Ok(BatchScanResult {
+                per_hole: vec![words],
+                total_pairs: r.total_found,
+                overflowed: r.overflowed,
+                kernel_ms: r.kernel_ms,
+            });
+        }
+        let cap = self.scan_cap.max(1);
+        let mut out_w = vec![0u32; cap as usize];
+        let mut out_m = vec![0u32; cap as usize];
+        let mut total = 0u32;
+        let mut kernel_ms = 0f32;
+        let rc = unsafe {
+            cwc_gpu_scan_batch(
+                self.h,
+                base_code.as_ptr(),
+                pres.as_ptr(),
+                base_code.len() as i32,
+                b as i32,
+                out_w.as_mut_ptr(),
+                out_m.as_mut_ptr(),
+                cap,
+                &mut total,
+                &mut kernel_ms,
+            )
+        };
+        if rc != 0 {
+            return Err(last_err());
+        }
+        let overflowed = total > cap;
+        let mut per_hole: Vec<Vec<u32>> = vec![Vec::new(); b];
+        if !overflowed {
+            for i in 0..total as usize {
+                let mut m = out_m[i];
+                while m != 0 {
+                    let h = m.trailing_zeros() as usize;
+                    per_hole[h].push(out_w[i]);
+                    m &= m - 1;
+                }
+            }
+            for v in &mut per_hole {
+                v.sort_unstable();
+            }
+        }
+        Ok(BatchScanResult { per_hole, total_pairs: total, overflowed, kernel_ms })
+    }
+
+    /// `scan_batch` with one H4-style output regrowth (up to `max_cap_limit`) on overflow.
+    /// Returns `(result, regrew_times)`; the result may still be overflowed if the limit is hit.
+    pub fn scan_batch_regrow(
+        &mut self,
+        base_code: &[u32],
+        holes: &[Vec<usize>],
+        max_cap_limit: u32,
+    ) -> Result<(BatchScanResult, u32), String> {
+        let res = self.scan_batch(base_code, holes)?;
+        if !res.overflowed {
+            return Ok((res, 0));
+        }
+        let need = res.total_pairs;
+        if need <= max_cap_limit && self.scan_cap < max_cap_limit {
+            let next_cap = need
+                .checked_next_power_of_two()
+                .unwrap_or(max_cap_limit)
+                .min(max_cap_limit)
+                .max(need);
+            self.ensure_scan_cap(next_cap)?;
+            let mut retry = self.scan_batch(base_code, holes)?;
+            retry.kernel_ms += res.kernel_ms;
+            return Ok((retry, 1));
+        }
+        Ok((res, 0))
     }
 
     pub fn build_reservoir(
@@ -671,6 +803,17 @@ impl GpuScanner {
         Err(NO_GPU.into())
     }
     pub fn scan_min_e_cavities(&self, _code: &[u32], _slack: u32, _cap: u32) -> Result<(u32, CavityScanResult), String> {
+        Err(NO_GPU.into())
+    }
+    pub fn scan_batch(&self, _base_code: &[u32], _holes: &[Vec<usize>]) -> Result<BatchScanResult, String> {
+        Err(NO_GPU.into())
+    }
+    pub fn scan_batch_regrow(
+        &mut self,
+        _base_code: &[u32],
+        _holes: &[Vec<usize>],
+        _max_cap_limit: u32,
+    ) -> Result<(BatchScanResult, u32), String> {
         Err(NO_GPU.into())
     }
 }

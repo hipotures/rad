@@ -5,12 +5,17 @@
 //!       Zero-trust CUDA parity tests:
 //!         (1) Full exhaustive scan & reservoir parity on n=20 (d=8, w=9) and n=22 (d=8, w=10)
 //!         (2) Random-tile sampled scan & reservoir parity on real A(32, 12, 15) seed
+//!         (3) A1 batched multi-hole scan == B sequential single-hole scans (B in 1/4/16/32)
 //!   cwc bench-gpu --n N --d D --w W --seed-file FILE [--k-list 8,12,16,20,24] [--reps 20]
 //!       Raw RTX 4090 16+16 hypergeometric kill_score sweep benchmarks
 //!   cwc bench-reservoir --n N --d D --w W --seed-file FILE [--k-list 6,8,10,12] [--screen-holes 1000]
 //!       Low-conflict reservoir R_{<=K}(C) build timing, size, and microsecond CPU hole screening
 //!   cwc dr-bench --n N --d D --w W --seed-file FILE --k-list 12,16,20 --seconds S [options]
 //!       Pipelined GPU + Rust BBMC Destroy & Repair benchmark with anti-cycling & drift metrics
+//!       (`--batch-holes B`, default 16: B holes per island step in one batched GPU scan;
+//!       `--batch-holes 1` runs the original single-hole path)
+//!   cwc mode-b ... [--block-threads auto|128|256]
+//!       Mode B islands; `auto` uses the 128-thread kernel for M <= 200, else 256 threads
 
 use cwc::cavity::{CavitySearchConfig, run_cavity_search};
 use cwc::code::{
@@ -75,6 +80,83 @@ fn independent_2n_bruteforce(p: CwcParams, code: &[u32]) -> Vec<u32> {
     }
     out.sort_unstable();
     out
+}
+
+/// A1 parity: `scan_batch` must return, for every hole, exactly the sorted candidate set of a
+/// sequential single-hole `scan_full` on that hole's remaining code. Covers B in {1, 4, 16, 32},
+/// k in {4, 12, 16}, overlapping/duplicate-free random holes, and the overflow + regrow path.
+fn parity_scan_batch() {
+    let cases = [
+        (31u32, 14u32, 15u32, "seeds/a31_14_15_72.hex"),
+        (32, 12, 13, "seeds/a32_12_13_441.hex"),
+        (28, 12, 13, "seeds/a28_12_13_112.hex"),
+    ];
+    for (n, d, w, path) in cases {
+        let pth = PathBuf::from(path);
+        if !pth.is_file() {
+            eprintln!("WARN: {path} not found, skipped batched-scan parity for A({n},{d},{w})");
+            continue;
+        }
+        let p = CwcParams::new(n, d, w).unwrap();
+        let code = load_seed(&pth, p).unwrap_or_else(|e| die(e));
+        let scanner = GpuScanner::new(p, 262_144).unwrap_or_else(|e| die(e));
+        let mut rng = Rng::new(0xA1BA_7C40 ^ ((n as u64) << 8) ^ w as u64);
+        let (mut seq_ms, mut bat_ms) = (0f64, 0f64);
+        for &b in &[1usize, 4, 16, 32] {
+            for &k in &[4usize, 12, 16] {
+                let holes: Vec<Vec<usize>> = (0..b)
+                    .map(|_| {
+                        let mut idx: Vec<usize> = (0..code.len()).collect();
+                        rng.shuffle(&mut idx);
+                        idx.truncate(k);
+                        idx
+                    })
+                    .collect();
+                let bat = scanner.scan_batch(&code, &holes).unwrap_or_else(|e| die(e));
+                assert!(!bat.overflowed, "batched parity scan overflowed A({n},{d},{w}) B={b} k={k}");
+                bat_ms += bat.kernel_ms as f64;
+                for (h, hole) in holes.iter().enumerate() {
+                    let rem: Vec<u32> = code
+                        .iter()
+                        .enumerate()
+                        .filter(|(j, _)| !hole.contains(j))
+                        .map(|(_, &x)| x)
+                        .collect();
+                    let r = scanner.scan_full(&rem).unwrap_or_else(|e| die(e));
+                    assert!(!r.overflowed);
+                    seq_ms += r.kernel_ms as f64;
+                    let mut want = r.words;
+                    want.sort_unstable();
+                    assert_eq!(
+                        bat.per_hole[h], want,
+                        "BATCHED SCAN PARITY MISMATCH A({n},{d},{w}) B={b} k={k} hole={h}: batch={} seq={}",
+                        bat.per_hole[h].len(),
+                        want.len()
+                    );
+                }
+            }
+        }
+        // Overflow must be reported (never truncated), and one regrow must restore exact results.
+        let holes: Vec<Vec<usize>> = (0..8).map(|h| vec![h, h + 8, h + 16, h + 24]).collect();
+        let truth = scanner.scan_batch(&code, &holes).unwrap_or_else(|e| die(e));
+        assert!(!truth.overflowed);
+        let pairs = truth.total_pairs;
+        if pairs > 2 {
+            let mut small = GpuScanner::new(p, pairs / 2).unwrap_or_else(|e| die(e));
+            let ovf = small.scan_batch(&code, &holes).unwrap_or_else(|e| die(e));
+            assert!(ovf.overflowed, "batched overflow not reported");
+            assert_eq!(ovf.total_pairs, pairs, "batched overflow total mismatch");
+            assert!(ovf.per_hole.iter().all(|v| v.is_empty()), "overflowed batch returned partial lists");
+            let (reg, n_reg) = small.scan_batch_regrow(&code, &holes, 262_144).unwrap_or_else(|e| die(e));
+            assert_eq!(n_reg, 1);
+            assert!(!reg.overflowed);
+            assert_eq!(reg.per_hole, truth.per_hole, "regrown batched scan mismatch");
+        }
+        println!(
+            "PASS batched multi-hole scan parity A({n},{d},{w}) M={}: B in {{1,4,16,32}} x k in {{4,12,16}} == sequential single-hole scans, overflow+regrow exact (batch {bat_ms:.1} ms vs sequential {seq_ms:.1} ms)",
+            code.len()
+        );
+    }
 }
 
 fn cmd_parity(args: &[String]) {
@@ -387,6 +469,9 @@ fn cmd_parity(args: &[String]) {
     } else {
         eprintln!("WARN: {} not found, skipped A(32,12,15) tile-sample parity", seed32.display());
     }
+
+    // A1: batched multi-hole scan vs B sequential single-hole scans (sorted per-hole sets).
+    parity_scan_batch();
     println!("ALL ZERO-TRUST PARITY TESTS PASSED (100% BIT-EXACT).");
 }
 
@@ -590,6 +675,7 @@ fn cmd_dr_bench(args: &[String]) {
     let mut dip_max = 0usize;
     let mut dip_stall = 40u64;
     let mut dip_recover_budget = 250u64;
+    let mut batch_holes = 16usize;
     let mut report_sec = 60u64;
     let mut checkpoint_path: Option<PathBuf> = None;
     let mut checkpoint_sec = 300u64;
@@ -627,6 +713,7 @@ fn cmd_dr_bench(args: &[String]) {
             "--dip-max" => { dip_max = args[i + 1].parse().unwrap(); i += 2; }
             "--dip-stall" => { dip_stall = args[i + 1].parse().unwrap(); i += 2; }
             "--dip-recover" => { dip_recover_budget = args[i + 1].parse().unwrap(); i += 2; }
+            "--batch-holes" => { batch_holes = args[i + 1].parse().unwrap_or_else(|e| die(e)); i += 2; }
             "--report-sec" => { report_sec = args[i + 1].parse().unwrap(); i += 2; }
             "--checkpoint" => { checkpoint_path = Some(PathBuf::from(&args[i + 1])); i += 2; }
             "--checkpoint-sec" => { checkpoint_sec = args[i + 1].parse().unwrap(); i += 2; }
@@ -638,6 +725,9 @@ fn cmd_dr_bench(args: &[String]) {
     }
     if label.is_empty() {
         label = format!("a{n}_{d}_{w}");
+    }
+    if !(1..=32).contains(&batch_holes) {
+        die(format!("--batch-holes {batch_holes} out of range 1..=32"));
     }
     let p = CwcParams::new(n, d, w).unwrap_or_else(|e| die(e));
     let start_code = load_seed(&seed_file, p).unwrap_or_else(|e| die(e));
@@ -667,6 +757,7 @@ fn cmd_dr_bench(args: &[String]) {
         dip_max,
         dip_stall,
         dip_recover_budget,
+        batch_holes,
         report_sec,
         checkpoint_path,
         checkpoint_sec,
@@ -678,7 +769,7 @@ fn cmd_dr_bench(args: &[String]) {
         argv: std::env::args().collect(),
     };
     eprintln!(
-        "Starting dr-bench {label}: A({n},{d},{w}) start_M={} k={:?} surgical={surgical} prefer_escape={prefer_escape} dip_max={dip_max} max_scan_cap={max_scan_cap} max_bbmc_cands={max_bbmc_cands} islands={islands} workers={workers} seconds={seconds:.1}",
+        "Starting dr-bench {label}: A({n},{d},{w}) start_M={} k={:?} surgical={surgical} prefer_escape={prefer_escape} dip_max={dip_max} batch_holes={batch_holes} max_scan_cap={max_scan_cap} max_bbmc_cands={max_bbmc_cands} islands={islands} workers={workers} seconds={seconds:.1}",
         start_code.len(),
         k_choices
     );
@@ -699,7 +790,7 @@ fn cmd_dr_bench(args: &[String]) {
     let dhist_s = dist_hist_json(&st.dist_hist);
 
     println!(
-        "{{\"label\":\"{}\",\"n\":{n},\"d\":{d},\"w\":{w},\"start_size\":{},\"best_size\":{},\"upgrades\":{},\"elapsed_sec\":{:.2},\"total_holes\":{},\"holes_per_min\":{:.1},\"overflow_holes\":{},\"too_large_holes\":{},\"scan_regrows\":{},\"overflow_skip_pct\":{:.3},\"too_large_skip_pct\":{:.3},\"timeout_pct\":{:.3},\"valid_run\":{},\"bbmc_timeouts\":{},\"novel_k_moves\":{},\"novel_k_rate_pct\":{:.2},\"escape_accepts\":{},\"escape_rejects_in_hull\":{},\"rejected_cycle_moves\":{},\"dip_entries\":{},\"dip_recoveries\":{},\"unique_states_visited\":{},\"init_core_size\":{},\"max_seed_drift\":{},\"max_core_drift_valid\":{},\"max_core_drift_any\":{},\"max_out_of_hull_valid\":{},\"max_out_of_hull_any\":{},\"final_out_of_hull\":{},\"hull_dim\":{},\"linear_rank\":{},\"final_non_mod4_pairs\":{},\"final_dist_hist\":{},\"final_mean_drift\":{:.2},\"gpu_p50_ms\":{:.3},\"gpu_p95_ms\":{:.3},\"cpu_p50_ms\":{:.3},\"cpu_p95_ms\":{:.3},\"cand_p50\":{},\"cand_p95\":{},\"final_best_path\":{},\"record_paths\":{:?}}}",
+        "{{\"label\":\"{}\",\"n\":{n},\"d\":{d},\"w\":{w},\"start_size\":{},\"best_size\":{},\"upgrades\":{},\"elapsed_sec\":{:.2},\"batch_holes\":{batch_holes},\"total_holes\":{},\"holes_per_min\":{:.1},\"overflow_holes\":{},\"too_large_holes\":{},\"scan_regrows\":{},\"overflow_skip_pct\":{:.3},\"too_large_skip_pct\":{:.3},\"timeout_pct\":{:.3},\"valid_run\":{},\"bbmc_timeouts\":{},\"novel_k_moves\":{},\"novel_k_rate_pct\":{:.2},\"escape_accepts\":{},\"escape_rejects_in_hull\":{},\"rejected_cycle_moves\":{},\"dip_entries\":{},\"dip_recoveries\":{},\"unique_states_visited\":{},\"init_core_size\":{},\"max_seed_drift\":{},\"max_core_drift_valid\":{},\"max_core_drift_any\":{},\"max_out_of_hull_valid\":{},\"max_out_of_hull_any\":{},\"final_out_of_hull\":{},\"hull_dim\":{},\"linear_rank\":{},\"final_non_mod4_pairs\":{},\"final_dist_hist\":{},\"final_mean_drift\":{:.2},\"gpu_p50_ms\":{:.3},\"gpu_p95_ms\":{:.3},\"cpu_p50_ms\":{:.3},\"cpu_p95_ms\":{:.3},\"cand_p50\":{},\"cand_p95\":{},\"final_best_path\":{},\"record_paths\":{:?}}}",
         label,
         s.start_size,
         s.best_size,
@@ -1278,6 +1369,7 @@ fn cmd_mode_b(args: &[String]) {
     let mut bbmc_time_ms = 50u64;
     let mut seed = 42u64;
     let mut force_pow = 0u32;
+    let mut block_threads = 0u32;
     let mut init_mode = String::from("mixed");
     let mut out_dir = PathBuf::from("work/phase2");
     let mut records_dir = PathBuf::from("work/records");
@@ -1322,6 +1414,15 @@ fn cmd_mode_b(args: &[String]) {
             "--bbmc-ms" => { bbmc_time_ms = args[i + 1].parse().unwrap(); i += 2; }
             "--seed" => { seed = args[i + 1].parse().unwrap(); i += 2; }
             "--force-pow" => { force_pow = args[i + 1].parse().unwrap(); i += 2; }
+            "--block-threads" => {
+                block_threads = match args[i + 1].as_str() {
+                    "auto" => 0,
+                    "128" => 128,
+                    "256" => 256,
+                    other => die(format!("--block-threads {other}: expected auto, 128 or 256")),
+                };
+                i += 2;
+            }
             "--init-mode" => { init_mode = args[i + 1].clone(); i += 2; }
             "--out-dir" => { out_dir = PathBuf::from(&args[i + 1]); i += 2; }
             "--records-dir" => { records_dir = PathBuf::from(&args[i + 1]); i += 2; }
@@ -1389,6 +1490,7 @@ fn cmd_mode_b(args: &[String]) {
         pt_rungs,
         init_mode,
         force_pow,
+        block_threads,
         report_sec,
         checkpoint_path,
         checkpoint_sec,

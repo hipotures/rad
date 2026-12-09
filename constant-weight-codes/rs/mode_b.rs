@@ -78,6 +78,7 @@ unsafe extern "C" {
         out_handle: *mut *mut c_void,
     ) -> i32;
     fn cwc_modeb_step_async(handle: *mut c_void, n_steps: i32) -> i32;
+    fn cwc_modeb_set_block_threads(handle: *mut c_void, block_threads: i32) -> i32;
     fn cwc_modeb_step_wait(
         handle: *mut c_void,
         host_meta_out: *mut ModeBIslandMeta,
@@ -189,6 +190,15 @@ impl ModeBGpu {
             m,
             n_islands,
         })
+    }
+
+    /// B5: select the 128- or 256-thread main-kernel instantiation (bit-identical trajectories).
+    pub fn set_block_threads(&self, block_threads: u32) -> Result<(), String> {
+        let rc = unsafe { cwc_modeb_set_block_threads(self.h, block_threads as i32) };
+        if rc != 0 {
+            return Err(last_err());
+        }
+        Ok(())
     }
 
     pub fn step(&self, n_steps: usize) -> Result<(Vec<ModeBIslandMeta>, u32, f32), String> {
@@ -821,86 +831,118 @@ pub fn run_mode_b_parity(p: CwcParams, seed_code: &[u32]) -> Result<(), String> 
         });
     }
 
+    // B5: run the 256-thread and the 128-thread kernel from the same initial state; both must
+    // match the CPU recomputation AND each other bit-for-bit (codes, best codes, tabu state,
+    // PAWS weights, RNG/meta) after every round.
     let gpu = ModeBGpu::new(p, m, &init_codes, &init_meta)?;
+    gpu.set_block_threads(256)?;
+    let gpu128 = ModeBGpu::new(p, m, &init_codes, &init_meta)?;
+    gpu128.set_block_threads(128)?;
     let mut total_ms = 0f32;
     for round in 0..3 {
-        let (last_meta, _any_zero, ms) = gpu.step(1000)?;
-        total_ms += ms;
-        for isl in 0..n_islands {
-            let (code, ce, cd) = gpu.get_island_full(isl, false)?;
-            assert_no_duplicates(&code, &format!("parity_cur round={round} isl={isl}"))?;
-            let (ref_e, ref_cw, ref_ce, ref_cd) =
-                cpu_recompute_energy(p, &code, last_meta[isl].strict_pow);
-            let ref_soft = cpu_soft_energy(p, &code, last_meta[isl].strict_pow, last_meta[isl].margin_w);
-            if last_meta[isl].cur_strict_e != ref_e
-                || last_meta[isl].cur_conf_words != ref_cw
-                || last_meta[isl].cur_soft_e != ref_soft
-                || ce != ref_ce
-                || cd != ref_cd
-            {
-                return Err(format!(
-                    "MODE B PARITY MISMATCH round={round} isl={isl} pow={} margin={:#x}: gpu(E={}, soft={}, cw={}) vs cpu(E={}, soft={}, cw={})",
-                    last_meta[isl].strict_pow,
-                    last_meta[isl].margin_w,
-                    last_meta[isl].cur_strict_e,
-                    last_meta[isl].cur_soft_e,
-                    last_meta[isl].cur_conf_words,
-                    ref_e,
-                    ref_soft,
-                    ref_cw
-                ));
+        for (bt, g) in [(256u32, &gpu), (128u32, &gpu128)] {
+            let (last_meta, _any_zero, ms) = g.step(1000)?;
+            total_ms += ms;
+            for isl in 0..n_islands {
+                let (code, ce, cd) = g.get_island_full(isl, false)?;
+                assert_no_duplicates(&code, &format!("parity_cur bt={bt} round={round} isl={isl}"))?;
+                let (ref_e, ref_cw, ref_ce, ref_cd) =
+                    cpu_recompute_energy(p, &code, last_meta[isl].strict_pow);
+                let ref_soft = cpu_soft_energy(p, &code, last_meta[isl].strict_pow, last_meta[isl].margin_w);
+                if last_meta[isl].cur_strict_e != ref_e
+                    || last_meta[isl].cur_conf_words != ref_cw
+                    || last_meta[isl].cur_soft_e != ref_soft
+                    || ce != ref_ce
+                    || cd != ref_cd
+                {
+                    return Err(format!(
+                        "MODE B PARITY MISMATCH bt={bt} round={round} isl={isl} pow={} margin={:#x}: gpu(E={}, soft={}, cw={}) vs cpu(E={}, soft={}, cw={})",
+                        last_meta[isl].strict_pow,
+                        last_meta[isl].margin_w,
+                        last_meta[isl].cur_strict_e,
+                        last_meta[isl].cur_soft_e,
+                        last_meta[isl].cur_conf_words,
+                        ref_e,
+                        ref_soft,
+                        ref_cw
+                    ));
+                }
+                let best_code = g.get_island_code(isl, true)?;
+                assert_no_duplicates(&best_code, &format!("parity_best bt={bt} round={round} isl={isl}"))?;
+                let (best_ref_e, best_ref_cw, _, _) =
+                    cpu_recompute_energy(p, &best_code, last_meta[isl].strict_pow);
+                if last_meta[isl].best_strict_e != best_ref_e
+                    || last_meta[isl].best_conf_words != best_ref_cw
+                {
+                    return Err(format!(
+                        "MODE B BEST-SNAPSHOT MISMATCH bt={bt} round={round} isl={isl}: gpu(E={}, cw={}) vs cpu(E={}, cw={})",
+                        last_meta[isl].best_strict_e,
+                        last_meta[isl].best_conf_words,
+                        best_ref_e,
+                        best_ref_cw
+                    ));
+                }
             }
-            let best_code = gpu.get_island_code(isl, true)?;
-            assert_no_duplicates(&best_code, &format!("parity_best round={round} isl={isl}"))?;
-            let (best_ref_e, best_ref_cw, _, _) =
-                cpu_recompute_energy(p, &best_code, last_meta[isl].strict_pow);
-            if last_meta[isl].best_strict_e != best_ref_e
-                || last_meta[isl].best_conf_words != best_ref_cw
-            {
-                return Err(format!(
-                    "MODE B BEST-SNAPSHOT MISMATCH round={round} isl={isl}: gpu(E={}, cw={}) vs cpu(E={}, cw={})",
-                    last_meta[isl].best_strict_e,
-                    last_meta[isl].best_conf_words,
-                    best_ref_e,
-                    best_ref_cw
-                ));
-            }
+        }
+        if !same_modeb_state(&gpu, &gpu128)? {
+            return Err(format!("MODE B 128 vs 256 BLOCK-THREADS TRAJECTORY MISMATCH after round {round}"));
         }
     }
     // Part 6 zero-trust bit-exact checkpoint/resume parity:
-    // Run 500 uninterrupted steps on `gpu` vs dump -> restore into fresh `gpu_resumed` -> 500 steps.
+    // Run 500 uninterrupted steps on `gpu` (256 threads) vs dump -> restore into fresh
+    // `gpu_resumed` running the 128-thread kernel -> 500 steps (resume + cross-block-size check).
     let (d_codes, d_best, d_rings, d_wtabu, d_meta) = gpu.dump_state()?;
     let d_wt = gpu.dump_word_wt()?;
     if !d_wt.iter().any(|&x| x > 1) {
         return Err("MODE B PARITY: PAWS islands never raised a word weight (L-6 coverage)".into());
     }
     let gpu_resumed = ModeBGpu::new(p, m, &d_codes, &d_meta)?;
+    gpu_resumed.set_block_threads(128)?;
     gpu_resumed.restore_state(&d_codes, &d_best, &d_rings, &d_wtabu, &d_meta)?;
     gpu_resumed.restore_word_wt(&d_wt)?;
     let _ = gpu.step(500)?;
     let _ = gpu_resumed.step(500)?;
-    let (c1, b1, r1, w1, m1) = gpu.dump_state()?;
-    let (c2, b2, r2, w2, m2) = gpu_resumed.dump_state()?;
-    if c1 != c2 || b1 != b2 || r1 != r2 || w1 != w2 || gpu.dump_word_wt()? != gpu_resumed.dump_word_wt()? {
-        return Err("MODE B BIT-EXACT CHECKPOINT/RESUME MISMATCH in codes/tabus/PAWS weights".into());
-    }
-    for isl in 0..n_islands {
-        if m1[isl].rng_state != m2[isl].rng_state
-            || m1[isl].step != m2[isl].step
-            || m1[isl].cur_strict_e != m2[isl].cur_strict_e
-            || m1[isl].cur_soft_e != m2[isl].cur_soft_e
-            || m1[isl].best_strict_e != m2[isl].best_strict_e
-            || m1[isl].stall != m2[isl].stall
-            || m1[isl].ring_pos != m2[isl].ring_pos
-        {
-            return Err(format!("MODE B BIT-EXACT CHECKPOINT/RESUME MISMATCH in meta isl={isl}"));
-        }
+    if !same_modeb_state(&gpu, &gpu_resumed)? {
+        return Err("MODE B BIT-EXACT CHECKPOINT/RESUME MISMATCH (256 -> resume on 128 threads)".into());
     }
     println!(
-        "PASS Mode B zero-trust parity A({},{},{}) M={m}: Step-B per-swap+dup-ban+bitmask-tabu, 32x3000 Step-C (strict+soft energy, incl. PAWS islands) & bit-exact GPU resume (incl. PAWS weights) 100% exact, 0 duplicates ({total_ms:.2} ms)",
+        "PASS Mode B zero-trust parity A({},{},{}) M={m}: Step-B per-swap+dup-ban+bitmask-tabu, 32x3000 Step-C (strict+soft energy, incl. PAWS islands) on 256- AND 128-thread kernels (bit-identical trajectories) & bit-exact GPU resume 256->128 (incl. PAWS weights) 100% exact, 0 duplicates ({total_ms:.2} ms)",
         p.n, p.d, p.w
     );
     Ok(())
+}
+
+/// B5: `auto` threshold for the 128-thread Mode B kernel. RTX 4090 calibration (5 s/point,
+/// 768 islands, OPTIMIZATION_RESEARCH.md Phase B): 128 threads won at M = 73/113/156/177
+/// (+16/+8/+3.4/+1.0..1.7 %) and lost at M = 244/407/442/647 (-5.5/-10/-8/-7 %), tie at 310.
+pub const AUTO_BLOCK128_MAX_M: usize = 200;
+
+/// B5: `--block-threads auto` policy: 128 threads for M <= AUTO_BLOCK128_MAX_M, else 256.
+pub fn auto_block_threads(m: usize) -> u32 {
+    if m <= AUTO_BLOCK128_MAX_M { 128 } else { 256 }
+}
+
+/// True when two Mode B handles hold bit-identical state (codes, best codes, tabu rings, word
+/// tenures, PAWS weights and all trajectory-relevant meta fields).
+#[cfg(feature = "gpu")]
+fn same_modeb_state(a: &ModeBGpu, b: &ModeBGpu) -> Result<bool, String> {
+    let (c1, b1, r1, w1, m1) = a.dump_state()?;
+    let (c2, b2, r2, w2, m2) = b.dump_state()?;
+    if c1 != c2 || b1 != b2 || r1 != r2 || w1 != w2 || a.dump_word_wt()? != b.dump_word_wt()? {
+        return Ok(false);
+    }
+    Ok(m1.iter().zip(&m2).all(|(x, y)| {
+        x.rng_state == y.rng_state
+            && x.step == y.step
+            && x.cur_strict_e == y.cur_strict_e
+            && x.cur_soft_e == y.cur_soft_e
+            && x.cur_conf_words == y.cur_conf_words
+            && x.best_strict_e == y.best_strict_e
+            && x.best_conf_words == y.best_conf_words
+            && x.stall == y.stall
+            && x.reheat_left == y.reheat_left
+            && x.ring_pos == y.ring_pos
+    }))
 }
 
 /// Coherent snapshot metrics from a SINGLE actual Mode B state (fixes M2 independent-minima bug).
@@ -1011,6 +1053,8 @@ pub struct ModeBCampaignConfig {
     /// Initialization mix (H5: NO frozen seed+1 cohort!): "mixed", "melt", "lifted", "random".
     pub init_mode: String,
     pub force_pow: u32,
+    /// B5: Mode B kernel block size: 0 = auto (by M, see `auto_block_threads`), 128 or 256.
+    pub block_threads: u32,
     /// Periodic heartbeat interval in seconds (default 60; 0 disables periodic lines).
     pub report_sec: u64,
     /// Optional path to write atomic self-verifying checkpoints.
@@ -1541,6 +1585,12 @@ pub fn run_mode_b_campaign(
     }
 
     let modeb = ModeBGpu::new(p, target_m, &init_codes, &init_meta)?;
+    let block_threads = if cfg.block_threads == 0 {
+        auto_block_threads(target_m)
+    } else {
+        cfg.block_threads
+    };
+    modeb.set_block_threads(block_threads)?;
     let mut pt_scale = [1.0f64; 4];
     let mut resumed_pt_phase = 0usize;
     if let Some(ref ck) = loaded_ckpt {

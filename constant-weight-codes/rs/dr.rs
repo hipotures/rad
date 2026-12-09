@@ -10,7 +10,7 @@ use crate::code::{
     dist_hist_json, save_canonical_hex, seed_drift, verify_code,
 };
 use crate::gpu::{GpuScanner, Reservoir};
-use crate::maxclique::solve_hole_repair_budgeted;
+use crate::maxclique::{CliqueResult, solve_hole_repair_budgeted};
 use crate::telemetry::{
     HeartbeatTimer, RunEndSummary, RunMeta, RunTelemetryWriter, comb_u64, emit_end_summary,
     emit_hull_escape, emit_new_record, emit_stderr_line, fmt_budget, fmt_commas, stop_flag,
@@ -18,7 +18,7 @@ use crate::telemetry::{
 };
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -696,6 +696,9 @@ pub struct DrConfig {
     pub dip_stall: u64,
     /// Max re-augmentation holes at M - Delta before resetting a dipped island.
     pub dip_recover_budget: u64,
+    /// A1: holes generated per island step and scanned in one batched GPU launch (1..=32).
+    /// 1 = the original single-hole path (unchanged code path, single-hole scan kernel).
+    pub batch_holes: usize,
     /// Periodic heartbeat interval in seconds (default 60; 0 disables periodic lines).
     pub report_sec: u64,
     /// Optional path to write atomic self-verifying checkpoints.
@@ -795,6 +798,396 @@ struct WorkItem {
     gpu_ms: f32,
     is_dip_attempt: bool,
     dip_ban_words: Vec<u32>,
+    /// A1 batched D&R: (shared batch context, slot of this hole). None = single-hole path.
+    batch: Option<(Arc<BatchCtx>, usize)>,
+}
+
+/// One alternative k-clique of a batched hole, pre-scored by the worker outside the pool lock.
+struct AltCand {
+    alt_idx: usize,
+    novelty: usize,
+    new_ooh: usize,
+    hash: u64,
+}
+
+/// BBMC outcome of one hole of an A1 batch.
+struct HoleOutcome {
+    kind: DestroyKind,
+    rem_code: Vec<u32>,
+    hole_words: Vec<u32>,
+    n_cands: u32,
+    res: CliqueResult,
+    upgrade_ooh: usize,
+    alts: Vec<AltCand>,
+}
+
+/// Shared state of one A1 batch (all holes come from the same island code). The worker that
+/// completes the last hole applies the batch to the pool and releases the island.
+struct BatchCtx {
+    island: usize,
+    gpu_ms_per_hole: f32,
+    remaining: AtomicUsize,
+    outcomes: Mutex<Vec<Option<HoleOutcome>>>,
+}
+
+/// Worker-side constants needed to apply D&R moves to the shared pool.
+struct ApplyCtx {
+    params: CwcParams,
+    prefer_escape: bool,
+    shell_decay: u64,
+    records_dir: PathBuf,
+    label: String,
+}
+
+/// Apply a strict size upgrade (`rem_code` + `up_clique`) to `island`, including record emission
+/// and M7 post-dip escape rules. Returns false when the move is rejected by --prefer-escape.
+/// Shared verbatim by the single-hole (legacy) and batched (A1) D&R paths.
+fn apply_upgrade(
+    pool: &mut SharedPool,
+    ctx: &ApplyCtx,
+    island: usize,
+    rem_code: &[u32],
+    up_clique: &[u32],
+) -> bool {
+    let params = ctx.params;
+    let prefer_escape = ctx.prefer_escape;
+    let records_dir = &ctx.records_dir;
+    let label = &ctx.label;
+    let mut new_code = rem_code.to_vec();
+    new_code.extend_from_slice(up_clique);
+    new_code.sort_unstable();
+    if let Err(e) = verify_code(params, &new_code) {
+        eprintln!("BUG: invalid upgrade code produced: {e}");
+        std::process::exit(3);
+    }
+    let h = canonical_code_hash(&new_code);
+    let drift = seed_drift(&new_code, &pool.seed_set);
+    let cdrift = core_drift(&new_code, &pool.core_set);
+    let ooh = pool.hull.out_of_hull_count(&new_code);
+    if cdrift > pool.summary.max_core_drift_any {
+        pool.summary.max_core_drift_any = cdrift;
+    }
+    if ooh > pool.summary.max_out_of_hull_any {
+        pool.summary.max_out_of_hull_any = ooh;
+    }
+    let new_sz = new_code.len();
+    let was_dipped = pool.islands[island].code.len() < pool.best_size;
+    let pre_dip_ooh = pool.islands[island].pre_dip_ooh;
+    // M7: Under --prefer-escape, reject a post-dip recovery to best_size if it
+    // silently drops out_of_hull below the island's pre-dip level (never block M+1!).
+    let rec_escape_ok = !prefer_escape
+        || !was_dipped
+        || new_sz > pool.best_size
+        || (new_sz == pool.best_size && ooh >= pre_dip_ooh)
+        || (new_sz < pool.best_size && ooh >= pre_dip_ooh);
+    if rec_escape_ok {
+        pool.visited.insert(h);
+        pool.islands[island].code = new_code.clone();
+        pool.islands[island].step += 1;
+        if new_sz >= pool.best_size {
+            if was_dipped {
+                pool.summary.dip_recoveries += 1;
+                pool.islands[island].dip_budget_left = 0;
+                pool.islands[island].pre_dip_ooh = ooh;
+            }
+            if drift > pool.summary.max_seed_drift {
+                pool.summary.max_seed_drift = drift;
+            }
+            if cdrift > pool.summary.max_core_drift_valid {
+                pool.summary.max_core_drift_valid = cdrift;
+            }
+            if ooh > pool.summary.max_out_of_hull_valid {
+                pool.summary.max_out_of_hull_valid = ooh;
+                let nm4 = analyze_structure(&new_code, &pool.hull).non_mod4_pairs;
+                emit_hull_escape(new_code.len(), ooh, nm4, drift);
+                pool.pending_events.push((
+                    "HULL_ESCAPE".into(),
+                    format!("D&R upgrade valid M={} out_of_hull={ooh} non_mod4={nm4} drift={drift}", new_code.len()),
+                    format!("\"m\":{},\"out_of_hull\":{ooh},\"non_mod4\":{nm4},\"drift\":{drift}", new_code.len()),
+                ));
+            }
+            let cand_key = if prefer_escape {
+                (ooh, 0u64, cdrift)
+            } else {
+                (0usize, 0u64, cdrift)
+            };
+            if new_sz == pool.best_size && cand_key > pool.best_drifted_key {
+                pool.best_drifted_key = cand_key;
+                pool.best_drifted_code = new_code.clone();
+            }
+        } else if was_dipped {
+            pool.islands[island].dip_budget_left += 100;
+        }
+
+        if new_sz > pool.best_size {
+            pool.summary.upgrades += 1;
+            pool.best_size = new_sz;
+            pool.best_code = new_code.clone();
+            pool.best_drifted_code = new_code.clone();
+            pool.best_drifted_key = if prefer_escape {
+                (ooh, 0u64, cdrift)
+            } else {
+                (0usize, 0u64, cdrift)
+            };
+            let fname = format!("{label}_M{new_sz}_{h:016x}.hex");
+            let rec_path = records_dir.join(fname);
+            if let Err(e) = save_canonical_hex(&rec_path, params, &new_code) {
+                eprintln!("ERROR: failed to save record {}: {e}", rec_path.display());
+            } else {
+                let base_m = pool.summary.start_size;
+                emit_new_record(new_sz, base_m, &rec_path);
+                pool.pending_events.push((
+                    "NEW_RECORD".into(),
+                    format!("D&R record M={new_sz} saved to {}", rec_path.display()),
+                    format!("\"m\":{new_sz},\"base_m\":{base_m}"),
+                ));
+                pool.summary.record_paths.push(rec_path);
+            }
+            for isl in &mut pool.islands {
+                if !isl.busy && isl.code.len() < new_sz {
+                    isl.code = new_code.clone();
+                    isl.dip_budget_left = 0;
+                    isl.pre_dip_ooh = ooh;
+                }
+            }
+        }
+        true
+    } else {
+        pool.summary.escape_rejects_in_hull += 1;
+        false
+    }
+}
+
+/// Try to apply one k<->k macro-flip (`rem_code` + `clq`) to `island`. Returns None when the
+/// resulting state was already visited (cycle), otherwise Some(core/escape progress). With
+/// `credit_policy` the per-policy novel/escape hit counters are credited here (single-hole
+/// path); the batched path credits every hole of the batch separately.
+/// Shared verbatim by the single-hole (legacy) and batched (A1) D&R paths.
+#[allow(clippy::too_many_arguments)]
+fn apply_alt_move(
+    pool: &mut SharedPool,
+    ctx: &ApplyCtx,
+    island: usize,
+    rem_code: &[u32],
+    hole_words: &[u32],
+    clq: &[u32],
+    kind: DestroyKind,
+    cur_ooh: usize,
+    gstep: u64,
+    credit_policy: bool,
+) -> Option<bool> {
+    let params = ctx.params;
+    let prefer_escape = ctx.prefer_escape;
+    let shell_decay = ctx.shell_decay;
+    let mut progress = false;
+    let mut new_code = rem_code.to_vec();
+    new_code.extend_from_slice(clq);
+    new_code.sort_unstable();
+    let h = canonical_code_hash(&new_code);
+    if pool.visited.contains(&h) {
+        pool.summary.rejected_cycle_moves += 1;
+        return None;
+    }
+    if let Err(e) = verify_code(params, &new_code) {
+        eprintln!("BUG: invalid k<->k macro-flip produced: {e}");
+        std::process::exit(3);
+    }
+    pool.visited.insert(h);
+    // M7: Record dropped words with decaying expiry instead of permanent lock!
+    let clq_set: HashSet<u32> = clq.iter().copied().collect();
+    for &hw in hole_words {
+        if !clq_set.contains(&hw) {
+            pool.rattled_until.insert(hw, gstep + shell_decay);
+        }
+    }
+    if gstep % 64 == 0 {
+        pool.rattled_until.retain(|_, exp| *exp > gstep);
+    }
+    let drift = seed_drift(&new_code, &pool.seed_set);
+    let cdrift = core_drift(&new_code, &pool.core_set);
+    let ooh = pool.hull.out_of_hull_count(&new_code);
+    if cdrift > pool.summary.max_core_drift_any {
+        pool.summary.max_core_drift_any = cdrift;
+    }
+    if ooh > pool.summary.max_out_of_hull_any {
+        pool.summary.max_out_of_hull_any = ooh;
+    }
+    if ooh > cur_ooh {
+        pool.summary.escape_accepts += 1;
+        if credit_policy {
+            pool.policy_escape_hits[kind.index()] += 1;
+        }
+    }
+    if new_code.len() >= pool.best_size {
+        if drift > pool.summary.max_seed_drift {
+            pool.summary.max_seed_drift = drift;
+        }
+        if cdrift > pool.summary.max_core_drift_valid {
+            pool.summary.max_core_drift_valid = cdrift;
+        }
+        if ooh > pool.summary.max_out_of_hull_valid {
+            pool.summary.max_out_of_hull_valid = ooh;
+            let nm4 = analyze_structure(&new_code, &pool.hull).non_mod4_pairs;
+            emit_hull_escape(new_code.len(), ooh, nm4, drift);
+            pool.pending_events.push((
+                "HULL_ESCAPE".into(),
+                format!("D&R macro-flip valid M={} out_of_hull={ooh} non_mod4={nm4} drift={drift}", new_code.len()),
+                format!("\"m\":{},\"out_of_hull\":{ooh},\"non_mod4\":{nm4},\"drift\":{drift}", new_code.len()),
+            ));
+        }
+        let cand_key = if prefer_escape {
+            (ooh, 0u64, cdrift)
+        } else {
+            (0usize, 0u64, cdrift)
+        };
+        if new_code.len() == pool.best_size && cand_key > pool.best_drifted_key {
+            pool.best_drifted_key = cand_key;
+            pool.best_drifted_code = new_code.clone();
+        }
+    }
+    if ooh > cur_ooh || cdrift > pool.islands[island].best_core_drift_seen {
+        pool.islands[island].best_core_drift_seen =
+            pool.islands[island].best_core_drift_seen.max(cdrift);
+        pool.islands[island].core_stall = 0;
+        progress = true;
+    }
+    pool.islands[island].code = new_code;
+    pool.islands[island].step += 1;
+    pool.summary.novel_k_moves += 1;
+    if credit_policy {
+        pool.policy_hits[kind.index()] += 1;
+    }
+    Some(progress)
+}
+
+/// A1: apply a completed batch of holes from one island.
+/// - Accounting is per hole (total/too_large holes, policy tries, GPU/CPU/candidate samples,
+///   BBMC timeouts, global_step), and every hole is credited its own policy hit / escape hit when
+///   it produced at least one novel, escape-admissible alternative, so the adaptive-policy yields
+///   and its exploration floor stay per-hole statistics.
+/// - Move selection: a strict size upgrade wins (highest out-of-hull first, M7 rules applied by
+///   `apply_upgrade`); otherwise the best novel replacement across the batch (prefer-escape:
+///   highest out-of-hull then novelty; else novelty with the top 4 shuffled, as in the
+///   single-hole path) is applied through `apply_alt_move`.
+/// - Stall / dip-recovery budgets advance by the number of completed holes.
+fn apply_batch(
+    pool: &mut SharedPool,
+    ctx: &ApplyCtx,
+    island: usize,
+    gpu_ms_per_hole: f32,
+    outs: &[HoleOutcome],
+    rng: &mut Rng,
+) {
+    let prefer_escape = ctx.prefer_escape;
+    let cur_ooh = pool.hull.out_of_hull_count(&pool.islands[island].code);
+    let mut n_done = 0u64;
+    let mut live: Vec<usize> = Vec::with_capacity(outs.len());
+    for (oi, o) in outs.iter().enumerate() {
+        if o.res.skipped_too_large {
+            pool.summary.too_large_holes += 1;
+            pool.summary.gpu_ms_samples.push(gpu_ms_per_hole);
+            continue;
+        }
+        n_done += 1;
+        live.push(oi);
+        pool.global_step += 1;
+        pool.summary.total_holes += 1;
+        pool.policy_tries[o.kind.index()] += 1;
+        pool.summary.gpu_ms_samples.push(gpu_ms_per_hole);
+        pool.summary.cpu_ms_samples.push(o.res.elapsed_ms);
+        pool.summary.cand_sizes.push(o.n_cands);
+        if o.res.timed_out {
+            pool.summary.bbmc_timeouts += 1;
+        }
+        let mut hit = false;
+        let mut esc = false;
+        for a in &o.alts {
+            if (prefer_escape && a.new_ooh < cur_ooh) || pool.visited.contains(&a.hash) {
+                continue;
+            }
+            hit = true;
+            if a.new_ooh > cur_ooh {
+                esc = true;
+                break;
+            }
+        }
+        if hit {
+            pool.policy_hits[o.kind.index()] += 1;
+        }
+        if esc {
+            pool.policy_escape_hits[o.kind.index()] += 1;
+        }
+    }
+    if n_done == 0 {
+        return;
+    }
+
+    // 1. Strict size upgrades first.
+    let mut ups: Vec<usize> = live.iter().copied().filter(|&oi| outs[oi].res.upgrade.is_some()).collect();
+    ups.sort_by_key(|&oi| std::cmp::Reverse(outs[oi].upgrade_ooh));
+    let mut upgraded = false;
+    for &oi in &ups {
+        let o = &outs[oi];
+        if apply_upgrade(pool, ctx, island, &o.rem_code, o.res.upgrade.as_deref().unwrap_or(&[])) {
+            upgraded = true;
+            break;
+        }
+    }
+
+    // 2. Otherwise the best novel k<->k replacement across the batch.
+    let mut progress = false;
+    if !upgraded {
+        let mut cands: Vec<(usize, usize, usize, usize)> = Vec::new(); // (new_ooh, novelty, outcome, alt)
+        for &oi in &live {
+            for a in &outs[oi].alts {
+                if prefer_escape && a.new_ooh < cur_ooh {
+                    pool.summary.escape_rejects_in_hull += 1;
+                    continue;
+                }
+                cands.push((a.new_ooh, a.novelty, oi, a.alt_idx));
+            }
+        }
+        if prefer_escape {
+            cands.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+        } else {
+            cands.sort_by(|a, b| b.1.cmp(&a.1));
+            if cands.len() > 1 {
+                let top = cands.len().min(4);
+                rng.shuffle(&mut cands[..top]);
+            }
+        }
+        let gstep = pool.global_step;
+        for &(_, _, oi, ai) in &cands {
+            let o = &outs[oi];
+            let clq = &o.res.alt_cliques[ai].1;
+            if let Some(p) = apply_alt_move(
+                pool, ctx, island, &o.rem_code, &o.hole_words, clq, o.kind, cur_ooh, gstep, false,
+            ) {
+                progress = p;
+                break;
+            }
+        }
+        if !progress {
+            pool.islands[island].core_stall += n_done;
+        }
+    }
+
+    // 3. Dipped-island recovery budget (counted in holes, as in the single-hole path).
+    let best_sz = pool.best_size;
+    if pool.islands[island].code.len() < best_sz {
+        if pool.islands[island].dip_budget_left > n_done {
+            pool.islands[island].dip_budget_left -= n_done;
+        } else {
+            let fallback = pool.best_drifted_code.clone();
+            let fb_cd = core_drift(&fallback, &pool.core_set);
+            let fb_ooh = pool.hull.out_of_hull_count(&fallback);
+            pool.islands[island].code = fallback;
+            pool.islands[island].dip_budget_left = 0;
+            pool.islands[island].core_stall = 0;
+            pool.islands[island].best_core_drift_seen = fb_cd;
+            pool.islands[island].pre_dip_ooh = fb_ooh;
+        }
+    }
 }
 
 #[inline]
@@ -1075,7 +1468,12 @@ pub fn run_dr_benchmark(start_code: &[u32], cfg: &DrConfig) -> Result<DrSummary,
         Condvar::new(),
     ));
 
-    let (tx, rx) = std::sync::mpsc::sync_channel::<WorkItem>(cfg.workers * 2 + 4);
+    // Capacity covers every hole an island can have in flight, so the producer never blocks on
+    // send (SIGINT latency) even when all islands hold a full A1 batch.
+    let batch_holes = cfg.batch_holes.clamp(1, 32);
+    let (tx, rx) = std::sync::mpsc::sync_channel::<WorkItem>(
+        cfg.workers * 2 + 4 + cfg.islands.max(1) * batch_holes,
+    );
     let rx = Arc::new(Mutex::new(rx));
     // N1: Dedicated worker abort flag flipped on BOTH deadline expiry and SIGINT/SIGTERM!
     let worker_abort = Arc::new(AtomicBool::new(false));
@@ -1099,9 +1497,20 @@ pub fn run_dr_benchmark(start_code: &[u32], cfg: &DrConfig) -> Result<DrSummary,
         let dip_recover_budget = cfg.dip_recover_budget;
         let prefer_escape = cfg.prefer_escape && !hull_is_full;
         let shell_decay = cfg.shell_decay.max(1);
+        let hull_w = {
+            let (lock, _) = &*shared;
+            lock.lock().unwrap().hull.clone()
+        };
 
         handles.push(std::thread::spawn(move || {
             let mut rng = Rng::new(0xBEEF_0001 ^ (wid as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            let actx = ApplyCtx {
+                params,
+                prefer_escape,
+                shell_decay,
+                records_dir: records_dir.clone(),
+                label: label.clone(),
+            };
             loop {
                 if stop_requested() || abort_c.load(Ordering::Relaxed) {
                     break;
@@ -1313,6 +1722,50 @@ pub fn run_dr_benchmark(start_code: &[u32], cfg: &DrConfig) -> Result<DrSummary,
                     Some(if stop_requested() { stop_flag() } else { &abort_c }),
                 );
 
+                // A1 batched path: pre-score this hole's results outside the pool lock, park them in
+                // the batch context; the worker completing the last hole applies the whole batch.
+                if let Some((bctx, slot)) = item.batch {
+                    let score = |clq: &[u32]| -> (usize, u64) {
+                        let mut nc = item.rem_code.clone();
+                        nc.extend_from_slice(clq);
+                        (hull_w.out_of_hull_count(&nc), canonical_code_hash(&nc))
+                    };
+                    let upgrade_ooh = res.upgrade.as_deref().map_or(0, |u| score(u).0);
+                    let alts: Vec<AltCand> = res
+                        .alt_cliques
+                        .iter()
+                        .enumerate()
+                        .map(|(alt_idx, (novelty, clq))| {
+                            let (new_ooh, hash) = score(clq);
+                            AltCand { alt_idx, novelty: *novelty, new_ooh, hash }
+                        })
+                        .collect();
+                    let outcome = HoleOutcome {
+                        kind: item.kind,
+                        rem_code: item.rem_code,
+                        hole_words: item.hole_words,
+                        n_cands: item.candidates.len() as u32,
+                        res,
+                        upgrade_ooh,
+                        alts,
+                    };
+                    let last = {
+                        let mut outs = bctx.outcomes.lock().unwrap();
+                        outs[slot] = Some(outcome);
+                        bctx.remaining.fetch_sub(1, Ordering::AcqRel) == 1
+                    };
+                    if last {
+                        let outs: Vec<HoleOutcome> =
+                            std::mem::take(&mut *bctx.outcomes.lock().unwrap()).into_iter().flatten().collect();
+                        let (lock, cv) = &*shared_c;
+                        let mut pool = lock.lock().unwrap();
+                        apply_batch(&mut pool, &actx, bctx.island, bctx.gpu_ms_per_hole, &outs, &mut rng);
+                        pool.islands[bctx.island].busy = false;
+                        cv.notify_one();
+                    }
+                    continue;
+                }
+
                 let (lock, cv) = &*shared_c;
                 let mut pool = lock.lock().unwrap();
                 if res.skipped_too_large {
@@ -1333,107 +1786,7 @@ pub fn run_dr_benchmark(start_code: &[u32], cfg: &DrConfig) -> Result<DrSummary,
                 }
 
                 if let Some(up_clique) = res.upgrade {
-                    let mut new_code = item.rem_code.clone();
-                    new_code.extend_from_slice(&up_clique);
-                    new_code.sort_unstable();
-                    if let Err(e) = verify_code(params, &new_code) {
-                        eprintln!("BUG: invalid upgrade code produced: {e}");
-                        std::process::exit(3);
-                    }
-                    let h = canonical_code_hash(&new_code);
-                    let drift = seed_drift(&new_code, &pool.seed_set);
-                    let cdrift = core_drift(&new_code, &pool.core_set);
-                    let ooh = pool.hull.out_of_hull_count(&new_code);
-                    if cdrift > pool.summary.max_core_drift_any {
-                        pool.summary.max_core_drift_any = cdrift;
-                    }
-                    if ooh > pool.summary.max_out_of_hull_any {
-                        pool.summary.max_out_of_hull_any = ooh;
-                    }
-                    let new_sz = new_code.len();
-                    let was_dipped = pool.islands[item.island].code.len() < pool.best_size;
-                    let pre_dip_ooh = pool.islands[item.island].pre_dip_ooh;
-                    // M7: Under --prefer-escape, reject a post-dip recovery to best_size if it
-                    // silently drops out_of_hull below the island's pre-dip level (never block M+1!).
-                    let rec_escape_ok = !prefer_escape
-                        || !was_dipped
-                        || new_sz > pool.best_size
-                        || (new_sz == pool.best_size && ooh >= pre_dip_ooh)
-                        || (new_sz < pool.best_size && ooh >= pre_dip_ooh);
-                    if rec_escape_ok {
-                        pool.visited.insert(h);
-                        pool.islands[item.island].code = new_code.clone();
-                        pool.islands[item.island].step += 1;
-                        if new_sz >= pool.best_size {
-                            if was_dipped {
-                                pool.summary.dip_recoveries += 1;
-                                pool.islands[item.island].dip_budget_left = 0;
-                                pool.islands[item.island].pre_dip_ooh = ooh;
-                            }
-                            if drift > pool.summary.max_seed_drift {
-                                pool.summary.max_seed_drift = drift;
-                            }
-                            if cdrift > pool.summary.max_core_drift_valid {
-                                pool.summary.max_core_drift_valid = cdrift;
-                            }
-                            if ooh > pool.summary.max_out_of_hull_valid {
-                                pool.summary.max_out_of_hull_valid = ooh;
-                                let nm4 = analyze_structure(&new_code, &pool.hull).non_mod4_pairs;
-                                emit_hull_escape(new_code.len(), ooh, nm4, drift);
-                                pool.pending_events.push((
-                                    "HULL_ESCAPE".into(),
-                                    format!("D&R upgrade valid M={} out_of_hull={ooh} non_mod4={nm4} drift={drift}", new_code.len()),
-                                    format!("\"m\":{},\"out_of_hull\":{ooh},\"non_mod4\":{nm4},\"drift\":{drift}", new_code.len()),
-                                ));
-                            }
-                            let cand_key = if prefer_escape {
-                                (ooh, 0u64, cdrift)
-                            } else {
-                                (0usize, 0u64, cdrift)
-                            };
-                            if new_sz == pool.best_size && cand_key > pool.best_drifted_key {
-                                pool.best_drifted_key = cand_key;
-                                pool.best_drifted_code = new_code.clone();
-                            }
-                        } else if was_dipped {
-                            pool.islands[item.island].dip_budget_left += 100;
-                        }
-
-                        if new_sz > pool.best_size {
-                            pool.summary.upgrades += 1;
-                            pool.best_size = new_sz;
-                            pool.best_code = new_code.clone();
-                            pool.best_drifted_code = new_code.clone();
-                            pool.best_drifted_key = if prefer_escape {
-                                (ooh, 0u64, cdrift)
-                            } else {
-                                (0usize, 0u64, cdrift)
-                            };
-                            let fname = format!("{label}_M{new_sz}_{h:016x}.hex");
-                            let rec_path = records_dir.join(fname);
-                            if let Err(e) = save_canonical_hex(&rec_path, params, &new_code) {
-                                eprintln!("ERROR: failed to save record {}: {e}", rec_path.display());
-                            } else {
-                                let base_m = pool.summary.start_size;
-                                emit_new_record(new_sz, base_m, &rec_path);
-                                pool.pending_events.push((
-                                    "NEW_RECORD".into(),
-                                    format!("D&R record M={new_sz} saved to {}", rec_path.display()),
-                                    format!("\"m\":{new_sz},\"base_m\":{base_m}"),
-                                ));
-                                pool.summary.record_paths.push(rec_path);
-                            }
-                            for isl in &mut pool.islands {
-                                if !isl.busy && isl.code.len() < new_sz {
-                                    isl.code = new_code.clone();
-                                    isl.dip_budget_left = 0;
-                                    isl.pre_dip_ooh = ooh;
-                                }
-                            }
-                        }
-                    } else {
-                        pool.summary.escape_rejects_in_hull += 1;
-                    }
+                    apply_upgrade(&mut pool, &actx, item.island, &item.rem_code, &up_clique);
                 } else if !res.alt_cliques.is_empty() {
                     // H3: Under --prefer-escape, rank alt cliques by descending GF(2) out-of-hull
                     // count and NEVER accept a move that expels out-of-hull words back into the hull!
@@ -1467,80 +1820,24 @@ pub fn run_dr_benchmark(start_code: &[u32], cfg: &DrConfig) -> Result<DrSummary,
                             continue;
                         }
                         let (_, ref clq) = res.alt_cliques[oi];
-                        let mut new_code = item.rem_code.clone();
-                        new_code.extend_from_slice(clq);
-                        new_code.sort_unstable();
-                        let h = canonical_code_hash(&new_code);
-                        if pool.visited.contains(&h) {
-                            pool.summary.rejected_cycle_moves += 1;
-                            continue;
-                        }
-                        if let Err(e) = verify_code(params, &new_code) {
-                            eprintln!("BUG: invalid k<->k macro-flip produced: {e}");
-                            std::process::exit(3);
-                        }
-                        pool.visited.insert(h);
-                        // M7: Record dropped words with decaying expiry instead of permanent lock!
-                        let clq_set: HashSet<u32> = clq.iter().copied().collect();
-                        for &hw in &item.hole_words {
-                            if !clq_set.contains(&hw) {
-                                pool.rattled_until.insert(hw, gstep + shell_decay);
+                        match apply_alt_move(
+                            &mut pool,
+                            &actx,
+                            item.island,
+                            &item.rem_code,
+                            &item.hole_words,
+                            clq,
+                            item.kind,
+                            cur_ooh,
+                            gstep,
+                            true,
+                        ) {
+                            None => continue,
+                            Some(progress) => {
+                                accepted_progress |= progress;
+                                break;
                             }
                         }
-                        if gstep % 64 == 0 {
-                            pool.rattled_until.retain(|_, exp| *exp > gstep);
-                        }
-                        let drift = seed_drift(&new_code, &pool.seed_set);
-                        let cdrift = core_drift(&new_code, &pool.core_set);
-                        let ooh = pool.hull.out_of_hull_count(&new_code);
-                        if cdrift > pool.summary.max_core_drift_any {
-                            pool.summary.max_core_drift_any = cdrift;
-                        }
-                        if ooh > pool.summary.max_out_of_hull_any {
-                            pool.summary.max_out_of_hull_any = ooh;
-                        }
-                        if ooh > cur_ooh {
-                            pool.summary.escape_accepts += 1;
-                            pool.policy_escape_hits[item.kind.index()] += 1;
-                        }
-                        if new_code.len() >= pool.best_size {
-                            if drift > pool.summary.max_seed_drift {
-                                pool.summary.max_seed_drift = drift;
-                            }
-                            if cdrift > pool.summary.max_core_drift_valid {
-                                pool.summary.max_core_drift_valid = cdrift;
-                            }
-                            if ooh > pool.summary.max_out_of_hull_valid {
-                                pool.summary.max_out_of_hull_valid = ooh;
-                                let nm4 = analyze_structure(&new_code, &pool.hull).non_mod4_pairs;
-                                emit_hull_escape(new_code.len(), ooh, nm4, drift);
-                                pool.pending_events.push((
-                                    "HULL_ESCAPE".into(),
-                                    format!("D&R macro-flip valid M={} out_of_hull={ooh} non_mod4={nm4} drift={drift}", new_code.len()),
-                                    format!("\"m\":{},\"out_of_hull\":{ooh},\"non_mod4\":{nm4},\"drift\":{drift}", new_code.len()),
-                                ));
-                            }
-                            let cand_key = if prefer_escape {
-                                (ooh, 0u64, cdrift)
-                            } else {
-                                (0usize, 0u64, cdrift)
-                            };
-                            if new_code.len() == pool.best_size && cand_key > pool.best_drifted_key {
-                                pool.best_drifted_key = cand_key;
-                                pool.best_drifted_code = new_code.clone();
-                            }
-                        }
-                        if ooh > cur_ooh || cdrift > pool.islands[item.island].best_core_drift_seen {
-                            pool.islands[item.island].best_core_drift_seen =
-                                pool.islands[item.island].best_core_drift_seen.max(cdrift);
-                            pool.islands[item.island].core_stall = 0;
-                            accepted_progress = true;
-                        }
-                        pool.islands[item.island].code = new_code;
-                        pool.islands[item.island].step += 1;
-                        pool.summary.novel_k_moves += 1;
-                        pool.policy_hits[item.kind.index()] += 1;
-                        break;
                     }
                     if !accepted_progress {
                         pool.islands[item.island].core_stall += 1;
@@ -1723,15 +2020,10 @@ pub fn run_dr_benchmark(start_code: &[u32], cfg: &DrConfig) -> Result<DrSummary,
             res_guide = Some(ReservoirGuide::from_reservoir(&best_for_res, &res));
         }
 
-        let k = cfg.k_choices[rng.below(cfg.k_choices.len())];
-        let kind = if fire_dip {
-            if rng.below(2) == 0 {
-                DestroyKind::CoreCavity
-            } else {
-                DestroyKind::ReservoirCluster
-            }
-        } else if cfg.adaptive_policy {
-            if holes_since_res_refresh % 16 == 0 {
+        if batch_holes >= 2 && !fire_dip {
+            // A1 batched D&R step: up to `batch_holes` distinct holes of this island's code, one
+            // batched GPU scan, per-hole BBMC on the worker pool, batch-level move selection.
+            if cfg.adaptive_policy {
                 let (ct, ch, ce) = {
                     let (lock, _) = &*shared;
                     let pool = lock.lock().unwrap();
@@ -1746,96 +2038,236 @@ pub fn run_dr_benchmark(start_code: &[u32], cfg: &DrConfig) -> Result<DrSummary,
                     &ce,
                 );
             }
-            adaptive.pick(&mut rng).1
-        } else if cfg.surgical {
-            kinds_surgical[rng.below(kinds_surgical.len())]
-        } else {
-            kinds_p1[rng.below(kinds_p1.len())]
-        };
-
-        let hole_idx = select_hole_guided(
-            &code_snap,
-            cfg.params,
-            k,
-            kind,
-            &core_snap,
-            &rattled_snap,
-            res_guide.as_ref(),
-            &mut rng,
-        );
-        let mut is_hole = vec![false; code_snap.len()];
-        for &hi in &hole_idx {
-            is_hole[hi] = true;
-        }
-        let mut rem_code = Vec::with_capacity(code_snap.len() - hole_idx.len());
-        let mut hole_words = Vec::with_capacity(hole_idx.len());
-        for (i, &w) in code_snap.iter().enumerate() {
-            if is_hole[i] {
-                hole_words.push(w);
-            } else {
-                rem_code.push(w);
+            let mut holes: Vec<Vec<usize>> = Vec::with_capacity(batch_holes);
+            let mut kinds: Vec<DestroyKind> = Vec::with_capacity(batch_holes);
+            let mut seen: HashSet<Vec<usize>> = HashSet::with_capacity(batch_holes * 2);
+            for _ in 0..batch_holes {
+                let k = cfg.k_choices[rng.below(cfg.k_choices.len())];
+                let kind = if cfg.adaptive_policy {
+                    adaptive.pick(&mut rng).1
+                } else if cfg.surgical {
+                    kinds_surgical[rng.below(kinds_surgical.len())]
+                } else {
+                    kinds_p1[rng.below(kinds_p1.len())]
+                };
+                // Deduplicate identical hole sets (bounded retries per slot).
+                for _attempt in 0..4 {
+                    let mut hole_idx = select_hole_guided(
+                        &code_snap,
+                        cfg.params,
+                        k,
+                        kind,
+                        &core_snap,
+                        &rattled_snap,
+                        res_guide.as_ref(),
+                        &mut rng,
+                    );
+                    hole_idx.sort_unstable();
+                    hole_idx.dedup();
+                    if !hole_idx.is_empty() && seen.insert(hole_idx.clone()) {
+                        holes.push(hole_idx);
+                        kinds.push(kind);
+                        break;
+                    }
+                }
             }
-        }
-
-        // For Controlled Dip, ban 2..(dip_max + 1) leading core words of the cavity/ghost cluster
-        // (for ReservoirCluster, hole_idx[0..nc0] is exact F(g_1) of an external ghost g_1, so
-        // banning F(g_1) with |F(g_1)| <= dip_max + 1 mathematically guarantees a feasible dip!).
-        let dip_ban_words = if fire_dip {
-            let max_ban = (cfg.dip_max + 1).min(hole_idx.len()).max(1);
-            let min_ban = 2usize.min(max_ban);
-            let ban_n = min_ban + rng.below(max_ban - min_ban + 1);
-            hole_idx
-                .iter()
-                .take(ban_n)
-                .map(|&hi| code_snap[hi])
-                .collect()
-        } else {
-            Vec::new()
-        };
-
-        // H4: Dynamic scan_cap regrowth on overflow up to cfg.max_scan_cap!
-        let (scan, regrew) = scanner.scan_full_regrow(&rem_code, cfg.max_scan_cap)?;
-        gpu_total_ms += scan.kernel_ms as f64;
-        if regrew > 0 {
-            let (lock, _) = &*shared;
-            let mut pool = lock.lock().unwrap();
-            pool.summary.scan_regrows += regrew as u64;
-        }
-        if scan.overflowed {
-            let (lock, cv) = &*shared;
-            let mut pool = lock.lock().unwrap();
-            pool.summary.overflow_holes += 1;
-            pool.summary.gpu_ms_samples.push(scan.kernel_ms);
-            pool.islands[isl_idx].busy = false;
-            cv.notify_one();
-            continue;
-        }
-        // N1: Hard BBMC candidate cap strictly separate from GPU scan_cap (no O(|V|^2) alloc!).
-        if scan.words.len() > cfg.max_bbmc_cands {
-            let (lock, cv) = &*shared;
-            let mut pool = lock.lock().unwrap();
-            pool.summary.too_large_holes += 1;
-            pool.summary.gpu_ms_samples.push(scan.kernel_ms);
-            pool.summary.cand_sizes.push(scan.words.len() as u32);
-            pool.islands[isl_idx].busy = false;
-            cv.notify_one();
-            continue;
-        }
-
-        if tx
-            .send(WorkItem {
+            holes_since_res_refresh += (holes.len() as u64).saturating_sub(1);
+            if holes.is_empty() {
+                let (lock, cv) = &*shared;
+                let mut pool = lock.lock().unwrap();
+                pool.islands[isl_idx].busy = false;
+                cv.notify_one();
+                continue;
+            }
+            let (mut scan, regrew) = scanner.scan_batch_regrow(&code_snap, &holes, cfg.max_scan_cap)?;
+            gpu_total_ms += scan.kernel_ms as f64;
+            let nh = holes.len();
+            let per_hole_ms = scan.kernel_ms / nh as f32;
+            let mut items: Vec<WorkItem> = Vec::with_capacity(nh);
+            {
+                let (lock, cv) = &*shared;
+                let mut pool = lock.lock().unwrap();
+                pool.summary.scan_regrows += regrew as u64;
+                if scan.overflowed {
+                    pool.summary.overflow_holes += nh as u64;
+                    for _ in 0..nh {
+                        pool.summary.gpu_ms_samples.push(per_hole_ms);
+                    }
+                } else {
+                    for (h, hole_idx) in holes.iter().enumerate() {
+                        let cands = std::mem::take(&mut scan.per_hole[h]);
+                        // N1: hard BBMC candidate cap before any O(|V|^2) allocation.
+                        if cands.len() > cfg.max_bbmc_cands {
+                            pool.summary.too_large_holes += 1;
+                            pool.summary.gpu_ms_samples.push(per_hole_ms);
+                            pool.summary.cand_sizes.push(cands.len() as u32);
+                            continue;
+                        }
+                        let mut is_hole = vec![false; code_snap.len()];
+                        for &hi in hole_idx {
+                            is_hole[hi] = true;
+                        }
+                        let mut rem_code = Vec::with_capacity(code_snap.len() - hole_idx.len());
+                        let mut hole_words = Vec::with_capacity(hole_idx.len());
+                        for (i, &w) in code_snap.iter().enumerate() {
+                            if is_hole[i] {
+                                hole_words.push(w);
+                            } else {
+                                rem_code.push(w);
+                            }
+                        }
+                        items.push(WorkItem {
+                            island: isl_idx,
+                            kind: kinds[h],
+                            rem_code,
+                            hole_words,
+                            candidates: cands,
+                            gpu_ms: per_hole_ms,
+                            is_dip_attempt: false,
+                            dip_ban_words: Vec::new(),
+                            batch: None,
+                        });
+                    }
+                }
+                if items.is_empty() {
+                    pool.islands[isl_idx].busy = false;
+                    cv.notify_one();
+                    continue;
+                }
+            }
+            let bctx = Arc::new(BatchCtx {
                 island: isl_idx,
+                gpu_ms_per_hole: per_hole_ms,
+                remaining: AtomicUsize::new(items.len()),
+                outcomes: Mutex::new((0..items.len()).map(|_| None).collect()),
+            });
+            let mut send_failed = false;
+            for (slot, mut it) in items.into_iter().enumerate() {
+                it.batch = Some((Arc::clone(&bctx), slot));
+                if tx.send(it).is_err() {
+                    send_failed = true;
+                    break;
+                }
+            }
+            if send_failed {
+                break;
+            }
+        } else {
+            let k = cfg.k_choices[rng.below(cfg.k_choices.len())];
+            let kind = if fire_dip {
+                if rng.below(2) == 0 {
+                    DestroyKind::CoreCavity
+                } else {
+                    DestroyKind::ReservoirCluster
+                }
+            } else if cfg.adaptive_policy {
+                if holes_since_res_refresh % 16 == 0 {
+                    let (ct, ch, ce) = {
+                        let (lock, _) = &*shared;
+                        let pool = lock.lock().unwrap();
+                        (pool.policy_tries, pool.policy_hits, pool.policy_escape_hits)
+                    };
+                    adaptive.sync_from_totals(
+                        &mut prev_pol_tries,
+                        &mut prev_pol_hits,
+                        &mut prev_pol_esc,
+                        &ct,
+                        &ch,
+                        &ce,
+                    );
+                }
+                adaptive.pick(&mut rng).1
+            } else if cfg.surgical {
+                kinds_surgical[rng.below(kinds_surgical.len())]
+            } else {
+                kinds_p1[rng.below(kinds_p1.len())]
+            };
+
+            let hole_idx = select_hole_guided(
+                &code_snap,
+                cfg.params,
+                k,
                 kind,
-                rem_code,
-                hole_words,
-                candidates: scan.words,
-                gpu_ms: scan.kernel_ms,
-                is_dip_attempt: fire_dip,
-                dip_ban_words,
-            })
-            .is_err()
-        {
-            break;
+                &core_snap,
+                &rattled_snap,
+                res_guide.as_ref(),
+                &mut rng,
+            );
+            let mut is_hole = vec![false; code_snap.len()];
+            for &hi in &hole_idx {
+                is_hole[hi] = true;
+            }
+            let mut rem_code = Vec::with_capacity(code_snap.len() - hole_idx.len());
+            let mut hole_words = Vec::with_capacity(hole_idx.len());
+            for (i, &w) in code_snap.iter().enumerate() {
+                if is_hole[i] {
+                    hole_words.push(w);
+                } else {
+                    rem_code.push(w);
+                }
+            }
+
+            // For Controlled Dip, ban 2..(dip_max + 1) leading core words of the cavity/ghost cluster
+            // (for ReservoirCluster, hole_idx[0..nc0] is exact F(g_1) of an external ghost g_1, so
+            // banning F(g_1) with |F(g_1)| <= dip_max + 1 mathematically guarantees a feasible dip!).
+            let dip_ban_words = if fire_dip {
+                let max_ban = (cfg.dip_max + 1).min(hole_idx.len()).max(1);
+                let min_ban = 2usize.min(max_ban);
+                let ban_n = min_ban + rng.below(max_ban - min_ban + 1);
+                hole_idx
+                    .iter()
+                    .take(ban_n)
+                    .map(|&hi| code_snap[hi])
+                    .collect()
+            } else {
+                Vec::new()
+            };
+
+            // H4: Dynamic scan_cap regrowth on overflow up to cfg.max_scan_cap!
+            let (scan, regrew) = scanner.scan_full_regrow(&rem_code, cfg.max_scan_cap)?;
+            gpu_total_ms += scan.kernel_ms as f64;
+            if regrew > 0 {
+                let (lock, _) = &*shared;
+                let mut pool = lock.lock().unwrap();
+                pool.summary.scan_regrows += regrew as u64;
+            }
+            if scan.overflowed {
+                let (lock, cv) = &*shared;
+                let mut pool = lock.lock().unwrap();
+                pool.summary.overflow_holes += 1;
+                pool.summary.gpu_ms_samples.push(scan.kernel_ms);
+                pool.islands[isl_idx].busy = false;
+                cv.notify_one();
+                continue;
+            }
+            // N1: Hard BBMC candidate cap strictly separate from GPU scan_cap (no O(|V|^2) alloc!).
+            if scan.words.len() > cfg.max_bbmc_cands {
+                let (lock, cv) = &*shared;
+                let mut pool = lock.lock().unwrap();
+                pool.summary.too_large_holes += 1;
+                pool.summary.gpu_ms_samples.push(scan.kernel_ms);
+                pool.summary.cand_sizes.push(scan.words.len() as u32);
+                pool.islands[isl_idx].busy = false;
+                cv.notify_one();
+                continue;
+            }
+
+            if tx
+                .send(WorkItem {
+                    island: isl_idx,
+                    kind,
+                    rem_code,
+                    hole_words,
+                    candidates: scan.words,
+                    gpu_ms: scan.kernel_ms,
+                    is_dip_attempt: fire_dip,
+                    dip_ban_words,
+                    batch: None,
+                })
+                .is_err()
+            {
+                break;
+            }
         }
 
         // Structured cwc-dash telemetry (strictly host-timer gated on producer thread).
@@ -1896,6 +2328,8 @@ pub fn run_dr_benchmark(start_code: &[u32], cfg: &DrConfig) -> Result<DrSummary,
                     (100.0 * (d_gpu / dt_ms.max(1e-6))).clamp(0.0, 100.0),
                     d_gpu,
                     host_gap,
+                    batch_holes,
+                    if d_att > 0 { d_gpu / d_att as f64 } else { 0.0 },
                     &pool,
                 );
                 tw.append_timeseries(&line);
@@ -2129,6 +2563,8 @@ pub fn run_dr_benchmark(start_code: &[u32], cfg: &DrConfig) -> Result<DrSummary,
             gpu_pct,
             d_gpu,
             host_gap,
+            batch_holes,
+            if tot_att > 0 { gpu_total_ms / tot_att as f64 } else { 0.0 },
             &pool,
         );
         tw.append_timeseries(&line);
@@ -2247,6 +2683,8 @@ fn format_dr_timeseries(
     gpu_busy_pct: f64,
     scan_ms: f64,
     host_gap_ms: f64,
+    batch_holes: usize,
+    gpu_ms_per_hole: f64,
     pool: &SharedPool,
 ) -> String {
     let (ts, ts_epoch) = utc_now_iso_and_epoch();
@@ -2320,7 +2758,7 @@ fn format_dr_timeseries(
     policies.push('}');
 
     format!(
-        "{{\"ts\":\"{ts}\",\"ts_epoch\":{ts_epoch},\"mode\":\"dr\",\"target\":\"A({},{},{})\",\"elapsed_sec\":{elapsed_sec:.2},\"session_elapsed_sec\":{session_elapsed_sec:.2},\"budget_sec\":{budget_sec:.1},\"moves_per_sec\":0.0,\"cand_swaps_per_sec\":0.0,\"sweeps_per_min\":{sweeps_per_min:.2},\"total_moves\":0,\"total_sweeps\":{tot_att},\"gpu_busy_pct\":{gpu_busy_pct:.2},\"modeb_ms\":0.0,\"scan_ms\":{scan_ms:.2},\"host_gap_ms\":{host_gap_ms:.2},\"coh_m\":null,\"coh_e_p1\":null,\"coh_e_p2\":null,\"coh_cw\":0,\"coh_vc\":0,\"coh_ooh\":0,\"coh_non_mod4\":0,\"best_m\":{},\"base_m\":{},\"valid_ooh\":{},\"valid_non_mod4\":{best_nm4},\"core_drift\":{},\"drift\":{},\"unique_states\":{},\"duplicates_seen\":0,\"ovf_pct\":{ovf_pct:.3},\"too_large_pct\":{tl_pct:.3},\"timeout_pct\":{to_pct:.3},\"bbmc_p50_ms\":{bbmc_p50:.3},\"bbmc_p95_ms\":{bbmc_p95:.3},\"cand_p50\":{cand_p50},\"cand_p95\":{cand_p95},\"scan_regrows\":{},\"funnel_submitted\":{tot_att},\"funnel_completed\":{},\"funnel_novel_hits\":{},\"funnel_escape_hits\":{},\"funnel_injected\":{},\"funnel_surviving\":{},\"funnel_records\":{},\"dip_entries\":{},\"dip_recoveries\":{},\"isl_e_min\":{},\"isl_e_p10\":{},\"isl_e_p50\":{},\"isl_e_p90\":{},\"isl_e_max\":{},\"isl_stall_p50\":{stall_p50},\"isl_stall_p90\":{stall_p90},\"isl_reheat_pct\":{dip_pct:.2},\"isl_injected_alive\":{dipped},\"policies\":{policies}}}",
+        "{{\"ts\":\"{ts}\",\"ts_epoch\":{ts_epoch},\"mode\":\"dr\",\"target\":\"A({},{},{})\",\"elapsed_sec\":{elapsed_sec:.2},\"session_elapsed_sec\":{session_elapsed_sec:.2},\"budget_sec\":{budget_sec:.1},\"moves_per_sec\":0.0,\"cand_swaps_per_sec\":0.0,\"sweeps_per_min\":{sweeps_per_min:.2},\"total_moves\":0,\"total_sweeps\":{tot_att},\"gpu_busy_pct\":{gpu_busy_pct:.2},\"modeb_ms\":0.0,\"scan_ms\":{scan_ms:.2},\"host_gap_ms\":{host_gap_ms:.2},\"coh_m\":null,\"coh_e_p1\":null,\"coh_e_p2\":null,\"coh_cw\":0,\"coh_vc\":0,\"coh_ooh\":0,\"coh_non_mod4\":0,\"best_m\":{},\"base_m\":{},\"valid_ooh\":{},\"valid_non_mod4\":{best_nm4},\"core_drift\":{},\"drift\":{},\"unique_states\":{},\"duplicates_seen\":0,\"ovf_pct\":{ovf_pct:.3},\"too_large_pct\":{tl_pct:.3},\"timeout_pct\":{to_pct:.3},\"bbmc_p50_ms\":{bbmc_p50:.3},\"bbmc_p95_ms\":{bbmc_p95:.3},\"cand_p50\":{cand_p50},\"cand_p95\":{cand_p95},\"scan_regrows\":{},\"funnel_submitted\":{tot_att},\"funnel_completed\":{},\"funnel_novel_hits\":{},\"funnel_escape_hits\":{},\"funnel_injected\":{},\"funnel_surviving\":{},\"funnel_records\":{},\"dip_entries\":{},\"dip_recoveries\":{},\"isl_e_min\":{},\"isl_e_p10\":{},\"isl_e_p50\":{},\"isl_e_p90\":{},\"isl_e_max\":{},\"isl_stall_p50\":{stall_p50},\"isl_stall_p90\":{stall_p90},\"isl_reheat_pct\":{dip_pct:.2},\"isl_injected_alive\":{dipped},\"batch_holes\":{batch_holes},\"gpu_ms_per_hole\":{gpu_ms_per_hole:.4},\"policies\":{policies}}}",
         p.n,
         p.d,
         p.w,

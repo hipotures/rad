@@ -19,8 +19,9 @@
 
 namespace {
 
+// Block size of the single-step verification kernel; the main kernel is instantiated for 128 and
+// 256 threads (B5) and selected per handle with cwc_modeb_set_block_threads.
 constexpr int kBBlock = 256;
-constexpr int kWarps = kBBlock / 32;
 constexpr int kTabuRingSize = 64;
 constexpr int kTabuRingMask = kTabuRingSize - 1;
 
@@ -89,10 +90,11 @@ struct ModeBIslandMeta {
 };
 static_assert(sizeof(ModeBIslandMeta) == 88, "ModeBIslandMeta FFI size must equal 88 bytes");
 
-// Block sum of 4 int32 values simultaneously (uses 8 warps = 256 threads).
+// Block sum of 4 int32 values simultaneously (WARPS = blockDim.x / 32).
+template <int WARPS>
 __device__ __forceinline__ void block_sum4(
     int32_t v0, int32_t v1, int32_t v2, int32_t v3,
-    int32_t* smem_buf,  // [4 * kWarps]
+    int32_t* smem_buf,  // [4 * WARPS]
     int32_t& o0, int32_t& o1, int32_t& o2, int32_t& o3) {
   const int lane = threadIdx.x & 31;
   const int warp = threadIdx.x >> 5;
@@ -103,19 +105,19 @@ __device__ __forceinline__ void block_sum4(
     v3 += __shfl_down_sync(0xFFFFFFFFu, v3, off);
   }
   if (lane == 0) {
-    smem_buf[0 * kWarps + warp] = v0;
-    smem_buf[1 * kWarps + warp] = v1;
-    smem_buf[2 * kWarps + warp] = v2;
-    smem_buf[3 * kWarps + warp] = v3;
+    smem_buf[0 * WARPS + warp] = v0;
+    smem_buf[1 * WARPS + warp] = v1;
+    smem_buf[2 * WARPS + warp] = v2;
+    smem_buf[3 * WARPS + warp] = v3;
   }
   __syncthreads();
   if (threadIdx.x == 0) {
     int32_t s0 = 0, s1 = 0, s2 = 0, s3 = 0;
-    for (int w = 0; w < kWarps; ++w) {
-      s0 += smem_buf[0 * kWarps + w];
-      s1 += smem_buf[1 * kWarps + w];
-      s2 += smem_buf[2 * kWarps + w];
-      s3 += smem_buf[3 * kWarps + w];
+    for (int w = 0; w < WARPS; ++w) {
+      s0 += smem_buf[0 * WARPS + w];
+      s1 += smem_buf[1 * WARPS + w];
+      s2 += smem_buf[2 * WARPS + w];
+      s3 += smem_buf[3 * WARPS + w];
     }
     o0 = s0;
     o1 = s1;
@@ -124,7 +126,8 @@ __device__ __forceinline__ void block_sum4(
   }
 }
 
-// Block argmax of (uint32_t key, int32_t idx).
+// Block argmax of (uint32_t key, int32_t idx); ties -> lowest idx (block-size independent).
+template <int WARPS>
 __device__ __forceinline__ void block_argmax_u32(
     uint32_t val, int32_t idx,
     uint32_t* smem_val, int32_t* smem_idx,
@@ -147,7 +150,7 @@ __device__ __forceinline__ void block_argmax_u32(
   if (threadIdx.x == 0) {
     uint32_t bv = smem_val[0];
     int32_t bi = smem_idx[0];
-    for (int w = 1; w < kWarps; ++w) {
+    for (int w = 1; w < WARPS; ++w) {
       if (smem_val[w] > bv || (smem_val[w] == bv && smem_idx[w] < bi)) {
         bv = smem_val[w];
         bi = smem_idx[w];
@@ -158,7 +161,8 @@ __device__ __forceinline__ void block_argmax_u32(
   }
 }
 
-// Block argmin of (float key, int32_t idx).
+// Block argmin of (float key, int32_t idx); ties -> lowest idx (block-size independent).
+template <int WARPS>
 __device__ __forceinline__ void block_argmin_f32(
     float val, int32_t idx,
     float* smem_val, int32_t* smem_idx,
@@ -181,7 +185,7 @@ __device__ __forceinline__ void block_argmin_f32(
   if (threadIdx.x == 0) {
     float bv = smem_val[0];
     int32_t bi = smem_idx[0];
-    for (int w = 1; w < kWarps; ++w) {
+    for (int w = 1; w < WARPS; ++w) {
       if (smem_val[w] < bv || (smem_val[w] == bv && smem_idx[w] < bi)) {
         bv = smem_val[w];
         bi = smem_idx[w];
@@ -267,7 +271,8 @@ __device__ __forceinline__ void eval_swap_new_sums_paws(
 //                            host-side shared-memory sizing and offsets stay unchanged)
 //   uint8_t  s_word_wt[M]
 //   uint8_t  s_act_wt[M]
-__global__ void __launch_bounds__(kBBlock)
+template <int BT>
+__global__ void __launch_bounds__(BT)
 cwc_mode_b_kernel(int n, int w, int max_ov, int m, int n_steps,
                   uint32_t* __restrict__ d_codes,
                   uint32_t* __restrict__ d_best_codes,
@@ -295,10 +300,10 @@ cwc_mode_b_kernel(int n, int w, int max_ov, int m, int n_steps,
   __shared__ uint32_t s_tabu_ring[kTabuRingSize];
   __shared__ uint8_t s_ones[32];
   __shared__ uint8_t s_zeros[32];
-  __shared__ int32_t s_red4[4 * kWarps];
-  __shared__ uint32_t s_red_u[kWarps];
-  __shared__ float s_red_f[kWarps];
-  __shared__ int32_t s_red_i[kWarps];
+  __shared__ int32_t s_red4[4 * (BT / 32)];
+  __shared__ uint32_t s_red_u[BT / 32];
+  __shared__ float s_red_f[BT / 32];
+  __shared__ int32_t s_red_i[BT / 32];
 
   __shared__ ModeBIslandMeta s_meta;
   __shared__ int32_t s_u;
@@ -345,7 +350,7 @@ cwc_mode_b_kernel(int n, int w, int max_ov, int m, int n_steps,
   // initialized == 0: fresh island (zero tabus, build conf_e/deg and init best_codes)
   // initialized == 1: normal continuation (load all state from global memory)
   // initialized == 2: restored from checkpoint (preserve tabus & best_codes, rebuild conf_e/deg)
-  for (int j = tid; j < m; j += kBBlock) {
+  for (int j = tid; j < m; j += BT) {
     s_code[j] = d_codes[base_m + j];
     s_word_tabu[j] = (s_meta.initialized != 0u) ? d_word_tabus[base_m + j] : 0u;
     // L-5: PAWS weights persist across launches (reset only for fresh/injected/restored islands).
@@ -368,7 +373,7 @@ cwc_mode_b_kernel(int n, int w, int max_ov, int m, int n_steps,
     int32_t loc_e_sum = 0;
     int32_t loc_cw = 0;
     int32_t loc_soft = 0;
-    for (int i = tid; i < m; i += kBBlock) {
+    for (int i = tid; i < m; i += BT) {
       const uint32_t xi = s_code[i];
       int32_t ei = 0;
       int32_t di = 0;
@@ -387,7 +392,7 @@ cwc_mode_b_kernel(int n, int w, int max_ov, int m, int n_steps,
       if (di > 0) loc_cw += 1;
     }
     int32_t tot_e2 = 0, tot_cw = 0, tot_soft2 = 0, d3 = 0;
-    block_sum4(loc_e_sum, loc_cw, loc_soft, 0, s_red4, tot_e2, tot_cw, tot_soft2, d3);
+    block_sum4<BT / 32>(loc_e_sum, loc_cw, loc_soft, 0, s_red4, tot_e2, tot_cw, tot_soft2, d3);
     if (tid == 0) {
       s_meta.cur_strict_e = static_cast<uint32_t>(tot_e2 / 2);
       s_meta.cur_soft_e = static_cast<uint32_t>(tot_soft2 / 2);
@@ -404,7 +409,7 @@ cwc_mode_b_kernel(int n, int w, int max_ov, int m, int n_steps,
     }
     // Save initial code as best snapshot only for fresh islands (preserve d_best_codes on resume).
     if (is_fresh) {
-      for (int j = tid; j < m; j += kBBlock) {
+      for (int j = tid; j < m; j += BT) {
         d_best_codes[base_m + j] = s_code[j];
       }
     }
@@ -430,7 +435,7 @@ cwc_mode_b_kernel(int n, int w, int max_ov, int m, int n_steps,
     if (paws_period > 0u && g_step > 0u && (g_step % paws_period) == 0u &&
         s_meta.stall >= paws_period) {
       const bool do_decay = ((g_step % (paws_period * 4u)) == 0u);
-      for (int j = tid; j < m; j += kBBlock) {
+      for (int j = tid; j < m; j += BT) {
         uint8_t wt = s_word_wt[j];
         if (s_conf_deg[j] > 0u) {
           if (wt < 8u) wt = static_cast<uint8_t>(wt + 1u);
@@ -477,10 +482,10 @@ cwc_mode_b_kernel(int n, int w, int max_ov, int m, int n_steps,
     const bool do_core_move =
         (s_meta.cur_conf_words == 0u) || ((sseed % 100u) < eff_core_pct);
 
-    // Select word u across 256 threads via parallel randomized argmax.
+    // Select word u across the block via parallel randomized argmax (lowest index wins ties).
     uint32_t my_key = 0u;
     int32_t my_idx = -1;
-    for (int j = tid; j < m; j += kBBlock) {
+    for (int j = tid; j < m; j += BT) {
       const uint32_t r = mix32(sseed ^ (static_cast<uint32_t>(j) * 0x9E3779B9u));
       const bool non_tabu = (s_word_tabu[j] <= step);
       uint32_t key = 0u;
@@ -503,7 +508,7 @@ cwc_mode_b_kernel(int n, int w, int max_ov, int m, int n_steps,
     }
     uint32_t win_key = 0u;
     int32_t win_u = 0;
-    block_argmax_u32(my_key, my_idx, s_red_u, s_red_i, win_key, win_u);
+    block_argmax_u32<BT / 32>(my_key, my_idx, s_red_u, s_red_i, win_key, win_u);
 
     if (tid == 0) {
       if (win_u < 0 || win_u >= m) win_u = static_cast<int32_t>(sseed % static_cast<uint32_t>(m));
@@ -537,7 +542,7 @@ cwc_mode_b_kernel(int n, int w, int max_ov, int m, int n_steps,
     // Step A: Collect exact active neighbors of x_u (ov >= min_act_ov), accumulate the
     //         swap-independent old penalty sums (B1) AND build 32-bit bitmask tabu masks (P3).
     // ------------------------------------------------------------------
-    for (int j = tid; j < m; j += kBBlock) {
+    for (int j = tid; j < m; j += BT) {
       if (j == u) continue;
       const uint32_t xj = s_code[j];
       const int ov = __popc(x_u & xj);
@@ -573,9 +578,17 @@ cwc_mode_b_kernel(int n, int w, int max_ov, int m, int n_steps,
     const uint32_t forbid_add = s_forbid_add;
     const uint32_t forbid_drop = s_forbid_drop;
     float my_score = 1e35f;
-    if (tid < n_swaps) {
-      const int b1 = static_cast<int>(s_ones[tid / n_zeros]);
-      const int b0 = static_cast<int>(s_zeros[tid % n_zeros]);
+    int32_t my_sw = tid;
+    // B5: BT = 256 evaluates one swap per thread (single pass); BT = 128 strides over the
+    // w * (n - w) <= 255 swaps in 2 passes. Strict '<' below keeps the lowest swap index on ties
+    // within a thread and the block argmin prefers the lowest index across threads, so the
+    // selected swap is identical for every block size.
+#pragma unroll 1
+    for (int pass = 0; pass < (255 + BT) / BT; ++pass) {
+      const int sw = tid + pass * BT;
+      if (sw >= n_swaps) break;
+      const int b1 = static_cast<int>(s_ones[sw / n_zeros]);
+      const int b0 = static_cast<int>(s_zeros[sw % n_zeros]);
       const uint32_t xc = x_u ^ (1u << b1) ^ (1u << b0);
       const bool pow2 = (s_meta.strict_pow == 2u);
       const int pscale = (eff_margin_w > 0u) ? 16 : 1;
@@ -593,8 +606,8 @@ cwc_mode_b_kernel(int n, int w, int max_ov, int m, int n_steps,
       const int32_t delta_soft = new_soft - s_old_soft;
       const int32_t delta_strict = new_strict - s_old_strict;
 
-      s_swap_dsoft[tid] = delta_soft;
-      s_swap_dstrict[tid] = delta_strict;
+      s_swap_dsoft[sw] = delta_soft;
+      s_swap_dstrict[sw] = delta_strict;
 
       if (!is_dup) {
         // O(1) bitmask tabu lookup (exact equivalent of linear tabu-ring scan).
@@ -605,7 +618,7 @@ cwc_mode_b_kernel(int n, int w, int max_ov, int m, int n_steps,
           is_tabu = false;
         }
 
-        const uint32_t rt = mix32(sseed ^ (static_cast<uint32_t>(tid) * 0x85EBCA6Bu) ^ 0xA5A55A5Au);
+        const uint32_t rt = mix32(sseed ^ (static_cast<uint32_t>(sw) * 0x85EBCA6Bu) ^ 0xA5A55A5Au);
         const float u01 = u01_open(rt);
         const float temp = s_cur_temp;
         float sc = static_cast<float>(delta_soft);
@@ -617,13 +630,16 @@ cwc_mode_b_kernel(int n, int w, int max_ov, int m, int n_steps,
         if (is_tabu) {
           sc += 1e15f;
         }
-        my_score = sc;
+        if (sc < my_score) {
+          my_score = sc;
+          my_sw = sw;
+        }
       }
     }
 
     float best_sc = 0.0f;
     int32_t best_tid = 0;
-    block_argmin_f32(my_score, tid, s_red_f, s_red_i, best_sc, best_tid);
+    block_argmin_f32<BT / 32>(my_score, my_sw, s_red_f, s_red_i, best_sc, best_tid);
 
     if (tid == 0) {
       s_accept_move = 0;
@@ -684,7 +700,7 @@ cwc_mode_b_kernel(int n, int w, int max_ov, int m, int n_steps,
     int32_t loc_udeg = 0;
     int32_t loc_dcw = 0;
 
-    for (int j = tid; j < m; j += kBBlock) {
+    for (int j = tid; j < m; j += BT) {
       if (j == u) continue;
       const uint32_t xj = s_code[j];
       const int o_old = __popc(x_u & xj);
@@ -709,7 +725,7 @@ cwc_mode_b_kernel(int n, int w, int max_ov, int m, int n_steps,
     }
 
     int32_t tot_ds = 0, tot_ue = 0, tot_udeg = 0, tot_dcw = 0;
-    block_sum4(loc_ds, loc_ue, loc_udeg, loc_dcw, s_red4, tot_ds, tot_ue, tot_udeg, tot_dcw);
+    block_sum4<BT / 32>(loc_ds, loc_ue, loc_udeg, loc_dcw, s_red4, tot_ds, tot_ue, tot_udeg, tot_dcw);
 
     if (tid == 0) {
       const int old_udeg = static_cast<int>(s_conf_deg[u]);
@@ -744,7 +760,7 @@ cwc_mode_b_kernel(int n, int w, int max_ov, int m, int n_steps,
     __syncthreads();
 
     if (s_save_best) {
-      for (int j = tid; j < m; j += kBBlock) {
+      for (int j = tid; j < m; j += BT) {
         d_best_codes[base_m + j] = s_code[j];
       }
     }
@@ -752,7 +768,7 @@ cwc_mode_b_kernel(int n, int w, int max_ov, int m, int n_steps,
   }
 
   // Write back persistent island state to global memory.
-  for (int j = tid; j < m; j += kBBlock) {
+  for (int j = tid; j < m; j += BT) {
     d_codes[base_m + j] = s_code[j];
     d_conf_e[base_m + j] = s_conf_e[j];
     d_conf_deg[base_m + j] = s_conf_deg[j];
@@ -883,6 +899,7 @@ struct ModeBGpuHandle {
   ModeBIslandMeta* h_meta_pinned;
   uint32_t* h_any_zero_pinned;
   bool step_inflight;
+  int block_threads;  // B5: 128 or 256 (default 256)
 };
 
 }  // namespace
@@ -902,6 +919,7 @@ int cwc_modeb_create(int n, int w, int max_ov, int m, int n_islands,
   h->n = n;
   h->w = w;
   h->max_ov = max_ov;
+  h->block_threads = 256;
   h->m = m;
   h->n_islands = n_islands;
   h->step_inflight = false;
@@ -946,17 +964,30 @@ int cwc_modeb_step_async(void* handle, int n_steps) {
   const size_t smem_bytes =
       static_cast<size_t>(m) * (sizeof(uint32_t) * 4 + sizeof(uint8_t) * 3) +
       static_cast<size_t>(m_pad2) * sizeof(uint16_t) + 64;
+  const bool b128 = (h->block_threads == 128);
   if (smem_bytes > 48u * 1024u) {
-    CK_B(cudaFuncSetAttribute(cwc_mode_b_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize,
-                              static_cast<int>(smem_bytes)));
+    if (b128) {
+      CK_B(cudaFuncSetAttribute(cwc_mode_b_kernel<128>, cudaFuncAttributeMaxDynamicSharedMemorySize,
+                                static_cast<int>(smem_bytes)));
+    } else {
+      CK_B(cudaFuncSetAttribute(cwc_mode_b_kernel<256>, cudaFuncAttributeMaxDynamicSharedMemorySize,
+                                static_cast<int>(smem_bytes)));
+    }
   }
 
   CK_B(cudaMemsetAsync(h->d_any_zero, 0, sizeof(uint32_t), h->stream));
   CK_B(cudaEventRecord(h->ev_start, h->stream));
-  cwc_mode_b_kernel<<<h->n_islands, kBBlock, smem_bytes, h->stream>>>(
-      h->n, h->w, h->max_ov, m, n_steps,
-      h->d_codes, h->d_best_codes, h->d_conf_e, h->d_conf_deg,
-      h->d_tabu_rings, h->d_word_tabus, h->d_meta, h->d_any_zero, h->d_word_wt);
+  if (b128) {
+    cwc_mode_b_kernel<128><<<h->n_islands, 128, smem_bytes, h->stream>>>(
+        h->n, h->w, h->max_ov, m, n_steps,
+        h->d_codes, h->d_best_codes, h->d_conf_e, h->d_conf_deg,
+        h->d_tabu_rings, h->d_word_tabus, h->d_meta, h->d_any_zero, h->d_word_wt);
+  } else {
+    cwc_mode_b_kernel<256><<<h->n_islands, 256, smem_bytes, h->stream>>>(
+        h->n, h->w, h->max_ov, m, n_steps,
+        h->d_codes, h->d_best_codes, h->d_conf_e, h->d_conf_deg,
+        h->d_tabu_rings, h->d_word_tabus, h->d_meta, h->d_any_zero, h->d_word_wt);
+  }
   CK_B(cudaGetLastError());
   CK_B(cudaEventRecord(h->ev_stop, h->stream));
   CK_B(cudaMemcpyAsync(h->h_meta_pinned, h->d_meta,
@@ -1096,6 +1127,22 @@ int cwc_modeb_get_word_wt(void* handle, uint8_t* host_out) {
   const size_t tot_m = static_cast<size_t>(h->n_islands) * static_cast<size_t>(h->m);
   CK_B(cudaMemcpyAsync(host_out, h->d_word_wt, tot_m, cudaMemcpyDeviceToHost, h->stream));
   CK_B(cudaStreamSynchronize(h->stream));
+  return 0;
+}
+
+// B5: select the main-kernel block size (128 or 256 threads). Both instantiations produce
+// bit-identical island trajectories (verified by `cwc parity-mode-b`).
+int cwc_modeb_set_block_threads(void* handle, int block_threads) {
+  ModeBGpuHandle* h = static_cast<ModeBGpuHandle*>(handle);
+  if (block_threads != 128 && block_threads != 256) {
+    snprintf(g_modeb_err, sizeof(g_modeb_err), "block_threads=%d (must be 128 or 256)", block_threads);
+    return 1;
+  }
+  if (h->step_inflight) {
+    snprintf(g_modeb_err, sizeof(g_modeb_err), "cwc_modeb_set_block_threads called while a step is in flight");
+    return 1;
+  }
+  h->block_threads = block_threads;
   return 0;
 }
 
