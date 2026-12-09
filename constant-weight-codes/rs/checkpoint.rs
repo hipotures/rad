@@ -631,7 +631,16 @@ impl ModeBCheckpoint {
             if lad.iter().any(|&i| i as usize >= n_islands) {
                 return Err("mode-b checkpoint PT ladder references an out-of-range island".into());
             }
-            if sc.iter().any(|x| !x.is_finite() || *x <= 0.0) {
+            // Two layouts: four positive whole-ladder scales, or the `--pt-ladder pinned` state
+            // [-2.0 tag, (ln_t0, log gaps...) x 4] whose ln_t0 may be negative but gaps are > 0.
+            let pinned = sc.first() == Some(&-2.0) && sc.len() > 5 && (sc.len() - 1) % 4 == 0;
+            let bad = if pinned {
+                let per = (sc.len() - 1) / 4;
+                sc[1..].iter().enumerate().any(|(i, x)| !x.is_finite() || (i % per != 0 && *x <= 0.0))
+            } else {
+                sc.iter().any(|x| !x.is_finite() || *x <= 0.0)
+            };
+            if bad {
                 return Err("mode-b checkpoint has a non-positive PT scale".into());
             }
             (wt, lad, sc, ph)

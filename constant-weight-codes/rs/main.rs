@@ -14,8 +14,9 @@
 //!       Pipelined GPU + Rust BBMC Destroy & Repair benchmark with anti-cycling & drift metrics
 //!       (`--batch-holes B`, default 16: B holes per island step in one batched GPU scan;
 //!       `--batch-holes 1` runs the original single-hole path)
-//!   cwc mode-b ... [--block-threads auto|128|256]
-//!       Mode B islands; `auto` uses the 128-thread kernel for M <= 200, else 256 threads
+//!   cwc mode-b ... [--block-threads auto|128|256] [--pt-ladder scale|pinned]
+//!       Mode B islands; `auto` uses the 128-thread kernel for M <= 200, else 256 threads;
+//!       `--pt-ladder pinned` keeps the coldest PT rung at the design T_min (opt-in)
 
 use cwc::cavity::{CavitySearchConfig, run_cavity_search};
 use cwc::code::{
@@ -1374,6 +1375,7 @@ fn cmd_mode_b(args: &[String]) {
     let mut extra_seed_files: Vec<PathBuf> = Vec::new();
     let mut pt_every = 4usize;
     let mut pt_rungs = 8usize;
+    let mut pt_pinned = false;
     let mut target_m: Option<usize> = None;
     let mut islands = 768usize;
     let mut steps_per_round = 2000usize;
@@ -1419,6 +1421,14 @@ fn cmd_mode_b(args: &[String]) {
             }
             "--pt-every" => { pt_every = args[i + 1].parse().unwrap(); i += 2; }
             "--pt-rungs" => { pt_rungs = args[i + 1].parse().unwrap(); i += 2; }
+            "--pt-ladder" => {
+                pt_pinned = match args[i + 1].as_str() {
+                    "scale" => false,
+                    "pinned" => true,
+                    other => die(format!("--pt-ladder {other}: expected scale or pinned")),
+                };
+                i += 2;
+            }
             "--target-m" => { target_m = Some(args[i + 1].parse().unwrap()); i += 2; }
             "--islands" => { islands = args[i + 1].parse().unwrap(); i += 2; }
             "--steps-per-round" => { steps_per_round = args[i + 1].parse().unwrap(); i += 2; }
@@ -1507,6 +1517,7 @@ fn cmd_mode_b(args: &[String]) {
         extra_seed_names,
         pt_every,
         pt_rungs,
+        pt_pinned,
         init_mode,
         force_pow,
         block_threads,

@@ -1009,6 +1009,76 @@ pub fn pt_scale_step(scale: f64, acc: f64) -> Option<f64> {
     Some(next)
 }
 
+/// `--pt-ladder pinned` (opt-in): see `pt_gap_step`.
+/// Target replica-exchange acceptance of every adjacent rung pair.
+pub const PT_TARGET_ACC: f64 = 0.27;
+/// Smallest allowed adjacent log-temperature gap, as a fraction of the design gap.
+pub const PT_GAP_MIN_FRAC: f64 = 0.5;
+/// Leading tag of the per-pair PT state stored in the checkpoint `pt_scale` vector (legacy
+/// checkpoints hold four positive per-regime scale factors there).
+const PT_STATE_TAG: f64 = -2.0;
+
+/// Robbins-Monro step for ONE adjacent rung pair's log-temperature gap (target acceptance
+/// `PT_TARGET_ACC`, at most +/-8 % per step). The coldest rung stays pinned at the regime design
+/// T_min and a gap may only shrink, down to `PT_GAP_MIN_FRAC` of the design gap: low acceptance
+/// compresses the ladder toward its cold end instead of heating the whole ladder.
+pub fn pt_gap_step(gap: f64, design_gap: f64, acc: f64) -> Option<f64> {
+    if !acc.is_finite() || design_gap.is_nan() || design_gap <= 0.0 {
+        return None;
+    }
+    let err = acc - PT_TARGET_ACC;
+    if err.abs() < 0.03 {
+        return None;
+    }
+    let factor = 1.0 + (err * 0.45).clamp(-0.08, 0.08);
+    let next = (gap * factor).clamp(design_gap * PT_GAP_MIN_FRAC, design_gap);
+    // Outside the dead band an unclamped step moves >= 1.35 %; only a clamped step can be a no-op.
+    if (next - gap).abs() <= 1e-12 * gap.abs() {
+        return None;
+    }
+    Some(next)
+}
+
+/// Rung temperatures from the pinned cold-end log-temperature and the adjacent log gaps.
+pub fn pt_ladder_temps(ln_t0: f64, gaps: &[f64]) -> Vec<f32> {
+    let mut out = Vec::with_capacity(gaps.len() + 1);
+    let mut lt = ln_t0;
+    out.push(lt.exp() as f32);
+    for &g in gaps {
+        lt += g;
+        out.push(lt.exp() as f32);
+    }
+    out
+}
+
+/// Checkpoint encoding of the per-regime PT state: `[TAG, (ln_t0, gaps...) x 4]`.
+fn pt_state_encode(ln_t0: &[f64; 4], gaps: &[Vec<f64>]) -> Vec<f64> {
+    let mut v = vec![PT_STATE_TAG];
+    for reg in 0..4 {
+        v.push(ln_t0[reg]);
+        v.extend_from_slice(&gaps[reg]);
+    }
+    v
+}
+
+/// `--pt-ladder pinned`: ratio of the current to the design hottest-rung temperature, averaged
+/// over exchanging regimes (reported as `pt_t_scale` in telemetry).
+fn pt_hot_scale(ln_t0: &[f64; 4], gaps: &[Vec<f64>], design_gap: &[f64; 4], rungs: usize) -> f64 {
+    let mut acc = 0.0;
+    let mut n = 0usize;
+    for reg in 0..4 {
+        if !pt_regime_exchanges(reg) {
+            continue;
+        }
+        let (t_min, _, _) = pt_regime_params(reg);
+        let design_top = (t_min as f64).ln() + design_gap[reg] * rungs.saturating_sub(1) as f64;
+        let cur_top = ln_t0[reg] + gaps[reg].iter().sum::<f64>();
+        acc += (cur_top - design_top).exp();
+        n += 1;
+    }
+    acc / n.max(1) as f64
+}
+
 /// Geometric temperature ladder T_0 < T_1 < ... < T_{L-1}.
 pub fn geometric_temp_ladder(t_min: f32, t_max: f32, rungs: usize) -> Vec<f32> {
     if rungs <= 1 {
@@ -1050,6 +1120,10 @@ pub struct ModeBCampaignConfig {
     pub pt_every: usize,
     /// Phase 3: Number of geometric temperature rungs per ladder (default 8).
     pub pt_rungs: usize,
+    /// PT tuner: false = whole-ladder scale tuner (default; may heat T_min up to 2.5x),
+    /// true = `--pt-ladder pinned`: cold end pinned at the design T_min, per-pair gaps shrink
+    /// toward 27 % acceptance (colder islands, fewer fresh snap candidates).
+    pub pt_pinned: bool,
     /// Initialization mix (H5: NO frozen seed+1 cohort!): "mixed", "melt", "lifted", "random".
     pub init_mode: String,
     pub force_pow: u32,
@@ -1604,6 +1678,18 @@ pub fn run_mode_b_campaign(
     };
     modeb.set_block_threads(block_threads)?;
     let mut pt_scale = [1.0f64; 4];
+    // `--pt-ladder pinned` state: cold-end log temperature + per-pair log gaps per regime.
+    let pt_n_pairs = pt_rungs.saturating_sub(1);
+    let mut pt_design_gap = [0.0f64; 4];
+    let mut pt_ln_t0 = [0.0f64; 4];
+    for reg in 0..4 {
+        let (t_min, t_max, _) = pt_regime_params(reg);
+        pt_ln_t0[reg] = (t_min as f64).ln();
+        if pt_n_pairs > 0 {
+            pt_design_gap[reg] = ((t_max as f64) / (t_min as f64)).ln() / pt_n_pairs as f64;
+        }
+    }
+    let mut pt_gaps: Vec<Vec<f64>> = (0..4).map(|reg| vec![pt_design_gap[reg]; pt_n_pairs]).collect();
     let mut resumed_pt_phase = 0usize;
     if let Some(ref ck) = loaded_ckpt {
         modeb.restore_state(&ck.codes, &ck.best_codes, &ck.tabu_rings, &ck.word_tabus, &ck.meta)?;
@@ -1612,8 +1698,9 @@ pub fn run_mode_b_campaign(
         }
         if pt_enabled {
             // M-3: restore the ladder permutation (v3) or rebuild it from the stored temperatures (v2).
+            let pinned_state = ck.pt_scale.len() == 1 + 4 * pt_rungs && ck.pt_scale[0] == PT_STATE_TAG;
             let valid_v3 = ck.pt_ladders.len() == n_ladders * pt_rungs
-                && ck.pt_scale.len() == 4
+                && (ck.pt_scale.len() == 4 || pinned_state)
                 && ck.pt_ladders.chunks(pt_rungs).enumerate().all(|(lid, ch)| {
                     let mut v: Vec<usize> = ch.iter().map(|&i| i as usize).collect();
                     v.sort_unstable();
@@ -1623,7 +1710,23 @@ pub fn run_mode_b_campaign(
                 for (lid, ch) in ck.pt_ladders.chunks(pt_rungs).enumerate() {
                     ladders[lid] = ch.iter().map(|&i| i as usize).collect();
                 }
-                pt_scale.copy_from_slice(&ck.pt_scale);
+                if pinned_state {
+                    // Pinned-ladder checkpoint: restore (ln_t0, gaps); the scale tuner, if selected
+                    // now, continues from the cold-end ratio.
+                    for reg in 0..4 {
+                        let o = 1 + reg * pt_rungs;
+                        pt_ln_t0[reg] = ck.pt_scale[o];
+                        pt_gaps[reg].copy_from_slice(&ck.pt_scale[o + 1..o + pt_rungs]);
+                        let (t_min, _, _) = pt_regime_params(reg);
+                        pt_scale[reg] = (pt_ln_t0[reg].exp() / t_min as f64).clamp(0.40, 2.50);
+                    }
+                } else {
+                    pt_scale.copy_from_slice(&ck.pt_scale);
+                    for reg in 0..4 {
+                        let (t_min, _, _) = pt_regime_params(reg);
+                        pt_ln_t0[reg] = (t_min as f64 * pt_scale[reg]).ln();
+                    }
+                }
                 resumed_pt_phase = ck.pt_phase as usize;
             } else {
                 let mut ratios: Vec<Vec<f64>> = vec![Vec::new(); 4];
@@ -1638,6 +1741,8 @@ pub fn run_mode_b_campaign(
                     if !r.is_empty() {
                         r.sort_by(|a, b| a.total_cmp(b));
                         pt_scale[reg] = r[r.len() / 2].clamp(0.40, 2.50);
+                        let (t_min, _, _) = pt_regime_params(reg);
+                        pt_ln_t0[reg] = (t_min as f64 * pt_scale[reg]).ln();
                     }
                 }
                 eprintln!("RESUME: v2 checkpoint has no PT ladder order; rebuilt {n_ladders} ladders by temperature");
@@ -1866,6 +1971,8 @@ pub fn run_mode_b_campaign(
     let mut pt_phase = resumed_pt_phase;
     let mut pt_reg_attempts = [0u64; 4];
     let mut pt_reg_accepts = [0u64; 4];
+    let mut pt_pair_attempts = vec![vec![0u64; pt_pairs]; 4];
+    let mut pt_pair_accepts = vec![vec![0u64; pt_pairs]; 4];
     let mut pt_tune_cycles = 0usize;
     let mut barrier_breaker_sweeps = 0u64;
     let mut ml_ctrl = CwcMlController::new(cohort_names.clone());
@@ -1956,6 +2063,7 @@ pub fn run_mode_b_campaign(
                     let prob = pt_accept_prob(t_a, t_b, e_a, e_b);
                     pt_rung_attempts[r] += 1;
                     pt_reg_attempts[reg] += 1;
+                    pt_pair_attempts[reg][r] += 1;
                     let u = ((rng.next_u64() >> 11) as f64) / ((1u64 << 53) as f64);
                     if u < prob {
                         let tmp_tb = last_meta[ia].temp_base;
@@ -1967,6 +2075,7 @@ pub fn run_mode_b_campaign(
                         ladder.swap(r, r + 1);
                         pt_rung_accepts[r] += 1;
                         pt_reg_accepts[reg] += 1;
+                        pt_pair_accepts[reg][r] += 1;
                         any_swap = true;
                     }
                     r += 2;
@@ -1977,7 +2086,47 @@ pub fn run_mode_b_campaign(
             // repeated tuning can neither drift nor collapse rungs (I-3).
             pt_tune_cycles += 1;
             let mut tuned_temps = false;
-            if pt_tune_cycles >= 20 {
+            if cfg.pt_pinned && pt_tune_cycles >= 20 {
+                // `--pt-ladder pinned`: per-pair Robbins-Monro gap tuning, cold end fixed.
+                pt_tune_cycles = 0;
+                for reg in 0..4 {
+                    if pt_reg_attempts[reg] < 200 {
+                        continue;
+                    }
+                    pt_reg_attempts[reg] = 0;
+                    pt_reg_accepts[reg] = 0;
+                    let mut changed = false;
+                    for r in 0..pt_pairs {
+                        let att = pt_pair_attempts[reg][r];
+                        if att < 25 {
+                            continue;
+                        }
+                        let acc = pt_pair_accepts[reg][r] as f64 / att as f64;
+                        pt_pair_attempts[reg][r] = 0;
+                        pt_pair_accepts[reg][r] = 0;
+                        if let Some(g) = pt_gap_step(pt_gaps[reg][r], pt_design_gap[reg], acc) {
+                            pt_gaps[reg][r] = g;
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        let temps = pt_ladder_temps(pt_ln_t0[reg], &pt_gaps[reg]);
+                        for (lid, ladder) in ladders.iter().enumerate() {
+                            if ladder_regime[lid] != reg {
+                                continue;
+                            }
+                            for (r, &isl) in ladder.iter().enumerate() {
+                                last_meta[isl].temp_base = temps[r];
+                                last_meta[isl].temp_reheat = temps[r];
+                            }
+                        }
+                        ml_ctrl.pt_updates += 1;
+                        tuned_temps = true;
+                    }
+                }
+                ml_ctrl.pt_t_scale = pt_hot_scale(&pt_ln_t0, &pt_gaps, &pt_design_gap, pt_rungs);
+            }
+            if !cfg.pt_pinned && pt_tune_cycles >= 20 {
                 pt_tune_cycles = 0;
                 for reg in 0..4 {
                     if pt_reg_attempts[reg] < 200 {
@@ -2321,7 +2470,7 @@ pub fn run_mode_b_campaign(
                 max_melted_base_drift,
                 word_wt,
                 pt_ladders: ladders.iter().flatten().map(|&i| i as u32).collect(),
-                pt_scale: pt_scale.to_vec(),
+                pt_scale: if cfg.pt_pinned { pt_state_encode(&pt_ln_t0, &pt_gaps) } else { pt_scale.to_vec() },
                 pt_phase: pt_phase as u64,
             };
             ck.save_atomic(cpath, p, seed_hash)?;
@@ -3066,7 +3215,7 @@ pub fn run_mode_b_campaign(
             max_melted_base_drift,
             word_wt,
             pt_ladders: ladders.iter().flatten().map(|&i| i as u32).collect(),
-            pt_scale: pt_scale.to_vec(),
+            pt_scale: if cfg.pt_pinned { pt_state_encode(&pt_ln_t0, &pt_gaps) } else { pt_scale.to_vec() },
             pt_phase: pt_phase as u64,
         };
         ck.save_atomic(cpath, p, seed_hash)?;
@@ -3603,6 +3752,35 @@ mod tests {
         }
         assert!((s - 0.40).abs() < 1e-12);
         assert_eq!(pt_scale_step(1.0, f64::NAN), None);
+        let g0 = (1.15f64 / 0.08).ln() / 7.0;
+        // `--pt-ladder pinned` gap tuner: inside the dead band no change.
+        assert_eq!(pt_gap_step(g0, g0, PT_TARGET_ACC), None);
+        // Low acceptance -> narrower gap; high acceptance can only grow back to the design gap.
+        assert!(pt_gap_step(g0, g0, 0.05).unwrap() < g0);
+        assert_eq!(pt_gap_step(g0, g0, 0.80), None);
+        assert!(pt_gap_step(0.7 * g0, g0, 0.80).unwrap() > 0.7 * g0);
+        // Repeated steps never leave [PT_GAP_MIN_FRAC, 1] x design gap (no collapse / runaway).
+        let mut g = g0;
+        for _ in 0..400 {
+            g = pt_gap_step(g, g0, 0.0).unwrap_or(g);
+        }
+        assert!((g - PT_GAP_MIN_FRAC * g0).abs() < 1e-12);
+        for _ in 0..400 {
+            g = pt_gap_step(g, g0, 1.0).unwrap_or(g);
+        }
+        assert!((g - g0).abs() < 1e-12);
+        assert_eq!(pt_gap_step(g0, g0, f64::NAN), None);
+        // The cold end is pinned and the design gaps reproduce the geometric ladder.
+        let ts = pt_ladder_temps(0.08f64.ln(), &[g0; 7]);
+        let geo = geometric_temp_ladder(0.08, 1.15, 8);
+        for (a, b) in ts.iter().zip(&geo) {
+            assert!((a - b).abs() < 1e-5);
+        }
+        // Checkpoint state encoding: tag + (ln_t0, gaps) per regime.
+        let enc = pt_state_encode(&[0.0, 1.0, 2.0, 3.0], &vec![vec![g0; 7]; 4]);
+        assert_eq!(enc.len(), 1 + 4 * 8);
+        assert_eq!(enc[0], PT_STATE_TAG);
+        assert_eq!(enc[1 + 8], 1.0);
     }
 
     #[test]

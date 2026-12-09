@@ -826,3 +826,50 @@ Conclusions:
   best states. Open question.
 - Kept: telemetry fix (spectrum island `regime` was (idx/4)%4, wrong for PT ladders), summary
   `gpu_scan_ms`, nested-hole {0,4,8,12} batched-scan parity case.
+
+### Phase C follow-ups
+
+**Second 30-min run (same command, seed 42):** 52.2M mv/s, 69,609 snaps, 8,846 novel / 820
+escape hits, max out-of-hull 5, best coherent E_p1 = 2, no M=442. Within run-to-run variance of
+the first run, as expected (the search code was unchanged).
+
+**Spurious `isl_e_min = 0` (fixed):** injected/re-seeded islands carry a `cur_strict_e = 0`
+placeholder in the host meta until the GPU re-initializes them (`initialized == 0`). The
+timeseries counted them, producing `isl_e_min = 0` in 29/359 rows of that run. These islands are
+now excluded from the energy and stall statistics. The per-regime `share_pct` / `mean_e` stats
+also used `(isl / 4) % 4` and now use the real PT regime.
+
+**Why r2_margin (and r3_paws) starve.** A snap candidate needs at most `3 x snap_k_max = 60`
+conflict words. At the end of the run:
+
+| Regime | Islands eligible | Conflict words p50 |
+|---|---|---|
+| r2 | 0/64 | 152 |
+| r3 | 0/65 | 159 |
+| r0 / r1 | 24/64 each | about 110–122 |
+
+r2 made 234 snap tries in minute 1 and only 55 in the remaining 29 minutes; r3 behaves the same.
+
+The cause for r2: its soft energy is `16 x strict + 1 per kissing pair (distance exactly d)`. A
+valid A(32,12,13) code has ~31,400 distance-12 pairs, so the margin term dominates and the
+dynamics trade kissing pairs for conflicts. Its islands sit at a mean strict E of ~240.
+
+Test: raising the strict scale 16 -> 64 (kernel + CPU; parity passes):
+
+| Seed | r2 eligibility | r2 tries | r2 novel | Total novel | Total escape |
+|---|---|---|---|---|---|
+| 42 | 0/64 -> 54/64 | 280 -> 1,206 | 55 -> 268 | -5 % | -26 % |
+| 7 | — | 242 -> 1,694 | — | -18 % | -32 % |
+
+r2 then takes snap slots from the more productive r1. The default stays 16. Scale 256 behaves
+similarly to 64. Open question: a margin schedule (e.g. margin only after reaching low E), or
+re-assigning r2/r3 islands.
+
+**`--pt-ladder scale|pinned` (new, opt-in):** `scale` (default) is the unchanged whole-ladder
+tuner. `pinned` keeps the cold rung at the design T_min with per-pair gap tuning:
+- PT acceptance is about 19 % and islands are colder.
+- It yields about 3x fewer snaps.
+- It is meant for depth-oriented runs.
+
+Checkpoints store either layout. The validator accepts both, and resume works pinned->pinned,
+pinned->scale and pinned->pinned->resume, with 0 duplicates.
