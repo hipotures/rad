@@ -699,6 +699,9 @@ pub struct DrConfig {
     /// A1: holes generated per island step and scanned in one batched GPU launch (1..=32).
     /// 1 = the original single-hole path (unchanged code path, single-hole scan kernel).
     pub batch_holes: usize,
+    /// With `prefer_escape`: percent of island steps (0..=100) on which in-hull replacements are
+    /// allowed (escape filter lifted for that step); 0 = strict prefer-escape (default).
+    pub escape_relax_pct: u32,
     /// Periodic heartbeat interval in seconds (default 60; 0 disables periodic lines).
     pub report_sec: u64,
     /// Optional path to write atomic self-verifying checkpoints.
@@ -731,6 +734,8 @@ pub struct DrSummary {
     pub novel_k_moves: u64,
     pub escape_accepts: u64,
     pub escape_rejects_in_hull: u64,
+    /// `--escape-relax`: island steps on which the prefer-escape filter was lifted.
+    pub escape_relaxed_steps: u64,
     pub rejected_cycle_moves: u64,
     pub upgrades: u64,
     pub dip_entries: u64,
@@ -834,6 +839,7 @@ struct BatchCtx {
 struct ApplyCtx {
     params: CwcParams,
     prefer_escape: bool,
+    escape_relax_pct: u32,
     shell_decay: u64,
     records_dir: PathBuf,
     label: String,
@@ -1134,7 +1140,14 @@ fn apply_batch(
         }
     }
 
-    // 2. Otherwise the best novel k<->k replacement across the batch.
+    // 2. Otherwise the best novel k<->k replacement across the batch. `--escape-relax`: on a
+    //    random share of steps the prefer-escape filter is lifted (the RNG is only drawn when the
+    //    option is on, so the default path is unchanged).
+    let relax = prefer_escape && ctx.escape_relax_pct > 0 && (rng.below(100) as u32) < ctx.escape_relax_pct;
+    if relax {
+        pool.summary.escape_relaxed_steps += 1;
+    }
+    let prefer_escape = prefer_escape && !relax;
     let mut progress = false;
     if !upgraded {
         let mut cands: Vec<(usize, usize, usize, usize)> = Vec::new(); // (new_ooh, novelty, outcome, alt)
@@ -1496,6 +1509,7 @@ pub fn run_dr_benchmark(start_code: &[u32], cfg: &DrConfig) -> Result<DrSummary,
         let dip_max = cfg.dip_max;
         let dip_recover_budget = cfg.dip_recover_budget;
         let prefer_escape = cfg.prefer_escape && !hull_is_full;
+        let escape_relax_pct = cfg.escape_relax_pct;
         let shell_decay = cfg.shell_decay.max(1);
         let hull_w = {
             let (lock, _) = &*shared;
@@ -1507,6 +1521,7 @@ pub fn run_dr_benchmark(start_code: &[u32], cfg: &DrConfig) -> Result<DrSummary,
             let actx = ApplyCtx {
                 params,
                 prefer_escape,
+                escape_relax_pct,
                 shell_decay,
                 records_dir: records_dir.clone(),
                 label: label.clone(),
@@ -1792,6 +1807,13 @@ pub fn run_dr_benchmark(start_code: &[u32], cfg: &DrConfig) -> Result<DrSummary,
                     // count and NEVER accept a move that expels out-of-hull words back into the hull!
                     let cur_ooh = pool.hull.out_of_hull_count(&pool.islands[item.island].code);
                     let rem_ooh = pool.hull.out_of_hull_count(&item.rem_code);
+                    let relax = prefer_escape
+                        && actx.escape_relax_pct > 0
+                        && (rng.below(100) as u32) < actx.escape_relax_pct;
+                    if relax {
+                        pool.summary.escape_relaxed_steps += 1;
+                    }
+                    let prefer_escape = prefer_escape && !relax;
                     let mut scored_alts: Vec<(usize, usize, usize)> = res
                         .alt_cliques
                         .iter()

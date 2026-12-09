@@ -911,3 +911,58 @@ Free exploration covers far more states but does not climb out of the hull. `--p
 climbs to ooh 7 in seconds and then freezes, rejecting >99.9 % of moves. An intermediate
 acceptance rule is the untested next idea, e.g. alternating phases or accepting in-hull moves
 with some probability.
+
+## One-hour option sweep (2026-12-09 13:20–14:13 UTC, 26 runs x 120 s)
+
+- **Runner:** `scripts/analysis/option_sweep.sh <plan> <out>`. Plans are in
+  `reports/option_sweep_20261209/plan{1..4}.txt`; raw outputs are in
+  `work/option_sweep_20261209/` (ignored).
+- **Outcome:** all 26 final codes VERIFIED, no size upgrade anywhere.
+- **New option `cwc dr --escape-relax <pct>`:** with `--prefer-escape`, lifts the escape filter on
+  pct % of island steps. Default 0, which keeps the old path (no RNG draw). It works on the
+  batched and the single-hole paths.
+
+D&R, A(32,12,13), start = ooh-7 M=441 code (`work/phase2/a32_12_13_M441_ooh7_dr.hex`), orig-hull
+reference, B=16:
+
+| Variant | Unique states | Escape accepts | Max / final ooh |
+|---|---|---|---|
+| prefer-escape, k 18–24 / k 8–12 / 64 islands / shell-decay 50 | 46–58 | 0 | 7 / 7 (frozen) |
+| prefer-escape + `--dip-max 3` | 12,004 | 753 | 7 / 7 |
+| free + `--dip-max 3` | 59,601 | 5,798 | 7 / 1 |
+| `--escape-relax 5 / 20 / 50` | 49,577 / 62,346 / 67,570 | 1,755 / 5,240 / 7,995 | 7 / 7 |
+| `--escape-relax 20 --dip-max 3` | 38,695 | 4,243 | 7 / 7 |
+
+The ooh-7 code is a strict local maximum for prefer-escape. Relaxation and dips restore broad
+exploration while keeping the ooh-7 best, but nothing exceeded ooh 7 in 2 min.
+
+Mode B, A(32,12,13), 120 s (snaps / novel / escape; best E p1/p2; max ooh 3 everywhere):
+
+| Variant | seed 42 | seed 7 |
+|---|---|---|
+| reference | 11,966 / 2,222 / 191; 2/1 | 15,206 / 2,423 / 201; 1/1 |
+| `--snap-k-max 30` | 14,676 / 2,446 / 246; 1/1 | 12,557 / 2,271 / 214; 1/1 |
+| `--snap-extra-k 4` | 16,121 / 2,340 / 210; 1/1 | – |
+| `--snap-k-max 30 --snap-extra-k 4` | 16,004 / 2,681 / 263; 1/1 | – |
+| `--snap-k-max 40` | 14,909 / 2,241 / 199; 1/1 | – |
+| `--pt-rungs 16` | 2,570 / 622 / 61; 2/1 (PT acc 30 %) | – |
+
+Snap-parameter effects (±20 %) are within the seed-to-seed spread. `--snap-k-max 30` helped on
+seed 42 and not on seed 7, so no default changes. `--pt-rungs 16` repeats the cold-ladder effect
+(-79 % snaps).
+
+D&R `--dip-max 3`, B=16, 120 s on other Brouwer seeds: no upgrades, and almost all are rigid:
+
+| Seed | Unique states | Max ooh |
+|---|---|---|
+| A(27,10,11) 243 | 243 | 0 |
+| A(28,10,11) 308 | 60 | 0 |
+| A(28,12,12) 119 | 84 | 0 |
+| A(30,14,15) 62 | 24 | 0 |
+| A(32,14,15) 96 | 57 | 0 |
+| A(32,14,16) 122 | 425 | 2 |
+| A(27,12,13) 87 | 2,266 | 2 |
+| A(31,14,14) 75 | 58,067 | 0 |
+
+Conclusion: within 2-min budgets no option combination moves A(32,12,13) beyond M=441 / ooh 7.
+The limit is the landscape (rigid records, ooh-7 local maximum), not throughput.

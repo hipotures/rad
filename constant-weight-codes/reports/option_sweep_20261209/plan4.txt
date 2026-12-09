@@ -1,0 +1,5 @@
+mb_ref_s7|mode-b --n 32 --d 12 --w 13 --seed-file seeds/a32_12_13_441.hex --seconds 120 --block-threads auto --seed 7
+mb_snapk30_s7|mode-b --n 32 --d 12 --w 13 --seed-file seeds/a32_12_13_441.hex --seconds 120 --block-threads auto --seed 7 --snap-k-max 30
+mb_snapk30x4_s42|mode-b --n 32 --d 12 --w 13 --seed-file seeds/a32_12_13_441.hex --seconds 120 --block-threads auto --seed 42 --snap-k-max 30 --snap-extra-k 4
+mb_snapk40_s42|mode-b --n 32 --d 12 --w 13 --seed-file seeds/a32_12_13_441.hex --seconds 120 --block-threads auto --seed 42 --snap-k-max 40
+dr_relax20_dip3|dr --n 32 --d 12 --w 13 --seed-file work/phase2/a32_12_13_M441_ooh7_dr.hex --orig-seed-file seeds/a32_12_13_441.hex --surgical --adaptive-policy --batch-holes 16 --seconds 120 --seed 2026 --k-list 14,16,18,20 --prefer-escape --escape-relax 20 --dip-max 3

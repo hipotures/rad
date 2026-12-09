@@ -696,6 +696,7 @@ fn cmd_dr_bench(args: &[String]) {
     let mut dip_stall = 40u64;
     let mut dip_recover_budget = 250u64;
     let mut batch_holes = 16usize;
+    let mut escape_relax_pct = 0u32;
     let mut report_sec = 60u64;
     let mut checkpoint_path: Option<PathBuf> = None;
     let mut checkpoint_sec = 300u64;
@@ -734,6 +735,7 @@ fn cmd_dr_bench(args: &[String]) {
             "--dip-stall" => { dip_stall = args[i + 1].parse().unwrap(); i += 2; }
             "--dip-recover" => { dip_recover_budget = args[i + 1].parse().unwrap(); i += 2; }
             "--batch-holes" => { batch_holes = args[i + 1].parse().unwrap_or_else(|e| die(e)); i += 2; }
+            "--escape-relax" => { escape_relax_pct = args[i + 1].parse().unwrap_or_else(|e| die(e)); i += 2; }
             "--report-sec" => { report_sec = args[i + 1].parse().unwrap(); i += 2; }
             "--checkpoint" => { checkpoint_path = Some(PathBuf::from(&args[i + 1])); i += 2; }
             "--checkpoint-sec" => { checkpoint_sec = args[i + 1].parse().unwrap(); i += 2; }
@@ -745,6 +747,9 @@ fn cmd_dr_bench(args: &[String]) {
     }
     if label.is_empty() {
         label = format!("a{n}_{d}_{w}");
+    }
+    if escape_relax_pct > 100 {
+        die(format!("--escape-relax {escape_relax_pct} out of range 0..=100 (percent of island steps)"));
     }
     if !(1..=32).contains(&batch_holes) {
         die(format!("--batch-holes {batch_holes} out of range 1..=32"));
@@ -778,6 +783,7 @@ fn cmd_dr_bench(args: &[String]) {
         dip_stall,
         dip_recover_budget,
         batch_holes,
+        escape_relax_pct,
         report_sec,
         checkpoint_path,
         checkpoint_sec,
@@ -810,7 +816,7 @@ fn cmd_dr_bench(args: &[String]) {
     let dhist_s = dist_hist_json(&st.dist_hist);
 
     println!(
-        "{{\"label\":\"{}\",\"n\":{n},\"d\":{d},\"w\":{w},\"start_size\":{},\"best_size\":{},\"upgrades\":{},\"elapsed_sec\":{:.2},\"batch_holes\":{batch_holes},\"total_holes\":{},\"holes_per_min\":{:.1},\"overflow_holes\":{},\"too_large_holes\":{},\"scan_regrows\":{},\"overflow_skip_pct\":{:.3},\"too_large_skip_pct\":{:.3},\"timeout_pct\":{:.3},\"valid_run\":{},\"bbmc_timeouts\":{},\"novel_k_moves\":{},\"novel_k_rate_pct\":{:.2},\"escape_accepts\":{},\"escape_rejects_in_hull\":{},\"rejected_cycle_moves\":{},\"dip_entries\":{},\"dip_recoveries\":{},\"unique_states_visited\":{},\"init_core_size\":{},\"max_seed_drift\":{},\"max_core_drift_valid\":{},\"max_core_drift_any\":{},\"max_out_of_hull_valid\":{},\"max_out_of_hull_any\":{},\"final_out_of_hull\":{},\"hull_dim\":{},\"linear_rank\":{},\"final_non_mod4_pairs\":{},\"final_dist_hist\":{},\"final_mean_drift\":{:.2},\"gpu_p50_ms\":{:.3},\"gpu_p95_ms\":{:.3},\"cpu_p50_ms\":{:.3},\"cpu_p95_ms\":{:.3},\"cand_p50\":{},\"cand_p95\":{},\"final_best_path\":{},\"record_paths\":{:?}}}",
+        "{{\"label\":\"{}\",\"n\":{n},\"d\":{d},\"w\":{w},\"start_size\":{},\"best_size\":{},\"upgrades\":{},\"elapsed_sec\":{:.2},\"batch_holes\":{batch_holes},\"total_holes\":{},\"holes_per_min\":{:.1},\"overflow_holes\":{},\"too_large_holes\":{},\"scan_regrows\":{},\"overflow_skip_pct\":{:.3},\"too_large_skip_pct\":{:.3},\"timeout_pct\":{:.3},\"valid_run\":{},\"bbmc_timeouts\":{},\"novel_k_moves\":{},\"novel_k_rate_pct\":{:.2},\"escape_accepts\":{},\"escape_rejects_in_hull\":{},\"escape_relaxed_steps\":{},\"rejected_cycle_moves\":{},\"dip_entries\":{},\"dip_recoveries\":{},\"unique_states_visited\":{},\"init_core_size\":{},\"max_seed_drift\":{},\"max_core_drift_valid\":{},\"max_core_drift_any\":{},\"max_out_of_hull_valid\":{},\"max_out_of_hull_any\":{},\"final_out_of_hull\":{},\"hull_dim\":{},\"linear_rank\":{},\"final_non_mod4_pairs\":{},\"final_dist_hist\":{},\"final_mean_drift\":{:.2},\"gpu_p50_ms\":{:.3},\"gpu_p95_ms\":{:.3},\"cpu_p50_ms\":{:.3},\"cpu_p95_ms\":{:.3},\"cand_p50\":{},\"cand_p95\":{},\"final_best_path\":{},\"record_paths\":{:?}}}",
         label,
         s.start_size,
         s.best_size,
@@ -830,6 +836,7 @@ fn cmd_dr_bench(args: &[String]) {
         novel_rate,
         s.escape_accepts,
         s.escape_rejects_in_hull,
+        s.escape_relaxed_steps,
         s.rejected_cycle_moves,
         s.dip_entries,
         s.dip_recoveries,
