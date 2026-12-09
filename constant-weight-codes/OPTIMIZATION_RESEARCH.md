@@ -966,3 +966,12 @@ D&R `--dip-max 3`, B=16, 120 s on other Brouwer seeds: no upgrades, and almost a
 
 Conclusion: within 2-min budgets no option combination moves A(32,12,13) beyond M=441 / ooh 7.
 The limit is the landscape (rigid records, ooh-7 local maximum), not throughput.
+
+Final two runs (plan5):
+
+| Run | Unique states | Escape accepts | Max ooh | Size |
+|---|---|---|---|---|
+| `--escape-relax 20` from the second ooh-7 code (B=4 sweep) | 62,048 | 5,264 | 7 | 441 |
+| A(27,12,13) prefer-escape + `--escape-relax 20` | 2,212 | 137 | 2 | 87 |
+
+Same picture as above: in total 28 runs, all VERIFIED, no upgrades.
