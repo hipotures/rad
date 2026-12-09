@@ -885,3 +885,20 @@ pinned->scale and pinned->pinned->resume, with 0 duplicates.
 The cold ladder lowered the median island energy (166 -> 109) but not the best energy or the
 out-of-hull count. It produced ~4x fewer snaps and novel/escape states, and no M=442. For this
 target `pinned` has no observed benefit; `scale` stays the default.
+
+**Batched D&R from the Mode B ooh-5 code (2026-12-09, `scripts/analysis/dr_batch_sweep.sh`):**
+- **Setup:** A(32,12,13) start = Mode B best M=441 ooh5 code. Hull reference = original 441
+  seed (`--orig-seed-file`). k ∈ {14,16,18,20}, `--surgical --adaptive-policy --prefer-escape`,
+  120 s per run, seed 2026.
+
+| `--batch-holes` | holes/min | unique states | escape accepts | in-hull rejects | max ooh (time) | gpu_busy |
+|---|---|---|---|---|---|---|
+| 4 | 204,234 | 3,351 | 16 | 59,433 | 7 (10 s) | 74.2 % |
+| 8 | 348,838 | 3,791 | 19 | 97,923 | 7 (5 s) | 67.3 % |
+| 16 | 518,949 | 4,101 | 18 | 142,014 | 7 (5 s) | 58.6 % |
+
+- **Outcome:** all runs reached out-of-hull 7 within 5–10 s (Mode B: 5 after 30 min) and then
+  plateaued. B=8 and B=16 ended on the same canonical code, B=4 on a different one. No size
+  upgrade. All final codes VERIFIED.
+- **Batch size:** it changes throughput, not the plateau.
+- **What limits progress:** `--prefer-escape` rejects >99.9 % of candidate moves as in-hull.
