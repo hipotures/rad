@@ -34,10 +34,28 @@ thread_local char g_err[512];
   } while (0)
 
 // Mode A: Single-hole exhaustive conflict-free candidate extractor.
+// Phase E optimization:
+//   - Zero-stack-frame register-cached prologue (caches up to 3 words/thread = code_len <= 768 in
+//     registers, with unbounded tail fallback) + 16-lane warp prefix sum -> drops s_packed & s_bin.
+//   - Warp-level 2-stage register prefilter (K1 = 3 highest-kill codewords in registers) + per-warp
+//     64-slot SMEM survivor queue (`s_wsurv[8][64]`) with formal __syncwarp() ITS ordering ->
+//     eliminates warp-divergence tax before 4x-unrolled deep scan.
 // Dynamic shared memory layout (16-byte aligned base):
-//   uint32_t s_packed[code_len]
 //   uint32_t s_active[code_len]
-//   uint8_t  s_bin[code_len]
+__device__ __forceinline__ void warp_scan_16bins(uint32_t* s_counts, uint32_t* s_offsets,
+                                                 uint32_t& s_total, int tid) {
+  if (tid < kBins) {
+    const uint32_t c = s_counts[tid];
+    uint32_t inc = c;
+    for (int off = 1; off < kBins; off <<= 1) {
+      const uint32_t v = __shfl_up_sync(0x0000FFFFu, inc, off);
+      if (tid >= off) inc += v;
+    }
+    s_offsets[tid] = inc - c;
+    if (tid == kBins - 1) s_total = inc;
+  }
+}
+
 __global__ void __launch_bounds__(kBlockSize)
 cwc_scan_kernel(const uint32_t* __restrict__ code, int code_len,
                 const uint16_t* __restrict__ lo_words,
@@ -47,16 +65,18 @@ cwc_scan_kernel(const uint32_t* __restrict__ code, int code_len,
                 uint32_t* __restrict__ out_words, uint32_t out_cap,
                 uint32_t* __restrict__ out_count) {
   extern __shared__ unsigned char smem[];
-  uint32_t* s_packed = reinterpret_cast<uint32_t*>(smem);
-  uint32_t* s_active = s_packed + code_len;
-  uint8_t* s_bin = reinterpret_cast<uint8_t*>(s_active + code_len);
+  uint32_t* s_active = reinterpret_cast<uint32_t*>(smem);
 
   __shared__ uint32_t s_counts[kBins];
   __shared__ uint32_t s_offsets[kBins];
   __shared__ uint32_t s_dead;
   __shared__ uint32_t s_total;
+  __shared__ uint16_t s_wsurv[kBlockSize / 32][64];
 
   const int tid = threadIdx.x;
+  const int lane = tid & 31;
+  const int warp = tid >> 5;
+  const uint32_t lower_mask = (1u << lane) - 1u;
   const int tile_idx = blockIdx.x;
   if (tile_idx >= n_tiles) return;
 
@@ -72,44 +92,67 @@ cwc_scan_kernel(const uint32_t* __restrict__ code, int code_len,
   }
   __syncthreads();
 
-  for (int j = tid; j < code_len; j += kBlockSize) {
-    const uint32_t c = code[j];
-    const uint32_t c_hi = c >> 16;
-    const uint32_t c_lo = c & 0xFFFFu;
-    const int oh = __popc(x_hi & c_hi);
-    const int r = max_ov - oh;
-    if (r < 0) {
-      s_dead = 1u;
-      s_bin[j] = 255u;
-    } else {
-      const int cl = __popc(c_lo);
-      const uint8_t bin = (r <= 16) ? d_kill_bin[w_lo][cl][r] : 255u;
-      s_bin[j] = bin;
-      if (bin < kBins) {
-        s_packed[j] = (static_cast<uint32_t>(r) << 16) | c_lo;
-        atomicAdd(&s_counts[bin], 1u);
+  uint32_t rp0 = 0u, rp1 = 0u, rp2 = 0u;
+  uint8_t rb0 = 255u, rb1 = 255u, rb2 = 255u;
+
+  auto proc_word = [&](int j, uint32_t& pk_out, uint8_t& bin_out) {
+    uint8_t bin = 255u;
+    uint32_t pk = 0u;
+    if (j < code_len) {
+      const uint32_t c = __ldg(&code[j]);
+      const int r = max_ov - __popc(x_hi & (c >> 16));
+      if (r < 0) {
+        s_dead = 1u;
+      } else {
+        const uint32_t c_lo = c & 0xFFFFu;
+        const uint8_t b0 = (r <= 16) ? d_kill_bin[w_lo][__popc(c_lo)][r] : 255u;
+        if (b0 < kBins) {
+          bin = b0;
+          pk = (static_cast<uint32_t>(r) << 16) | c_lo;
+          atomicAdd(&s_counts[bin], 1u);
+        }
       }
     }
+    pk_out = pk;
+    bin_out = bin;
+  };
+
+  proc_word(tid, rp0, rb0);
+  if (code_len > kBlockSize) proc_word(tid + kBlockSize, rp1, rb1);
+  if (code_len > 2 * kBlockSize) proc_word(tid + 2 * kBlockSize, rp2, rb2);
+  for (int j = tid + 3 * kBlockSize; j < code_len; j += kBlockSize) {
+    uint32_t pk;
+    uint8_t bin;
+    proc_word(j, pk, bin);
   }
   __syncthreads();
 
   if (s_dead != 0u) return;
 
-  if (tid == 0) {
-    uint32_t acc = 0u;
-    for (int b = 0; b < kBins; ++b) {
-      s_offsets[b] = acc;
-      acc += s_counts[b];
-    }
-    s_total = acc;
-  }
+  warp_scan_16bins(s_counts, s_offsets, s_total, tid);
   __syncthreads();
 
-  for (int j = tid; j < code_len; j += kBlockSize) {
-    const uint8_t bin = s_bin[j];
+  auto scatter_word = [&](uint32_t pk, uint8_t bin) {
     if (bin < kBins) {
       const uint32_t pos = atomicAdd(&s_offsets[bin], 1u);
-      s_active[pos] = s_packed[j];
+      s_active[pos] = pk;
+    }
+  };
+  scatter_word(rp0, rb0);
+  if (code_len > kBlockSize) scatter_word(rp1, rb1);
+  if (code_len > 2 * kBlockSize) scatter_word(rp2, rb2);
+  if (code_len > 3 * kBlockSize) {
+    for (int j = tid + 3 * kBlockSize; j < code_len; j += kBlockSize) {
+      const uint32_t c = __ldg(&code[j]);
+      const int r = max_ov - __popc(x_hi & (c >> 16));
+      if (r >= 0) {
+        const uint32_t c_lo = c & 0xFFFFu;
+        const uint8_t bin = (r <= 16) ? d_kill_bin[w_lo][__popc(c_lo)][r] : 255u;
+        if (bin < kBins) {
+          const uint32_t pos = atomicAdd(&s_offsets[bin], 1u);
+          s_active[pos] = (static_cast<uint32_t>(r) << 16) | c_lo;
+        }
+      }
     }
   }
   __syncthreads();
@@ -119,20 +162,19 @@ cwc_scan_kernel(const uint32_t* __restrict__ code, int code_len,
   const uint32_t lo_end = lo_offsets[w_lo + 1];
   const uint32_t hi_shifted = x_hi << 16;
 
-  for (uint32_t idx = lo_start + tid; idx < lo_end; idx += kBlockSize) {
-    const uint32_t x_lo = static_cast<uint32_t>(lo_words[idx]);
+  auto deep_scan = [&](uint32_t x_lo, int k_start) {
     bool ok = true;
-    int k = 0;
+    int k = k_start;
     for (; k + 3 < n_active; k += 4) {
       const uint32_t p0 = s_active[k];
       const uint32_t p1 = s_active[k + 1];
       const uint32_t p2 = s_active[k + 2];
       const uint32_t p3 = s_active[k + 3];
       const bool bad =
-          (__popc(x_lo & (p0 & 0xFFFFu)) > static_cast<int>(p0 >> 16)) |
-          (__popc(x_lo & (p1 & 0xFFFFu)) > static_cast<int>(p1 >> 16)) |
-          (__popc(x_lo & (p2 & 0xFFFFu)) > static_cast<int>(p2 >> 16)) |
-          (__popc(x_lo & (p3 & 0xFFFFu)) > static_cast<int>(p3 >> 16));
+          (__popc(x_lo & p0) > static_cast<int>(p0 >> 16)) |
+          (__popc(x_lo & p1) > static_cast<int>(p1 >> 16)) |
+          (__popc(x_lo & p2) > static_cast<int>(p2 >> 16)) |
+          (__popc(x_lo & p3) > static_cast<int>(p3 >> 16));
       if (bad) {
         ok = false;
         break;
@@ -141,7 +183,7 @@ cwc_scan_kernel(const uint32_t* __restrict__ code, int code_len,
     if (ok) {
       for (; k < n_active; ++k) {
         const uint32_t p0 = s_active[k];
-        if (__popc(x_lo & (p0 & 0xFFFFu)) > static_cast<int>(p0 >> 16)) {
+        if (__popc(x_lo & p0) > static_cast<int>(p0 >> 16)) {
           ok = false;
           break;
         }
@@ -153,6 +195,53 @@ cwc_scan_kernel(const uint32_t* __restrict__ code, int code_len,
         out_words[slot] = hi_shifted | x_lo;
       }
     }
+  };
+
+  if (n_active >= 3) {
+    const uint32_t f0 = s_active[0];
+    const uint32_t f1 = s_active[1];
+    const uint32_t f2 = s_active[2];
+    const int r0 = static_cast<int>(f0 >> 16);
+    const int r1 = static_cast<int>(f1 >> 16);
+    const int r2 = static_cast<int>(f2 >> 16);
+    uint32_t q_cnt = 0u;
+    for (uint32_t base = lo_start + static_cast<uint32_t>(warp) * 32u; base < lo_end;
+         base += static_cast<uint32_t>(kBlockSize)) {
+      const uint32_t idx = base + static_cast<uint32_t>(lane);
+      bool pass = false;
+      uint32_t x_lo = 0u;
+      if (idx < lo_end) {
+        x_lo = static_cast<uint32_t>(lo_words[idx]);
+        pass = (__popc(x_lo & f0) <= r0) & (__popc(x_lo & f1) <= r1) & (__popc(x_lo & f2) <= r2);
+      }
+      const uint32_t m = __ballot_sync(0xFFFFFFFFu, pass);
+      if (m != 0u) {
+        if (pass) {
+          s_wsurv[warp][q_cnt + static_cast<uint32_t>(__popc(m & lower_mask))] =
+              static_cast<uint16_t>(x_lo);
+        }
+        __syncwarp();
+        q_cnt += static_cast<uint32_t>(__popc(m));
+        if (q_cnt >= 32u) {
+          const uint32_t sx = static_cast<uint32_t>(s_wsurv[warp][lane]);
+          const uint32_t rem = q_cnt - 32u;
+          const uint16_t shifted = (static_cast<uint32_t>(lane) < rem) ? s_wsurv[warp][32u + lane] : 0u;
+          __syncwarp();
+          if (static_cast<uint32_t>(lane) < rem) s_wsurv[warp][lane] = shifted;
+          __syncwarp();
+          q_cnt = rem;
+          deep_scan(sx, 3);
+        }
+      }
+    }
+    __syncwarp();
+    if (static_cast<uint32_t>(lane) < q_cnt) {
+      deep_scan(static_cast<uint32_t>(s_wsurv[warp][lane]), 3);
+    }
+  } else {
+    for (uint32_t idx = lo_start + tid; idx < lo_end; idx += kBlockSize) {
+      deep_scan(static_cast<uint32_t>(lo_words[idx]), 0);
+    }
   }
 }
 
@@ -161,16 +250,31 @@ cwc_scan_kernel(const uint32_t* __restrict__ code, int code_len,
 // candidate set of hole h is exactly what cwc_scan_kernel returns for that sub-code.
 //   - A codeword killing the whole tile through its upper bits (r < 0) kills the tile only for the
 //     holes that contain it (s_dead is a hole mask).
-//   - Kill bins 0..15 hold codewords present in every hole (their conflict ends the candidate),
-//     bins 16..31 hold the remaining codewords; the scan order only affects speed, not the result.
-//   - A candidate keeps `alive` = holes it is still conflict-free in; it exits once alive == 0.
-//   - Output: (word, alive-hole mask) pairs; *out_count is the exact total (may exceed out_cap).
+//   - Kill bins 0..15 hold codewords present in every hole (`0..n_full-1`), bins 16..31 hold
+//     partial-hole codewords (`n_full..n_active-1`); scan order affects speed only, never output.
+//   - Phase E optimization: zero-stack register-cached prologue + 32-lane warp prefix sum,
+//     warp-level 2-stage register prefilter (K1 = 4 core words, fallback K1 = 2) with per-warp
+//     64-slot SMEM survivor queue (`s_wsurv[8][64]`), split 4x-unrolled core-kill (zero s_apres
+//     reads) + 4x-unrolled partial-kill loop.
 // Dynamic shared memory layout:
-//   uint32_t s_packed[code_len]
 //   uint32_t s_active[code_len]
 //   uint32_t s_apres[code_len]
-//   uint8_t  s_bin[code_len]
 constexpr int kBatchBins = 2 * kBins;
+
+__device__ __forceinline__ void warp_scan_32bins(uint32_t* s_counts, uint32_t* s_offsets,
+                                                 uint32_t& s_nfull, uint32_t& s_total, int tid) {
+  if (tid < kBatchBins) {
+    const uint32_t c = s_counts[tid];
+    uint32_t inc = c;
+    for (int off = 1; off < kBatchBins; off <<= 1) {
+      const uint32_t v = __shfl_up_sync(0xFFFFFFFFu, inc, off);
+      if (tid >= off) inc += v;
+    }
+    s_offsets[tid] = inc - c;
+    if (tid == kBins - 1) s_nfull = inc;
+    if (tid == kBatchBins - 1) s_total = inc;
+  }
+}
 
 __global__ void __launch_bounds__(kBlockSize)
 cwc_scan_batch_kernel(const uint32_t* __restrict__ code, const uint32_t* __restrict__ pres,
@@ -182,17 +286,20 @@ cwc_scan_batch_kernel(const uint32_t* __restrict__ code, const uint32_t* __restr
                       uint32_t* __restrict__ out_words, uint32_t* __restrict__ out_mask,
                       uint32_t out_cap, uint32_t* __restrict__ out_count) {
   extern __shared__ unsigned char smem[];
-  uint32_t* s_packed = reinterpret_cast<uint32_t*>(smem);
-  uint32_t* s_active = s_packed + code_len;
+  uint32_t* s_active = reinterpret_cast<uint32_t*>(smem);
   uint32_t* s_apres = s_active + code_len;
-  uint8_t* s_bin = reinterpret_cast<uint8_t*>(s_apres + code_len);
 
   __shared__ uint32_t s_counts[kBatchBins];
   __shared__ uint32_t s_offsets[kBatchBins];
   __shared__ uint32_t s_dead;
+  __shared__ uint32_t s_nfull;
   __shared__ uint32_t s_total;
+  __shared__ uint16_t s_wsurv[kBlockSize / 32][64];
 
   const int tid = threadIdx.x;
+  const int lane = tid & 31;
+  const int warp = tid >> 5;
+  const uint32_t lower_mask = (1u << lane) - 1u;
   const int tile_idx = blockIdx.x;
   if (tile_idx >= n_tiles) return;
 
@@ -204,68 +311,146 @@ cwc_scan_batch_kernel(const uint32_t* __restrict__ code, const uint32_t* __restr
   if (tid < kBatchBins) s_counts[tid] = 0u;
   if (tid == 0) {
     s_dead = 0u;
+    s_nfull = 0u;
     s_total = 0u;
   }
   __syncthreads();
 
-  for (int j = tid; j < code_len; j += kBlockSize) {
-    const uint32_t c = code[j];
-    const uint32_t pm = pres[j] & full_mask;
-    const uint32_t c_lo = c & 0xFFFFu;
-    const int r = max_ov - __popc(x_hi & (c >> 16));
-    if (pm == 0u) {
-      s_bin[j] = 255u;  // absent from every hole
-    } else if (r < 0) {
-      atomicOr(&s_dead, pm);
-      s_bin[j] = 255u;
-    } else {
-      const uint8_t b0 = (r <= 16) ? d_kill_bin[w_lo][__popc(c_lo)][r] : 255u;
-      const uint8_t bin =
-          (b0 < kBins) ? static_cast<uint8_t>(pm == full_mask ? b0 : b0 + kBins) : 255u;
-      s_bin[j] = bin;
-      if (bin < kBatchBins) {
-        s_packed[j] = (static_cast<uint32_t>(r) << 16) | c_lo;
-        atomicAdd(&s_counts[bin], 1u);
+  uint32_t rp0 = 0u, rp1 = 0u, rp2 = 0u;
+  uint32_t rm0 = 0u, rm1 = 0u, rm2 = 0u;
+  uint8_t rb0 = 255u, rb1 = 255u, rb2 = 255u;
+
+  auto proc_word = [&](int j, uint32_t& pk_out, uint32_t& pm_out, uint8_t& bin_out) {
+    uint8_t bin = 255u;
+    uint32_t pk = 0u;
+    uint32_t pm = 0u;
+    if (j < code_len) {
+      const uint32_t c = __ldg(&code[j]);
+      pm = __ldg(&pres[j]) & full_mask;
+      if (pm != 0u) {
+        const int r = max_ov - __popc(x_hi & (c >> 16));
+        if (r < 0) {
+          atomicOr(&s_dead, pm);
+        } else {
+          const uint32_t c_lo = c & 0xFFFFu;
+          const uint8_t b0 = (r <= 16) ? d_kill_bin[w_lo][__popc(c_lo)][r] : 255u;
+          if (b0 < kBins) {
+            bin = static_cast<uint8_t>(pm == full_mask ? b0 : b0 + kBins);
+            pk = (static_cast<uint32_t>(r) << 16) | c_lo;
+            atomicAdd(&s_counts[bin], 1u);
+          }
+        }
       }
     }
+    pk_out = pk;
+    pm_out = pm;
+    bin_out = bin;
+  };
+
+  proc_word(tid, rp0, rm0, rb0);
+  if (code_len > kBlockSize) proc_word(tid + kBlockSize, rp1, rm1, rb1);
+  if (code_len > 2 * kBlockSize) proc_word(tid + 2 * kBlockSize, rp2, rm2, rb2);
+  for (int j = tid + 3 * kBlockSize; j < code_len; j += kBlockSize) {
+    uint32_t pk, pm;
+    uint8_t bin;
+    proc_word(j, pk, pm, bin);
   }
   __syncthreads();
 
   const uint32_t alive0 = full_mask & ~s_dead;
   if (alive0 == 0u) return;
 
-  if (tid == 0) {
-    uint32_t acc = 0u;
-    for (int b = 0; b < kBatchBins; ++b) {
-      s_offsets[b] = acc;
-      acc += s_counts[b];
-    }
-    s_total = acc;
-  }
+  warp_scan_32bins(s_counts, s_offsets, s_nfull, s_total, tid);
   __syncthreads();
 
-  for (int j = tid; j < code_len; j += kBlockSize) {
-    const uint8_t bin = s_bin[j];
+  auto scatter_word = [&](uint32_t pk, uint32_t pm, uint8_t bin) {
     if (bin < kBatchBins) {
       const uint32_t pos = atomicAdd(&s_offsets[bin], 1u);
-      s_active[pos] = s_packed[j];
-      s_apres[pos] = pres[j] & full_mask;
+      s_active[pos] = pk;
+      if (bin >= kBins) s_apres[pos] = pm;
+    }
+  };
+  scatter_word(rp0, rm0, rb0);
+  if (code_len > kBlockSize) scatter_word(rp1, rm1, rb1);
+  if (code_len > 2 * kBlockSize) scatter_word(rp2, rm2, rb2);
+  if (code_len > 3 * kBlockSize) {
+    for (int j = tid + 3 * kBlockSize; j < code_len; j += kBlockSize) {
+      const uint32_t c = __ldg(&code[j]);
+      const uint32_t pm = __ldg(&pres[j]) & full_mask;
+      if (pm != 0u) {
+        const int r = max_ov - __popc(x_hi & (c >> 16));
+        if (r >= 0) {
+          const uint32_t c_lo = c & 0xFFFFu;
+          const uint8_t b0 = (r <= 16) ? d_kill_bin[w_lo][__popc(c_lo)][r] : 255u;
+          if (b0 < kBins) {
+            const uint8_t bin = static_cast<uint8_t>(pm == full_mask ? b0 : b0 + kBins);
+            const uint32_t pos = atomicAdd(&s_offsets[bin], 1u);
+            s_active[pos] = (static_cast<uint32_t>(r) << 16) | c_lo;
+            if (bin >= kBins) s_apres[pos] = pm;
+          }
+        }
+      }
     }
   }
   __syncthreads();
 
+  const int n_full = static_cast<int>(s_nfull);
   const int n_active = static_cast<int>(s_total);
+  const uint32_t lo_start = lo_offsets[w_lo];
   const uint32_t lo_end = lo_offsets[w_lo + 1];
   const uint32_t hi_shifted = x_hi << 16;
 
-  for (uint32_t idx = lo_offsets[w_lo] + tid; idx < lo_end; idx += kBlockSize) {
-    const uint32_t x_lo = static_cast<uint32_t>(lo_words[idx]);
-    uint32_t alive = alive0;
-    for (int k = 0; k < n_active; ++k) {
+  auto deep_scan = [&](uint32_t x_lo, int k_start) {
+    bool ok = true;
+    int k = k_start;
+    for (; k + 3 < n_full; k += 4) {
       const uint32_t p0 = s_active[k];
-      if (__popc(x_lo & (p0 & 0xFFFFu)) > static_cast<int>(p0 >> 16)) {
-        alive &= ~s_apres[k];
-        if (alive == 0u) break;
+      const uint32_t p1 = s_active[k + 1];
+      const uint32_t p2 = s_active[k + 2];
+      const uint32_t p3 = s_active[k + 3];
+      const bool bad =
+          (__popc(x_lo & p0) > static_cast<int>(p0 >> 16)) |
+          (__popc(x_lo & p1) > static_cast<int>(p1 >> 16)) |
+          (__popc(x_lo & p2) > static_cast<int>(p2 >> 16)) |
+          (__popc(x_lo & p3) > static_cast<int>(p3 >> 16));
+      if (bad) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) {
+      for (; k < n_full; ++k) {
+        const uint32_t p0 = s_active[k];
+        if (__popc(x_lo & p0) > static_cast<int>(p0 >> 16)) {
+          ok = false;
+          break;
+        }
+      }
+    }
+    if (!ok) return;
+
+    uint32_t alive = alive0;
+    k = n_full;
+    for (; k + 3 < n_active; k += 4) {
+      const uint32_t p0 = s_active[k];
+      const uint32_t p1 = s_active[k + 1];
+      const uint32_t p2 = s_active[k + 2];
+      const uint32_t p3 = s_active[k + 3];
+      uint32_t kill = 0u;
+      if (__popc(x_lo & p0) > static_cast<int>(p0 >> 16)) kill |= s_apres[k];
+      if (__popc(x_lo & p1) > static_cast<int>(p1 >> 16)) kill |= s_apres[k + 1];
+      if (__popc(x_lo & p2) > static_cast<int>(p2 >> 16)) kill |= s_apres[k + 2];
+      if (__popc(x_lo & p3) > static_cast<int>(p3 >> 16)) kill |= s_apres[k + 3];
+      alive &= ~kill;
+      if (alive == 0u) break;
+    }
+    if (alive != 0u) {
+      for (; k < n_active; ++k) {
+        const uint32_t p0 = s_active[k];
+        if (__popc(x_lo & p0) > static_cast<int>(p0 >> 16)) {
+          alive &= ~s_apres[k];
+          if (alive == 0u) break;
+        }
       }
     }
     if (alive != 0u) {
@@ -274,6 +459,95 @@ cwc_scan_batch_kernel(const uint32_t* __restrict__ code, const uint32_t* __restr
         out_words[slot] = hi_shifted | x_lo;
         out_mask[slot] = alive;
       }
+    }
+  };
+
+  if (n_full >= 4) {
+    const uint32_t f0 = s_active[0];
+    const uint32_t f1 = s_active[1];
+    const uint32_t f2 = s_active[2];
+    const uint32_t f3 = s_active[3];
+    const int r0 = static_cast<int>(f0 >> 16);
+    const int r1 = static_cast<int>(f1 >> 16);
+    const int r2 = static_cast<int>(f2 >> 16);
+    const int r3 = static_cast<int>(f3 >> 16);
+    uint32_t q_cnt = 0u;
+    for (uint32_t base = lo_start + static_cast<uint32_t>(warp) * 32u; base < lo_end;
+         base += static_cast<uint32_t>(kBlockSize)) {
+      const uint32_t idx = base + static_cast<uint32_t>(lane);
+      bool pass = false;
+      uint32_t x_lo = 0u;
+      if (idx < lo_end) {
+        x_lo = static_cast<uint32_t>(lo_words[idx]);
+        pass = (__popc(x_lo & f0) <= r0) & (__popc(x_lo & f1) <= r1) &
+               (__popc(x_lo & f2) <= r2) & (__popc(x_lo & f3) <= r3);
+      }
+      const uint32_t m = __ballot_sync(0xFFFFFFFFu, pass);
+      if (m != 0u) {
+        if (pass) {
+          s_wsurv[warp][q_cnt + static_cast<uint32_t>(__popc(m & lower_mask))] =
+              static_cast<uint16_t>(x_lo);
+        }
+        __syncwarp();
+        q_cnt += static_cast<uint32_t>(__popc(m));
+        if (q_cnt >= 32u) {
+          const uint32_t sx = static_cast<uint32_t>(s_wsurv[warp][lane]);
+          const uint32_t rem = q_cnt - 32u;
+          const uint16_t shifted = (static_cast<uint32_t>(lane) < rem) ? s_wsurv[warp][32u + lane] : 0u;
+          __syncwarp();
+          if (static_cast<uint32_t>(lane) < rem) s_wsurv[warp][lane] = shifted;
+          __syncwarp();
+          q_cnt = rem;
+          deep_scan(sx, 4);
+        }
+      }
+    }
+    __syncwarp();
+    if (static_cast<uint32_t>(lane) < q_cnt) {
+      deep_scan(static_cast<uint32_t>(s_wsurv[warp][lane]), 4);
+    }
+  } else if (n_full >= 2) {
+    const uint32_t f0 = s_active[0];
+    const uint32_t f1 = s_active[1];
+    const int r0 = static_cast<int>(f0 >> 16);
+    const int r1 = static_cast<int>(f1 >> 16);
+    uint32_t q_cnt = 0u;
+    for (uint32_t base = lo_start + static_cast<uint32_t>(warp) * 32u; base < lo_end;
+         base += static_cast<uint32_t>(kBlockSize)) {
+      const uint32_t idx = base + static_cast<uint32_t>(lane);
+      bool pass = false;
+      uint32_t x_lo = 0u;
+      if (idx < lo_end) {
+        x_lo = static_cast<uint32_t>(lo_words[idx]);
+        pass = (__popc(x_lo & f0) <= r0) & (__popc(x_lo & f1) <= r1);
+      }
+      const uint32_t m = __ballot_sync(0xFFFFFFFFu, pass);
+      if (m != 0u) {
+        if (pass) {
+          s_wsurv[warp][q_cnt + static_cast<uint32_t>(__popc(m & lower_mask))] =
+              static_cast<uint16_t>(x_lo);
+        }
+        __syncwarp();
+        q_cnt += static_cast<uint32_t>(__popc(m));
+        if (q_cnt >= 32u) {
+          const uint32_t sx = static_cast<uint32_t>(s_wsurv[warp][lane]);
+          const uint32_t rem = q_cnt - 32u;
+          const uint16_t shifted = (static_cast<uint32_t>(lane) < rem) ? s_wsurv[warp][32u + lane] : 0u;
+          __syncwarp();
+          if (static_cast<uint32_t>(lane) < rem) s_wsurv[warp][lane] = shifted;
+          __syncwarp();
+          q_cnt = rem;
+          deep_scan(sx, 2);
+        }
+      }
+    }
+    __syncwarp();
+    if (static_cast<uint32_t>(lane) < q_cnt) {
+      deep_scan(static_cast<uint32_t>(s_wsurv[warp][lane]), 2);
+    }
+  } else {
+    for (uint32_t idx = lo_start + tid; idx < lo_end; idx += kBlockSize) {
+      deep_scan(static_cast<uint32_t>(lo_words[idx]), 0);
     }
   }
 }
@@ -655,8 +929,7 @@ int cwc_gpu_scan(void* handle,
   }
 
   CK(cudaMemset(h->d_out_count, 0, sizeof(uint32_t)));
-  const size_t smem_bytes =
-      static_cast<size_t>(code_len) * (sizeof(uint32_t) * 2 + sizeof(uint8_t)) + 64;
+  const size_t smem_bytes = static_cast<size_t>(code_len) * sizeof(uint32_t) + 64;
   if (smem_bytes > 48u * 1024u) {
     CK(cudaFuncSetAttribute(cwc_scan_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize,
                             static_cast<int>(smem_bytes)));
@@ -684,13 +957,12 @@ int cwc_gpu_scan(void* handle,
   return 0;
 }
 
-// A1: batched multi-hole scan. `pres[j]` bit h = codeword j is present in hole h (n_holes <= 32).
-// Writes min(total, host_out_cap) (word, hole-mask) pairs; *total_found is the exact pair count, so
-// the caller detects overflow as *total_found > host_out_cap (never silently truncated).
-int cwc_gpu_scan_batch(void* handle,
-                       const uint32_t* code, const uint32_t* pres, int code_len, int n_holes,
-                       uint32_t* host_out_words, uint32_t* host_out_mask, uint32_t host_out_cap,
-                       uint32_t* total_found, float* kernel_ms) {
+// Asynchronous half of `cwc_gpu_scan_batch`: uploads inputs and enqueues the kernel, then returns
+// without waiting. The caller must call `cwc_gpu_scan_batch_finish` with the same `host_out_cap`
+// before any other call on this handle (all calls share the device buffers and default stream).
+int cwc_gpu_scan_batch_launch(void* handle,
+                              const uint32_t* code, const uint32_t* pres, int code_len, int n_holes,
+                              uint32_t host_out_cap) {
   CwcGpuHandle* h = static_cast<CwcGpuHandle*>(handle);
   if (n_holes < 1 || n_holes > 32) {
     snprintf(g_err, sizeof g_err, "cwc_gpu_scan_batch: n_holes=%d out of range 1..=32", n_holes);
@@ -732,8 +1004,7 @@ int cwc_gpu_scan_batch(void* handle,
   const uint32_t full_mask = (n_holes == 32) ? 0xFFFFFFFFu : ((1u << n_holes) - 1u);
 
   CK(cudaMemset(h->d_out_count, 0, sizeof(uint32_t)));
-  const size_t smem_bytes =
-      static_cast<size_t>(code_len) * (sizeof(uint32_t) * 3 + sizeof(uint8_t)) + 64;
+  const size_t smem_bytes = static_cast<size_t>(code_len) * (sizeof(uint32_t) * 2) + 64;
   if (smem_bytes > 48u * 1024u) {
     CK(cudaFuncSetAttribute(cwc_scan_batch_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize,
                             static_cast<int>(smem_bytes)));
@@ -746,6 +1017,14 @@ int cwc_gpu_scan_batch(void* handle,
       h->d_bat_words, h->d_bat_mask, host_out_cap, h->d_out_count);
   CK(cudaGetLastError());
   CK(cudaEventRecord(h->ev_stop));
+  return 0;
+}
+
+// Waits for the batch enqueued by `cwc_gpu_scan_batch_launch` and copies its results out.
+int cwc_gpu_scan_batch_finish(void* handle,
+                              uint32_t* host_out_words, uint32_t* host_out_mask, uint32_t host_out_cap,
+                              uint32_t* total_found, float* kernel_ms) {
+  CwcGpuHandle* h = static_cast<CwcGpuHandle*>(handle);
   CK(cudaEventSynchronize(h->ev_stop));
   CK(cudaEventElapsedTime(kernel_ms, h->ev_start, h->ev_stop));
 
@@ -760,6 +1039,18 @@ int cwc_gpu_scan_batch(void* handle,
   }
   *total_found = found;
   return 0;
+}
+
+// A1: batched multi-hole scan. `pres[j]` bit h = codeword j is present in hole h (n_holes <= 32).
+// Writes min(total, host_out_cap) (word, hole-mask) pairs; *total_found is the exact pair count, so
+// the caller detects overflow as *total_found > host_out_cap (never silently truncated).
+int cwc_gpu_scan_batch(void* handle,
+                       const uint32_t* code, const uint32_t* pres, int code_len, int n_holes,
+                       uint32_t* host_out_words, uint32_t* host_out_mask, uint32_t host_out_cap,
+                       uint32_t* total_found, float* kernel_ms) {
+  if (cwc_gpu_scan_batch_launch(handle, code, pres, code_len, n_holes, host_out_cap) != 0) return 1;
+  return cwc_gpu_scan_batch_finish(handle, host_out_words, host_out_mask, host_out_cap, total_found,
+                                   kernel_ms);
 }
 
 int cwc_gpu_reservoir(void* handle,

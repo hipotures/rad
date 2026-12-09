@@ -14,6 +14,8 @@
 //!       Pipelined GPU + Rust BBMC Destroy & Repair benchmark with anti-cycling & drift metrics
 //!       (`--batch-holes B`, default 16: B holes per island step in one batched GPU scan;
 //!       `--batch-holes 1` runs the original single-hole path)
+//!       (`--scan-pipeline on|off`, default on: overlap hole selection and BBMC dispatch with the
+//!       batched GPU scan of the previous batch; `off` waits for each batch scan)
 //!   cwc mode-b ... [--block-threads auto|128|256] [--pt-ladder scale|pinned]
 //!       Mode B islands; `auto` uses the 128-thread kernel for M <= 200, else 256 threads;
 //!       `--pt-ladder pinned` keeps the coldest PT rung at the design T_min (opt-in)
@@ -697,6 +699,7 @@ fn cmd_dr_bench(args: &[String]) {
     let mut dip_recover_budget = 250u64;
     let mut batch_holes = 16usize;
     let mut escape_relax_pct = 0u32;
+    let mut scan_pipeline = true;
     let mut report_sec = 60u64;
     let mut checkpoint_path: Option<PathBuf> = None;
     let mut checkpoint_sec = 300u64;
@@ -736,6 +739,14 @@ fn cmd_dr_bench(args: &[String]) {
             "--dip-recover" => { dip_recover_budget = args[i + 1].parse().unwrap(); i += 2; }
             "--batch-holes" => { batch_holes = args[i + 1].parse().unwrap_or_else(|e| die(e)); i += 2; }
             "--escape-relax" => { escape_relax_pct = args[i + 1].parse().unwrap_or_else(|e| die(e)); i += 2; }
+            "--scan-pipeline" => {
+                scan_pipeline = match args[i + 1].as_str() {
+                    "on" => true,
+                    "off" => false,
+                    v => die(format!("--scan-pipeline {v}: expected on|off")),
+                };
+                i += 2;
+            }
             "--report-sec" => { report_sec = args[i + 1].parse().unwrap(); i += 2; }
             "--checkpoint" => { checkpoint_path = Some(PathBuf::from(&args[i + 1])); i += 2; }
             "--checkpoint-sec" => { checkpoint_sec = args[i + 1].parse().unwrap(); i += 2; }
@@ -783,6 +794,7 @@ fn cmd_dr_bench(args: &[String]) {
         dip_stall,
         dip_recover_budget,
         batch_holes,
+        scan_pipeline,
         escape_relax_pct,
         report_sec,
         checkpoint_path,

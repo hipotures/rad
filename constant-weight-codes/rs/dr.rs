@@ -72,6 +72,31 @@ impl DestroyKind {
     }
 }
 
+/// `base_code` -> current-code index map of a `ReservoirGuide` (see `cluster_map`).
+pub struct ClusterMap {
+    base_to_curr: Vec<usize>,
+    matched: usize,
+}
+
+/// Multiplicative hasher for small integer keys (ghost ids). Set membership results do not depend
+/// on the hasher, so this only replaces SipHash cost.
+#[derive(Default)]
+pub struct MulHasher(u64);
+
+impl std::hash::Hasher for MulHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(8) ^ b as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        }
+    }
+    fn write_u32(&mut self, x: u32) {
+        self.0 = (self.0 ^ x as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+}
+
 /// Compact ghost-cluster guide built from GPU reservoir R_{<=K}(C) (external words only).
 pub struct ReservoirGuide {
     pub base_code: Vec<u32>,
@@ -138,19 +163,9 @@ impl ReservoirGuide {
     /// Sample a mutually compatible cluster of external ghosts from R_{<=K}(C) and return
     /// the indices in `curr_code` corresponding to S = U F(g), topped up to `k` if needed.
     /// Prefer ghosts touching unmoved core words (shell locked out where possible).
-    pub fn sample_cluster_hole(
-        &self,
-        curr_code: &[u32],
-        p: CwcParams,
-        k: usize,
-        core_set: &HashSet<u32>,
-        rattled: &HashSet<u32>,
-        rng: &mut Rng,
-    ) -> Option<Vec<usize>> {
-        if self.ghost_words.is_empty() {
-            return None;
-        }
-        // Map base_code index -> curr_code index (if still present).
+    /// Map `base_code` indices to `curr_code` indices (`usize::MAX` if absent). Depends only on
+    /// the two codes, so one map serves every hole of an A1 batch.
+    pub fn cluster_map(&self, curr_code: &[u32]) -> ClusterMap {
         let mut word_to_curr = std::collections::HashMap::with_capacity(curr_code.len() * 2);
         for (i, &w) in curr_code.iter().enumerate() {
             word_to_curr.insert(w, i);
@@ -163,7 +178,39 @@ impl ReservoirGuide {
                 matched += 1;
             }
         }
-        if matched * 2 < curr_code.len() {
+        ClusterMap { base_to_curr, matched }
+    }
+
+    pub fn sample_cluster_hole(
+        &self,
+        curr_code: &[u32],
+        p: CwcParams,
+        k: usize,
+        core_set: &HashSet<u32>,
+        rattled: &HashSet<u32>,
+        rng: &mut Rng,
+    ) -> Option<Vec<usize>> {
+        let core_ok = core_flags(curr_code, core_set, rattled);
+        let map = self.cluster_map(curr_code);
+        self.sample_cluster_hole_mapped(curr_code, &map, &core_ok, p, k, rng)
+    }
+
+    /// `sample_cluster_hole` with a precomputed `cluster_map(curr_code)` and
+    /// `core_flags(curr_code, ..)` (same RNG draws, same result).
+    pub fn sample_cluster_hole_mapped(
+        &self,
+        curr_code: &[u32],
+        map: &ClusterMap,
+        core_ok: &[bool],
+        p: CwcParams,
+        k: usize,
+        rng: &mut Rng,
+    ) -> Option<Vec<usize>> {
+        if self.ghost_words.is_empty() {
+            return None;
+        }
+        let base_to_curr = &map.base_to_curr;
+        if map.matched * 2 < curr_code.len() {
             return None;
         }
 
@@ -192,8 +239,7 @@ impl ReservoirGuide {
                         all_present = false;
                         break;
                     }
-                    let cw = curr_code[ci];
-                    if core_set.contains(&cw) && !rattled.contains(&cw) {
+                    if core_ok[ci] {
                         core_hits += 1;
                     }
                 }
@@ -225,7 +271,8 @@ impl ReservoirGuide {
             }
         }
 
-        let mut tried_ghosts: HashSet<u32> = HashSet::with_capacity(256);
+        let mut tried_ghosts: HashSet<u32, std::hash::BuildHasherDefault<MulHasher>> =
+            HashSet::with_capacity_and_hasher(256, Default::default());
         tried_ghosts.insert(seed_gid as u32);
 
         // Greedily grow mutually compatible ghost cluster maximizing shared conflicts inside S.
@@ -268,8 +315,7 @@ impl ReservoirGuide {
                             shared += 1;
                         } else {
                             added += 1;
-                            let cw = curr_code[ci];
-                            if core_set.contains(&cw) && !rattled.contains(&cw) {
+                            if core_ok[ci] {
                                 core_add += 1;
                             }
                         }
@@ -311,21 +357,18 @@ impl ReservoirGuide {
                 .filter(|&i| !in_curr[i])
                 .map(|i| {
                     let w = curr_code[i];
-                    let is_unmoved_core = if core_set.contains(&w) && !rattled.contains(&w) {
-                        1u32
-                    } else {
-                        0u32
-                    };
+                    let is_unmoved_core = u32::from(core_ok[i]);
                     let ov = (pivot_w & w).count_ones();
                     (is_unmoved_core, ov, rng.next_u64(), i)
                 })
                 .collect();
-            scored.sort_unstable_by(|a, b| {
+            let need = k - hole_curr.len();
+            top_k_by(&mut scored, need, |a, b| {
                 b.0.cmp(&a.0)
                     .then_with(|| b.1.cmp(&a.1))
                     .then_with(|| a.2.cmp(&b.2))
             });
-            for &(_, _, _, ci) in scored.iter().take(k - hole_curr.len()) {
+            for &(_, _, _, ci) in scored.iter() {
                 hole_curr.push(ci);
             }
         }
@@ -356,24 +399,71 @@ pub fn select_hole_guided(
     res_guide: Option<&ReservoirGuide>,
     rng: &mut Rng,
 ) -> Vec<usize> {
+    let core_ok = core_flags(code, core_set, rattled);
+    select_hole_flagged(code, p, k, kind, &core_ok, None, core_set, rattled, res_guide, rng)
+}
+
+/// `core_ok[i]` = codeword `i` is in the unmoved rigid core and not rattled. Computed once per
+/// island step and shared by all holes of a batch (the per-word HashSet probes dominated hole
+/// selection cost).
+pub fn core_flags(code: &[u32], core_set: &HashSet<u32>, rattled: &HashSet<u32>) -> Vec<bool> {
+    code.iter().map(|w| core_set.contains(w) && !rattled.contains(w)).collect()
+}
+
+/// Keep the first `k` elements of `v` under `cmp`, in `cmp` order: O(m) selection + O(k log k)
+/// sort instead of a full O(m log m) sort. Identical result to sort + take(k) for a strict order.
+fn top_k_by<T, F: FnMut(&T, &T) -> std::cmp::Ordering>(v: &mut Vec<T>, k: usize, mut cmp: F) {
+    if k == 0 {
+        v.clear();
+        return;
+    }
+    if k < v.len() {
+        v.select_nth_unstable_by(k - 1, &mut cmp);
+        v.truncate(k);
+    }
+    v.sort_unstable_by(cmp);
+}
+
+/// `select_hole_guided` with precomputed `core_flags` (same RNG draws, same result).
+#[allow(clippy::too_many_arguments)]
+pub fn select_hole_flagged(
+    code: &[u32],
+    p: CwcParams,
+    k: usize,
+    kind: DestroyKind,
+    core_ok: &[bool],
+    cluster_map: Option<&ClusterMap>,
+    core_set: &HashSet<u32>,
+    rattled: &HashSet<u32>,
+    res_guide: Option<&ReservoirGuide>,
+    rng: &mut Rng,
+) -> Vec<usize> {
     let m = code.len();
     let k = k.min(m);
     let max_ov = p.max_overlap();
 
     match kind {
         DestroyKind::ReservoirCluster => {
-            if let Some(guide) = res_guide
-                && let Some(h) = guide.sample_cluster_hole(code, p, k, core_set, rattled, rng)
-            {
-                return h;
+            if let Some(guide) = res_guide {
+                let local;
+                let map = match cluster_map {
+                    Some(m) => m,
+                    None => {
+                        local = guide.cluster_map(code);
+                        &local
+                    }
+                };
+                if let Some(h) = guide.sample_cluster_hole_mapped(code, map, core_ok, p, k, rng) {
+                    return h;
+                }
             }
             // Fallback to CoreCavity if reservoir doesn't match or is absent
-            select_hole_guided(code, p, k, DestroyKind::CoreCavity, core_set, rattled, None, rng)
+            select_hole_flagged(code, p, k, DestroyKind::CoreCavity, core_ok, None, core_set, rattled, None, rng)
         }
         DestroyKind::CoreCavity => {
             // Pick pivot strictly inside the unmoved rigid core; lock out rattled/shell words!
             let core_indices: Vec<usize> = (0..m)
-                .filter(|&i| core_set.contains(&code[i]) && !rattled.contains(&code[i]))
+                .filter(|&i| core_ok[i])
                 .collect();
             let center = if !core_indices.is_empty() {
                 core_indices[rng.below(core_indices.len())]
@@ -385,7 +475,7 @@ pub fn select_hole_guided(
                 .map(|i| {
                     let is_core = if i == center {
                         2u32
-                    } else if core_set.contains(&code[i]) && !rattled.contains(&code[i]) {
+                    } else if core_ok[i] {
                         1u32
                     } else {
                         0u32
@@ -398,17 +488,17 @@ pub fn select_hole_guided(
                     (is_core, ov, rng.next_u64(), i)
                 })
                 .collect();
-            scored.sort_unstable_by(|a, b| {
+            top_k_by(&mut scored, k, |a, b| {
                 b.0.cmp(&a.0)
                     .then_with(|| b.1.cmp(&a.1))
                     .then_with(|| a.2.cmp(&b.2))
             });
-            scored.into_iter().take(k).map(|x| x.3).collect()
+            scored.into_iter().map(|x| x.3).collect()
         }
         DestroyKind::CoreBall2 => {
             // Two-pivot tight kissing cavity strictly inside unmoved rigid core (shell locked out).
             let core_indices: Vec<usize> = (0..m)
-                .filter(|&i| core_set.contains(&code[i]) && !rattled.contains(&code[i]))
+                .filter(|&i| core_ok[i])
                 .collect();
             let c0 = if !core_indices.is_empty() {
                 core_indices[rng.below(core_indices.len())]
@@ -438,7 +528,7 @@ pub fn select_hole_guided(
                 .map(|i| {
                     let is_core = if i == c0 || i == c1 {
                         2u32
-                    } else if core_set.contains(&code[i]) && !rattled.contains(&code[i]) {
+                    } else if core_ok[i] {
                         1u32
                     } else {
                         0u32
@@ -451,12 +541,12 @@ pub fn select_hole_guided(
                     (is_core, sc, rng.next_u64(), i)
                 })
                 .collect();
-            scored.sort_unstable_by(|a, b| {
+            top_k_by(&mut scored, k, |a, b| {
                 b.0.cmp(&a.0)
                     .then_with(|| b.1.cmp(&a.1))
                     .then_with(|| a.2.cmp(&b.2))
             });
-            scored.into_iter().take(k).map(|x| x.3).collect()
+            scored.into_iter().map(|x| x.3).collect()
         }
         DestroyKind::Ball => {
             let center = rng.below(m);
@@ -471,8 +561,8 @@ pub fn select_hole_guided(
                     (ov, rng.next_u64(), i)
                 })
                 .collect();
-            scored.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-            scored.into_iter().take(k).map(|x| x.2).collect()
+            top_k_by(&mut scored, k, |a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+            scored.into_iter().map(|x| x.2).collect()
         }
         DestroyKind::Bridge => {
             let c0 = rng.below(m);
@@ -500,8 +590,8 @@ pub fn select_hole_guided(
                     (sc, rng.next_u64(), i)
                 })
                 .collect();
-            scored.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-            scored.into_iter().take(k).map(|x| x.2).collect()
+            top_k_by(&mut scored, k, |a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+            scored.into_iter().map(|x| x.2).collect()
         }
         DestroyKind::Tension => {
             let mut best_hub = rng.below(m);
@@ -530,8 +620,8 @@ pub fn select_hole_guided(
                     (ov, rng.next_u64(), i)
                 })
                 .collect();
-            scored.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-            scored.into_iter().take(k).map(|x| x.2).collect()
+            top_k_by(&mut scored, k, |a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+            scored.into_iter().map(|x| x.2).collect()
         }
         DestroyKind::Slice => {
             let mut mask = 0u32;
@@ -541,8 +631,8 @@ pub fn select_hole_guided(
             let mut scored: Vec<(u32, u64, usize)> = (0..m)
                 .map(|i| ((code[i] & mask).count_ones(), rng.next_u64(), i))
                 .collect();
-            scored.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-            scored.into_iter().take(k).map(|x| x.2).collect()
+            top_k_by(&mut scored, k, |a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+            scored.into_iter().map(|x| x.2).collect()
         }
     }
 }
@@ -699,6 +789,9 @@ pub struct DrConfig {
     /// A1: holes generated per island step and scanned in one batched GPU launch (1..=32).
     /// 1 = the original single-hole path (unchanged code path, single-hole scan kernel).
     pub batch_holes: usize,
+    /// Overlap host work (hole selection, dispatch) with the batched GPU scan of the previous
+    /// batch (`--scan-pipeline on`, default). `off` = launch + wait per batch (pre-pipeline order).
+    pub scan_pipeline: bool,
     /// With `prefer_escape`: percent of island steps (0..=100) on which in-hull replacements are
     /// allowed (escape filter lifted for that step); 0 = strict prefer-escape (default).
     pub escape_relax_pct: u32,
@@ -828,6 +921,110 @@ struct HoleOutcome {
 
 /// Shared state of one A1 batch (all holes come from the same island code). The worker that
 /// completes the last hole applies the batch to the pool and releases the island.
+/// An A1 batch whose GPU scan is in flight (scan pipeline).
+struct InFlightBatch {
+    pend: crate::gpu::PendingBatch,
+    island: usize,
+    code: Vec<u32>,
+    holes: Vec<Vec<usize>>,
+    kinds: Vec<DestroyKind>,
+}
+
+/// A batch whose scan has completed (`finish_inflight`).
+struct DoneBatch {
+    island: usize,
+    code: Vec<u32>,
+    holes: Vec<Vec<usize>>,
+    kinds: Vec<DestroyKind>,
+    scan: crate::gpu::BatchScanResult,
+    regrew: u32,
+}
+
+/// Wait for an in-flight batch (with H4 output regrowth on overflow).
+fn finish_inflight(scanner: &mut GpuScanner, f: InFlightBatch, max_scan_cap: u32) -> Result<DoneBatch, String> {
+    let InFlightBatch { pend, island, code, holes, kinds } = f;
+    let (scan, regrew) = scanner.scan_batch_finish_regrow(pend, &code, &holes, max_scan_cap)?;
+    Ok(DoneBatch { island, code, holes, kinds, scan, regrew })
+}
+
+/// Turn a finished batched scan into BBMC work items and send them to the worker pool.
+/// Returns `true` if the worker channel is closed (producer must stop).
+fn dispatch_batch(
+    d: DoneBatch,
+    max_bbmc_cands: usize,
+    shared: &(Mutex<SharedPool>, Condvar),
+    tx: &std::sync::mpsc::SyncSender<WorkItem>,
+) -> bool {
+    let DoneBatch { island: isl_idx, code: code_snap, holes, kinds, mut scan, regrew } = d;
+    let nh = holes.len();
+    let per_hole_ms = scan.kernel_ms / nh as f32;
+    let mut items: Vec<WorkItem> = Vec::with_capacity(nh);
+    {
+        let (lock, cv) = shared;
+        let mut pool = lock.lock().unwrap();
+        pool.summary.scan_regrows += regrew as u64;
+        if scan.overflowed {
+            pool.summary.overflow_holes += nh as u64;
+            for _ in 0..nh {
+                pool.summary.gpu_ms_samples.push(per_hole_ms);
+            }
+        } else {
+            for (h, hole_idx) in holes.iter().enumerate() {
+                let cands = std::mem::take(&mut scan.per_hole[h]);
+                // N1: hard BBMC candidate cap before any O(|V|^2) allocation.
+                if cands.len() > max_bbmc_cands {
+                    pool.summary.too_large_holes += 1;
+                    pool.summary.gpu_ms_samples.push(per_hole_ms);
+                    pool.summary.cand_sizes.push(cands.len() as u32);
+                    continue;
+                }
+                let mut is_hole = vec![false; code_snap.len()];
+                for &hi in hole_idx {
+                    is_hole[hi] = true;
+                }
+                let mut rem_code = Vec::with_capacity(code_snap.len() - hole_idx.len());
+                let mut hole_words = Vec::with_capacity(hole_idx.len());
+                for (i, &w) in code_snap.iter().enumerate() {
+                    if is_hole[i] {
+                        hole_words.push(w);
+                    } else {
+                        rem_code.push(w);
+                    }
+                }
+                items.push(WorkItem {
+                    island: isl_idx,
+                    kind: kinds[h],
+                    rem_code,
+                    hole_words,
+                    candidates: cands,
+                    gpu_ms: per_hole_ms,
+                    is_dip_attempt: false,
+                    dip_ban_words: Vec::new(),
+                    batch: None,
+                });
+            }
+        }
+        if items.is_empty() {
+            pool.islands[isl_idx].busy = false;
+            cv.notify_one();
+            return false;
+        }
+    }
+    let bctx = Arc::new(BatchCtx {
+        island: isl_idx,
+        gpu_ms_per_hole: per_hole_ms,
+        remaining: AtomicUsize::new(items.len()),
+        outcomes: Mutex::new((0..items.len()).map(|_| None).collect()),
+    });
+    for (slot, mut it) in items.into_iter().enumerate() {
+        it.batch = Some((Arc::clone(&bctx), slot));
+        if tx.send(it).is_err() {
+            return true;
+        }
+    }
+    false
+}
+
 struct BatchCtx {
     island: usize,
     gpu_ms_per_hole: f32,
@@ -1298,6 +1495,9 @@ pub fn run_dr_benchmark(start_code: &[u32], cfg: &DrConfig) -> Result<DrSummary,
         .as_ref()
         .map_or(start_code, |c| c.best_drifted_code.as_slice());
     let mut res_guide: Option<ReservoirGuide> = None;
+    // Code the current `res_guide` was built from: the guide is a pure function of this code, so a
+    // periodic refresh on an unchanged best code is skipped (identical guide, no GPU rebuild).
+    let mut res_guide_code: Vec<u32> = Vec::new();
     let mut init_shell: HashSet<u32> = HashSet::new();
     if cfg.surgical && cfg.res_k > 0 {
         let res = scanner.build_reservoir_checked(res_init_code, cfg.res_k, 1_500_000, 4_000_000)?;
@@ -1314,6 +1514,7 @@ pub fn run_dr_benchmark(start_code: &[u32], cfg: &DrConfig) -> Result<DrSummary,
             hull.out_of_hull_count(res_init_code)
         );
         res_guide = Some(guide);
+        res_guide_code = res_init_code.to_vec();
     }
 
     let core_set_fresh: HashSet<u32> = seed_set.difference(&init_shell).copied().collect();
@@ -1980,6 +2181,7 @@ pub fn run_dr_benchmark(start_code: &[u32], cfg: &DrConfig) -> Result<DrSummary,
     let mut warned_ovf = false;
     let mut warned_to = false;
 
+    let mut inflight: Option<InFlightBatch> = None;
     while Instant::now() < deadline && !stop_requested() {
         let (isl_idx, code_snap, fire_dip, core_snap, rattled_snap) = {
             let (lock, cv) = &*shared;
@@ -2037,9 +2239,20 @@ pub fn run_dr_benchmark(start_code: &[u32], cfg: &DrConfig) -> Result<DrSummary,
                 let pool = lock.lock().unwrap();
                 pool.best_drifted_code.clone()
             };
-            let res =
-                scanner.build_reservoir_checked(&best_for_res, cfg.res_k, 1_500_000, 4_000_000)?;
-            res_guide = Some(ReservoirGuide::from_reservoir(&best_for_res, &res));
+            if best_for_res != res_guide_code {
+                // The reservoir build shares the scanner: complete any in-flight batch first.
+                if let Some(f) = inflight.take() {
+                    let d = finish_inflight(&mut scanner, f, cfg.max_scan_cap)?;
+                    gpu_total_ms += d.scan.kernel_ms as f64;
+                    if dispatch_batch(d, cfg.max_bbmc_cands, &shared, &tx) {
+                        break;
+                    }
+                }
+                let res =
+                    scanner.build_reservoir_checked(&best_for_res, cfg.res_k, 1_500_000, 4_000_000)?;
+                res_guide = Some(ReservoirGuide::from_reservoir(&best_for_res, &res));
+                res_guide_code = best_for_res;
+            }
         }
 
         if batch_holes >= 2 && !fire_dip {
@@ -2063,6 +2276,8 @@ pub fn run_dr_benchmark(start_code: &[u32], cfg: &DrConfig) -> Result<DrSummary,
             let mut holes: Vec<Vec<usize>> = Vec::with_capacity(batch_holes);
             let mut kinds: Vec<DestroyKind> = Vec::with_capacity(batch_holes);
             let mut seen: HashSet<Vec<usize>> = HashSet::with_capacity(batch_holes * 2);
+            let core_ok = core_flags(&code_snap, &core_snap, &rattled_snap);
+            let cmap = res_guide.as_ref().map(|g| g.cluster_map(&code_snap));
             for _ in 0..batch_holes {
                 let k = cfg.k_choices[rng.below(cfg.k_choices.len())];
                 let kind = if cfg.adaptive_policy {
@@ -2074,11 +2289,13 @@ pub fn run_dr_benchmark(start_code: &[u32], cfg: &DrConfig) -> Result<DrSummary,
                 };
                 // Deduplicate identical hole sets (bounded retries per slot).
                 for _attempt in 0..4 {
-                    let mut hole_idx = select_hole_guided(
+                    let mut hole_idx = select_hole_flagged(
                         &code_snap,
                         cfg.params,
                         k,
                         kind,
+                        &core_ok,
+                        cmap.as_ref(),
                         &core_snap,
                         &rattled_snap,
                         res_guide.as_ref(),
@@ -2101,80 +2318,39 @@ pub fn run_dr_benchmark(start_code: &[u32], cfg: &DrConfig) -> Result<DrSummary,
                 cv.notify_one();
                 continue;
             }
-            let (mut scan, regrew) = scanner.scan_batch_regrow(&code_snap, &holes, cfg.max_scan_cap)?;
-            gpu_total_ms += scan.kernel_ms as f64;
-            let nh = holes.len();
-            let per_hole_ms = scan.kernel_ms / nh as f32;
-            let mut items: Vec<WorkItem> = Vec::with_capacity(nh);
-            {
-                let (lock, cv) = &*shared;
-                let mut pool = lock.lock().unwrap();
-                pool.summary.scan_regrows += regrew as u64;
-                if scan.overflowed {
-                    pool.summary.overflow_holes += nh as u64;
-                    for _ in 0..nh {
-                        pool.summary.gpu_ms_samples.push(per_hole_ms);
+            // Scan pipeline: finish the previous in-flight batch, launch this one, then dispatch the
+            // previous batch to the workers while the GPU scans this one.
+            let prev = match inflight.take() {
+                Some(f) => Some(finish_inflight(&mut scanner, f, cfg.max_scan_cap)?),
+                None => None,
+            };
+            let pend = scanner.scan_batch_launch(&code_snap, &holes)?;
+            inflight = Some(InFlightBatch { pend, island: isl_idx, code: code_snap, holes, kinds });
+            if !cfg.scan_pipeline {
+                // Pre-pipeline order: wait for this batch right away.
+                if let Some(f) = inflight.take() {
+                    let d = finish_inflight(&mut scanner, f, cfg.max_scan_cap)?;
+                    gpu_total_ms += d.scan.kernel_ms as f64;
+                    if dispatch_batch(d, cfg.max_bbmc_cands, &shared, &tx) {
+                        break;
                     }
-                } else {
-                    for (h, hole_idx) in holes.iter().enumerate() {
-                        let cands = std::mem::take(&mut scan.per_hole[h]);
-                        // N1: hard BBMC candidate cap before any O(|V|^2) allocation.
-                        if cands.len() > cfg.max_bbmc_cands {
-                            pool.summary.too_large_holes += 1;
-                            pool.summary.gpu_ms_samples.push(per_hole_ms);
-                            pool.summary.cand_sizes.push(cands.len() as u32);
-                            continue;
-                        }
-                        let mut is_hole = vec![false; code_snap.len()];
-                        for &hi in hole_idx {
-                            is_hole[hi] = true;
-                        }
-                        let mut rem_code = Vec::with_capacity(code_snap.len() - hole_idx.len());
-                        let mut hole_words = Vec::with_capacity(hole_idx.len());
-                        for (i, &w) in code_snap.iter().enumerate() {
-                            if is_hole[i] {
-                                hole_words.push(w);
-                            } else {
-                                rem_code.push(w);
-                            }
-                        }
-                        items.push(WorkItem {
-                            island: isl_idx,
-                            kind: kinds[h],
-                            rem_code,
-                            hole_words,
-                            candidates: cands,
-                            gpu_ms: per_hole_ms,
-                            is_dip_attempt: false,
-                            dip_ban_words: Vec::new(),
-                            batch: None,
-                        });
-                    }
-                }
-                if items.is_empty() {
-                    pool.islands[isl_idx].busy = false;
-                    cv.notify_one();
-                    continue;
                 }
             }
-            let bctx = Arc::new(BatchCtx {
-                island: isl_idx,
-                gpu_ms_per_hole: per_hole_ms,
-                remaining: AtomicUsize::new(items.len()),
-                outcomes: Mutex::new((0..items.len()).map(|_| None).collect()),
-            });
-            let mut send_failed = false;
-            for (slot, mut it) in items.into_iter().enumerate() {
-                it.batch = Some((Arc::clone(&bctx), slot));
-                if tx.send(it).is_err() {
-                    send_failed = true;
+            if let Some(d) = prev {
+                gpu_total_ms += d.scan.kernel_ms as f64;
+                if dispatch_batch(d, cfg.max_bbmc_cands, &shared, &tx) {
                     break;
                 }
             }
-            if send_failed {
-                break;
-            }
         } else {
+            // The single-hole scan shares the scanner: complete any in-flight batch first.
+            if let Some(f) = inflight.take() {
+                let d = finish_inflight(&mut scanner, f, cfg.max_scan_cap)?;
+                gpu_total_ms += d.scan.kernel_ms as f64;
+                if dispatch_batch(d, cfg.max_bbmc_cands, &shared, &tx) {
+                    break;
+                }
+            }
             let k = cfg.k_choices[rng.below(cfg.k_choices.len())];
             let kind = if fire_dip {
                 if rng.below(2) == 0 {
@@ -2489,6 +2665,15 @@ pub fn run_dr_benchmark(start_code: &[u32], cfg: &DrConfig) -> Result<DrSummary,
     }
 
     // N1: Signal workers to abort in-flight preprocessing/BBMC immediately on deadline OR SIGINT!
+    if let Some(f) = inflight.take() {
+        // Stopped with a batch in flight: complete the GPU work and release its island unapplied.
+        let d = finish_inflight(&mut scanner, f, cfg.max_scan_cap)?;
+        gpu_total_ms += d.scan.kernel_ms as f64;
+        let (lock, cv) = &*shared;
+        let mut pool = lock.lock().unwrap();
+        pool.islands[d.island].busy = false;
+        cv.notify_all();
+    }
     worker_abort.store(true, Ordering::Relaxed);
     drop(tx);
     for h in handles {
@@ -2853,6 +3038,318 @@ fn format_dr_spectrum(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[allow(clippy::needless_range_loop)]
+    fn ref_sample_cluster_hole(
+        this: &ReservoirGuide,
+        curr_code: &[u32],
+        p: CwcParams,
+        k: usize,
+        core_set: &HashSet<u32>,
+        rattled: &HashSet<u32>,
+        rng: &mut Rng,
+    ) -> Option<Vec<usize>> {
+        if this.ghost_words.is_empty() {
+            return None;
+        }
+        // Map base_code index -> curr_code index (if still present).
+        let mut word_to_curr = std::collections::HashMap::with_capacity(curr_code.len() * 2);
+        for (i, &w) in curr_code.iter().enumerate() {
+            word_to_curr.insert(w, i);
+        }
+        let mut base_to_curr = vec![usize::MAX; this.base_code.len()];
+        let mut matched = 0usize;
+        for (bi, &bw) in this.base_code.iter().enumerate() {
+            if let Some(&ci) = word_to_curr.get(&bw) {
+                base_to_curr[bi] = ci;
+                matched += 1;
+            }
+        }
+        if matched * 2 < curr_code.len() {
+            return None;
+        }
+
+        let max_ov = p.max_overlap();
+        let mk = this.max_k;
+        let ng = this.ghost_words.len();
+
+        // Pick a seed ghost whose conflicts are currently present in curr_code and touch the rigid core.
+        // Prefer low-conflict ghosts (nc in 2..=4) first so banning F(g_1) guarantees feasible dips!
+        let mut seed_gid = usize::MAX;
+        for pass in 0..2 {
+            let max_nc = if pass == 0 { 4 } else { mk };
+            for _ in 0..64 {
+                let gid = rng.below(ng);
+                let nc = this.ghost_nconf[gid] as usize;
+                if nc < 2 || nc > max_nc {
+                    continue;
+                }
+                let off = gid * mk;
+                let mut all_present = true;
+                let mut core_hits = 0usize;
+                for j in 0..nc {
+                    let bi = this.ghost_cidx[off + j] as usize;
+                    let ci = base_to_curr[bi];
+                    if ci == usize::MAX {
+                        all_present = false;
+                        break;
+                    }
+                    let cw = curr_code[ci];
+                    if core_set.contains(&cw) && !rattled.contains(&cw) {
+                        core_hits += 1;
+                    }
+                }
+                if all_present && core_hits > 0 {
+                    seed_gid = gid;
+                    break;
+                }
+            }
+            if seed_gid != usize::MAX {
+                break;
+            }
+        }
+        if seed_gid == usize::MAX {
+            return None;
+        }
+
+        let mut cluster: Vec<u32> = vec![this.ghost_words[seed_gid]];
+        let mut in_hole_base = vec![false; this.base_code.len()];
+        let mut hole_base: Vec<usize> = Vec::with_capacity(k + 8);
+        let mut hole_curr: Vec<usize> = Vec::with_capacity(k + 8);
+
+        let nc0 = this.ghost_nconf[seed_gid] as usize;
+        for j in 0..nc0 {
+            let bi = this.ghost_cidx[seed_gid * mk + j] as usize;
+            if !in_hole_base[bi] {
+                in_hole_base[bi] = true;
+                hole_base.push(bi);
+                hole_curr.push(base_to_curr[bi]);
+            }
+        }
+
+        let mut tried_ghosts: HashSet<u32> = HashSet::with_capacity(256);
+        tried_ghosts.insert(seed_gid as u32);
+
+        // Greedily grow mutually compatible ghost cluster maximizing shared conflicts inside S.
+        while hole_curr.len() < k {
+            let mut candidates: Vec<(i32, u32)> = Vec::new();
+            // Sample up to 16 codewords from current S and inspect ghosts touching them.
+            let n_probe = hole_base.len().min(16);
+            for _ in 0..n_probe {
+                let bi = hole_base[rng.below(hole_base.len())];
+                let list = &this.inv_by_code[bi];
+                if list.is_empty() {
+                    continue;
+                }
+                let take = list.len().min(24);
+                for _ in 0..take {
+                    let gid_u32 = list[rng.below(list.len())];
+                    if !tried_ghosts.insert(gid_u32) {
+                        continue;
+                    }
+                    let gid = gid_u32 as usize;
+                    let gw = this.ghost_words[gid];
+                    // Must be pairwise compatible with every ghost already in `cluster`!
+                    if !cluster.iter().all(|&cg| (cg & gw).count_ones() <= max_ov) {
+                        continue;
+                    }
+                    let nc = this.ghost_nconf[gid] as usize;
+                    let off = gid * mk;
+                    let mut all_present = true;
+                    let mut shared = 0i32;
+                    let mut added = 0i32;
+                    let mut core_add = 0i32;
+                    for j in 0..nc {
+                        let b2 = this.ghost_cidx[off + j] as usize;
+                        let ci = base_to_curr[b2];
+                        if ci == usize::MAX {
+                            all_present = false;
+                            break;
+                        }
+                        if in_hole_base[b2] {
+                            shared += 1;
+                        } else {
+                            added += 1;
+                            let cw = curr_code[ci];
+                            if core_set.contains(&cw) && !rattled.contains(&cw) {
+                                core_add += 1;
+                            }
+                        }
+                    }
+                    if all_present && hole_curr.len() + (added as usize) <= k + 4 {
+                        // Strongly reward high shared-conflict density (many compatible ghosts per hole word!)
+                        let sc = shared * 20 - added * 5 + core_add * 4;
+                        candidates.push((sc, gid_u32));
+                    }
+                }
+            }
+            if candidates.is_empty() {
+                break;
+            }
+            candidates.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+            let pick_range = candidates.len().min(4);
+            let gid = candidates[rng.below(pick_range)].1 as usize;
+            cluster.push(this.ghost_words[gid]);
+            let nc = this.ghost_nconf[gid] as usize;
+            let off = gid * mk;
+            for j in 0..nc {
+                let bi = this.ghost_cidx[off + j] as usize;
+                if !in_hole_base[bi] {
+                    in_hole_base[bi] = true;
+                    hole_base.push(bi);
+                    hole_curr.push(base_to_curr[bi]);
+                }
+            }
+        }
+
+        // Top up to exact target `k` using tightest core neighbors around the cluster's words.
+        if hole_curr.len() < k {
+            let mut in_curr = vec![false; curr_code.len()];
+            for &ci in &hole_curr {
+                in_curr[ci] = true;
+            }
+            let pivot_w = curr_code[hole_curr[0]];
+            let mut scored: Vec<(u32, u32, u64, usize)> = (0..curr_code.len())
+                .filter(|&i| !in_curr[i])
+                .map(|i| {
+                    let w = curr_code[i];
+                    let is_unmoved_core = if core_set.contains(&w) && !rattled.contains(&w) {
+                        1u32
+                    } else {
+                        0u32
+                    };
+                    let ov = (pivot_w & w).count_ones();
+                    (is_unmoved_core, ov, rng.next_u64(), i)
+                })
+                .collect();
+            scored.sort_unstable_by(|a, b| {
+                b.0.cmp(&a.0)
+                    .then_with(|| b.1.cmp(&a.1))
+                    .then_with(|| a.2.cmp(&b.2))
+            });
+            for &(_, _, _, ci) in scored.iter().take(k - hole_curr.len()) {
+                hole_curr.push(ci);
+            }
+        }
+        hole_curr.truncate(k);
+        Some(hole_curr)
+    }
+
+    #[test]
+    fn cluster_hole_fast_path_matches_reference() {
+        // Verbatim pre-optimization implementation above vs the batched fast path
+        // (precomputed cluster map + core flags, MulHasher, top-k top-up).
+        let p = CwcParams::new(32, 12, 13).unwrap();
+        let max_ov = p.max_overlap();
+        let mut g = Rng::new(11);
+        let mut code: Vec<u32> = Vec::new();
+        while code.len() < 60 {
+            let x = crate::mode_b::random_cw_word(p, &mut g);
+            if !code.contains(&x) {
+                code.push(x);
+            }
+        }
+        let max_k = 8usize;
+        let (mut words, mut nconf, mut cidx) = (Vec::new(), Vec::new(), Vec::new());
+        while words.len() < 3000 {
+            let x = crate::mode_b::random_cw_word(p, &mut g);
+            if code.contains(&x) || words.contains(&x) {
+                continue;
+            }
+            let conf: Vec<u16> = (0..code.len())
+                .filter(|&i| (code[i] & x).count_ones() > max_ov)
+                .map(|i| i as u16)
+                .collect();
+            if conf.is_empty() || conf.len() > max_k {
+                continue;
+            }
+            words.push(x);
+            nconf.push(conf.len() as u8);
+            for j in 0..max_k {
+                cidx.push(conf.get(j).copied().unwrap_or(0));
+            }
+        }
+        let total = words.len() as u32;
+        let res = crate::gpu::Reservoir {
+            max_k,
+            code_len: code.len(),
+            words,
+            nconf,
+            cidx,
+            total_found: total,
+            overflowed: false,
+            kernel_ms: 0.0,
+        };
+        let guide = ReservoirGuide::from_reservoir(&code, &res);
+        assert!(guide.ghost_words.len() > 100);
+        // Current code: base code with a few words swapped out and shuffled order.
+        let mut curr = code.clone();
+        curr.swap(0, 17);
+        curr.swap(5, 40);
+        curr[3] = crate::mode_b::random_cw_word(p, &mut g);
+        let core: HashSet<u32> = curr.iter().copied().step_by(2).collect();
+        let rattled: HashSet<u32> = curr.iter().copied().step_by(9).collect();
+        let ok = core_flags(&curr, &core, &rattled);
+        let map = guide.cluster_map(&curr);
+        let mut some = 0;
+        for seed in 0..400u64 {
+            for &k in &[6usize, 10, 14, 20] {
+                let r = ref_sample_cluster_hole(&guide, &curr, p, k, &core, &rattled, &mut Rng::new(seed));
+                let a = guide.sample_cluster_hole_mapped(&curr, &map, &ok, p, k, &mut Rng::new(seed));
+                assert_eq!(r, a, "seed={seed} k={k}");
+                let b = guide.sample_cluster_hole(&curr, p, k, &core, &rattled, &mut Rng::new(seed));
+                assert_eq!(r, b);
+                let h1 = select_hole_guided(
+                    &curr, p, k, DestroyKind::ReservoirCluster, &core, &rattled, Some(&guide), &mut Rng::new(seed),
+                );
+                let h2 = select_hole_flagged(
+                    &curr, p, k, DestroyKind::ReservoirCluster, &ok, Some(&map), &core, &rattled, Some(&guide),
+                    &mut Rng::new(seed),
+                );
+                assert_eq!(h1, h2);
+                some += r.is_some() as usize;
+            }
+        }
+        assert!(some > 100, "cluster path exercised only {some} times");
+    }
+
+    #[test]
+    fn top_k_hole_selection_matches_full_sort() {
+        // Partial top-k selection must return exactly the first k of the fully sorted order
+        // (k = m forces the full sort); RNG draws do not depend on k.
+        let p = CwcParams::new(32, 12, 13).unwrap();
+        let mut g = Rng::new(7);
+        let mut code: Vec<u32> = Vec::new();
+        while code.len() < 200 {
+            let x = crate::mode_b::random_cw_word(p, &mut g);
+            if !code.contains(&x) {
+                code.push(x);
+            }
+        }
+        let core: HashSet<u32> = code.iter().copied().step_by(2).collect();
+        let rattled: HashSet<u32> = code.iter().copied().step_by(7).collect();
+        let ok = core_flags(&code, &core, &rattled);
+        for kind in [
+            DestroyKind::Ball,
+            DestroyKind::Bridge,
+            DestroyKind::Tension,
+            DestroyKind::Slice,
+            DestroyKind::CoreCavity,
+            DestroyKind::CoreBall2,
+        ] {
+            for seed in 0..20u64 {
+                for &k in &[1usize, 8, 16, 33] {
+                    let a = select_hole_flagged(&code, p, k, kind, &ok, None, &core, &rattled, None, &mut Rng::new(seed));
+                    let full = select_hole_flagged(
+                        &code, p, code.len(), kind, &ok, None, &core, &rattled, None, &mut Rng::new(seed),
+                    );
+                    assert_eq!(a, full[..k].to_vec(), "{kind:?} seed={seed} k={k}");
+                    let b = select_hole_guided(&code, p, k, kind, &core, &rattled, None, &mut Rng::new(seed));
+                    assert_eq!(a, b);
+                }
+            }
+        }
+    }
 
     #[test]
     fn adaptive_policy_shifts_to_high_yield_while_preserving_floor() {

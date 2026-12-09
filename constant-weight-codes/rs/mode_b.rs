@@ -912,10 +912,11 @@ pub fn run_mode_b_parity(p: CwcParams, seed_code: &[u32]) -> Result<(), String> 
     Ok(())
 }
 
-/// B5: `auto` threshold for the 128-thread Mode B kernel. RTX 4090 calibration (5 s/point,
-/// 768 islands, OPTIMIZATION_RESEARCH.md Phase B): 128 threads won at M = 73/113/156/177
-/// (+16/+8/+3.4/+1.0..1.7 %) and lost at M = 244/407/442/647 (-5.5/-10/-8/-7 %), tie at 310.
-pub const AUTO_BLOCK128_MAX_M: usize = 200;
+/// Phase E: `auto` threshold for the 128-thread Mode B kernel. With the bit-transposed
+/// 2nd-difference kernel (`cuda/mode_b.cu`), Step B runs in O(c0 + n_extra) popcounts and total
+/// SMEM stays <= 15.8 KiB even at M=647 (6 blocks/SM = 1 wave for 768 islands on RTX 4090),
+/// so 128 threads/block beats 256 threads/block by 1.36x-1.63x across all M up to 1024.
+pub const AUTO_BLOCK128_MAX_M: usize = 1024;
 
 /// B5: `--block-threads auto` policy: 128 threads for M <= AUTO_BLOCK128_MAX_M, else 256.
 pub fn auto_block_threads(m: usize) -> u32 {

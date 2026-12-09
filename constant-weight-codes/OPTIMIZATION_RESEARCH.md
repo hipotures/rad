@@ -975,3 +975,158 @@ Final two runs (plan5):
 | A(27,12,13) prefer-escape + `--escape-relax 20` | 2,212 | 137 | 2 | 87 |
 
 Same picture as above: in total 28 runs, all VERIFIED, no upgrades.
+
+---
+
+## Phase E implementation status (2026-12-09)
+
+Phase E introduces three major algorithmic and architectural speedups across both engines — Mode B
+and Mode A / D&R — all verified 100 % bit-exact with 0 register spills on RTX 4090 (`sm_89`):
+
+1. **D&R host producer optimizations + CPU/GPU scan pipelining** (`rs/dr.rs`, `rs/gpu.rs`,
+   `cuda/cwc_gpu.cu`, `rs/main.rs`).
+2. **Bit-transposed second-difference Mode B CUDA kernel** (`cuda/mode_b.cu`, `rs/mode_b.rs`).
+3. **Warp-level 2-stage register-prefilter Mode A scanners** (`cuda/cwc_gpu.cu`, both batched
+   `cwc_scan_batch_kernel` and single-hole `cwc_scan_kernel`).
+
+### E1: D&R producer optimizations & CPU/GPU scan pipelining (`rs/dr.rs`, `rs/gpu.rs`, `rs/main.rs`)
+
+- **Host-side hole selection** (`rs/dr.rs`):
+  - `top_k_by` partial selection + precomputed `core_flags` mask per island batch (avoids repeated
+    full sorts and hash lookups across `batch_holes` slots).
+  - `ReservoirGuide` cached across batches (rebuilt only when `best_drifted_code` changes) plus
+    `ClusterMap` with `MulHasher` for `ReservoirCluster` (60 µs → 27 µs per cluster hole).
+  - Unit tests `top_k_hole_selection_matches_full_sort` and `cluster_hole_fast_path_matches_reference`
+    verify exact equivalence.
+- **CPU/GPU scan pipelining** (`cuda/cwc_gpu.cu`, `rs/gpu.rs`, `rs/dr.rs`, `rs/main.rs`):
+  - Split `cwc_gpu_scan_batch` into `cwc_gpu_scan_batch_launch` / `cwc_gpu_scan_batch_finish`
+    (exposed as `GpuScanner::scan_batch_launch` / `scan_batch_finish` with `PendingBatch`).
+  - Producer overlaps batch N+1 hole preparation and previous batch worker dispatch behind the
+    in-flight GPU scan of batch N (CLI `--scan-pipeline on|off`, default `on`).
+
+### E2: Bit-transposed second-difference Mode B kernel (`cuda/mode_b.cu`, `rs/mode_b.rs`)
+
+- **Exact algebraic identity:** for a single bit-swap $b_1 \to b_0$ of word $u$, every neighbor
+  $w_k$ changes overlap by $\Delta o_k = \text{bit}_{b_0}(w_k) - \text{bit}_{b_1}(w_k) \in \{-1, 0, +1\}$.
+  Expanding each neighbor's penalty change gives the exact second-difference decomposition:
+  $$\Delta \text{pen}(b_1, b_0) = F[b_1] + G[b_0] - H(b_1, b_0),$$
+  where $F[b_1], G[b_0]$ are $O(n)$ per-bit first-difference tables and
+  $H(b_1, b_0) = \sum_k \text{bit}_{b_1}(w_k)\,\text{bit}_{b_0}(w_k)\,C(o_k)$ with
+  $C(o) = p(o-1) - 2p(o) + p(o+1)$ piecewise-constant per overlap bucket ($B_0$: $o=\text{max\_ov}$,
+  $B_{-1}$: $o=\text{max\_ov}-1$, $B_{>0}$: $o>\text{max\_ov}$, $B_1$: $o=\text{max\_ov}+1$, plus
+  3-bit bit-sliced PAWS weights $\text{wt}-1 \in 0..7$).
+- **GPU realization:**
+  - Step A1 performs warp-aggregated compaction of `uint16_t` neighbor indices (`s_idx0`, `s_idx_c`)
+    and computes an $O(1)$ duplicate-ban bitmask `s_dup_mask[b1] >> b0` whenever $o = w - 1$.
+  - Step A2 packs each bucket into 32-word transposed bitplanes in a unified 22-chunk SMEM pool
+    (`s_plane[22 * 32]`) via a 5-stage warp XOR bit-matrix transpose (`warp_transpose32_xor`,
+    ~20 ops vs 192 for 32 ballots), fused with `s_fg_str` / `s_fg_soft` accumulation.
+  - Step B evaluates each swap in **2–8 `__popc` instructions** (down from 140–250 scalar popcounts),
+    with a 100 %-exact scalar overflow fallback (`modeb_eval_extra_overflow`, verified by forced
+    `cap=1` parity testing) if an adversarial step ever exceeds 22 bitplane chunks.
+  - Relative `uint16_t` `s_word_tabu_rel[m]` (host chunks launches to `<= 60000` steps) cuts
+    total SMEM to **<= 15.8 KiB even at $M = 647$**, achieving **6 blocks/SM (1 single wave for
+    768 islands on RTX 4090)**; Step 0 hoists `do_core_move` to skip ~95 % of non-conflicting
+    words, and Step C guards penalty updates with `if (o_old > max_ov || o_new > max_ov)`.
+  - `cwc_mode_b_eval_step_b_kernel` uses the exact same bit-transposed Step A/B math so
+    `cwc parity-mode-b` directly verifies it against CPU brute force.
+  - Because `128T` beats `256T` by 1.36×–1.63× isolated (+23 % E2E even at $M=647$),
+    `AUTO_BLOCK128_MAX_M` in `rs/mode_b.rs` is updated from `200` to `1024`.
+
+Isolated Mode B kernel microbenchmark (`modeb_bench`, 768 islands, 3000 steps, 4-regime mix,
+100 % identical FNV-1a final-state hashes across all 4 targets):
+
+| Target | Pre-Phase A | Phase A+B | **Phase E (128T)** | vs Phase A+B | vs Pre-Phase A | FNV-1a parity hash |
+|---|---:|---:|---:|---:|---:|---|
+| `A(31,14,15)` M=73 | 65.5M | 118.9M | **176.9M** | **1.49×** | **2.70×** | `d55dd9d70819c263` EXACT |
+| `A(28,12,13)` M=113 | 60.9M | 91.4M | **176.6M** | **1.93×** | **2.90×** | `9a3bd3efdaa29794` EXACT |
+| `A(32,12,13)` M=442 | 26.8M | 53.7M | **133.1M** | **2.48×** | **4.97×** | `5479b99878bb1eb5` EXACT |
+| `A(32,12,15)` M=647 | 22.0M | 45.4M | **122.3M** | **2.69×** | **5.56×** | `f1bf61f13ac7a30a` EXACT |
+
+End-to-end production `cwc mode-b` (768 islands, seed 5, `--block-threads auto`, 10–15 s,
+0 duplicates, 0 overflows, all emitted codes `VERIFIED` by `scripts/verify_cwc.py`):
+
+| Target | Pre-Phase A | Phase B (`auto`) | **Phase E (`auto`=128T)** | vs Phase B | vs Pre-Phase A | `gpu_busy` | Notes |
+|---|---:|---:|---:|---:|---:|---:|---|
+| `A(31,14,15)` M=73 (10 s) | ~65M | 118.6M | **166.0M mv/s** | **1.40×** | ~2.55× | 95.7 % | 890 snaps |
+| `A(28,12,13)` M=113 (10 s) | ~60M | 101.1M | **158.1M mv/s** | **1.56×** | ~2.63× | 95.5 % | 635 snaps |
+| `A(32,12,13)` M=442 (15 s) | 26.47M | 50.65M | **105.38M mv/s** | **2.08×** | **3.98×** | 93.6 % | 1,808 snaps (+87 %), 357 novel / 44 escape (+57 %) |
+| `A(32,12,15)` M=647 (10 s) | ~20M | 41.9M | **96.84M mv/s** | **2.31×** | ~4.84× | 96.5 % | 128T vs 256T: 96.84M vs 78.69M (+23 %) |
+
+### E3: Warp-level 2-stage register-prefilter Mode A scanners (`cuda/cwc_gpu.cu`)
+
+- **Measured bottleneck:** `clock64()` + warp-divergence profiling of `cwc_scan_batch_kernel` showed
+  that the average candidate dies after `avg_k = 1.58–3.41` codewords, while warp lockstep forces
+  `warp_max_k = 3.65–10.31` (**2.26×–3.66× warp-divergence tax**), and tile prologue bucket-sorting
+  consumed 14.5–21.9 % of runtime on $L = 441, 646$.
+- **Optimization (`cwc_scan_batch_kernel` and `cwc_scan_kernel`):**
+  - **Zero-stack register-cached prologue:** caches up to 3 codewords/thread ($L \le 768$) in scalar
+    registers (with an unbounded tail fallback for $L > 768$) + warp `__shfl_up_sync` prefix sum;
+    drops `s_packed` and `s_bin` from dynamic SMEM (13×L → 8×L bytes batched, 9×L → 4×L single)
+    and eliminates the second global read of `pres[j]`.
+  - **Warp-level 2-stage register prefilter:** loads the top $K_1$ core codewords ($K_1 = 4$ batched
+    with $K_1 = 2$ fallback, $K_1 = 3$ single-hole) into registers once per tile; every warp screens
+    32 candidates in registers with zero SMEM reads and compacts the ~4–15 % survivors via
+    `__ballot_sync` into a per-warp 64-slot SMEM queue (`s_wsurv[8][64]`, with formal `__syncwarp()`
+    Independent Thread Scheduling barriers), draining 32 survivors at a time into the deep scan at
+    full warp convergence.
+  - **Split 4× core-kill / 4× partial-kill deep scan** in `cwc_scan_batch_kernel`: bins `0..n_full-1`
+    run 4× unrolled without `s_apres` loads (`x_lo & p0`, since upper 16 bits of `x_lo` are zero);
+    bins `n_full..n_active-1` run 4× unrolled with mask accumulation.
+
+Isolated Mode A kernel microbenchmarks (`scan_opt_v6`, median of 7 reps, 100 % EXACT parity):
+
+| Target ($B=32$) | Batch V0 (Phase B) | **Batch Phase E ($K_1=4$)** | Batch speedup | Single Phase B | **Single Phase E ($K_1=3$)** | Single speedup |
+|---|---:|---:|---:|---:|---:|---:|
+| `A(31,14,15)` L=72, k=5 | 1.361 ms | **0.703 ms** | **1.94×** | 0.432 ms | **0.334 ms** | **1.29×** |
+| `A(28,12,13)` L=112, k=6 | 0.231 ms | **0.089 ms** | **2.60×** | 0.063 ms | **0.050 ms** | **1.26×** |
+| `A(32,12,13)` L=441, k=6 | 1.009 ms | **0.504 ms** | **2.00×** | 0.573 ms | **0.449 ms** | **1.28×** |
+| `A(32,12,15)` L=646, k=6 | 1.695 ms | **0.792 ms** | **2.14×** | 0.952 ms | **0.727 ms** | **1.31×** |
+
+End-to-end `cwc dr` (15 s, seed 2026, `--surgical --adaptive-policy`, 16 islands, 8 workers;
+0 overflows, 0 timeouts, all emitted codes `VERIFIED` by `scripts/verify_cwc.py`):
+
+| Target (k-list) | Config | Phase B holes/min | **Phase E holes/min** | vs Phase B | Unique states | Escape accepts | GPU p50 ms/hole | `gpu_busy` |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| `A(32,12,13)` (14..20) | `B=1` (single) | 84,448 | **103,152** | **1.22×** | 7,742 | 540 | 0.468 | 80.6 % |
+| `A(32,12,13)` (14..20) | `B=16`, pipeline `off` | 545,014 | **1,114,558** | **2.05×** | 17,263 | 1,651 | 0.034 | 64.1 % |
+| `A(32,12,13)` (14..20) | `B=16`, pipeline `on` (default) | 545,014 | **1,369,636** | **2.51×** (16.2× vs B=1) | **21,261** | **2,031** | 0.034 | 78.9 % |
+| `A(32,12,13)` (14..20) | `B=32`, pipeline `on` | 576,184 | **1,902,451** | **3.30×** (22.5× vs B=1) | 14,859 | 1,556 | 0.026 | 82.1 % |
+| `A(31,14,15)` (10..16) | `B=16`, pipeline `on` | — | **944,841** | — | 1 | 0 | 0.056 | 85.5 % |
+
+### E4: Rejected / negative experiments (recorded for future work)
+
+- **1-warp-per-island (32T) Mode B kernel** (`work/phase_e_opt/mode_b_warp.cu`): bit-exact, 0
+  barriers, but 3–6× slower (28–31M moves/s) due to 128 registers/thread and 15 serial SFU
+  `__logf` passes per warp.
+- **Uncompacted Step A bitplanes at large M** (`mode_b_bitslice_v3.cu`): beaten by compacted `v4`–`v7`
+  at every M, including M=73 (136.6M vs 176.9M).
+- **`__noinline__` overflow helper + forced `__launch_bounds__(128, 10)`** (`v6`/`v7`): ABI stack
+  frame + artificial 48-reg rematerialization cost ~10 % throughput for 10 blocks/SM occupancy
+  that 768 islands (6 blocks/SM) cannot utilize; inlining with natural 56 regs (`0` stack, `0` spills)
+  won everywhere.
+- **Warp-local persistent refill** (`scan_batch_v3`) in Mode A: slower than `V0` at L=72 (1.694 ms)
+  and far behind 2-stage compaction (`0.703 ms`) because mixed `k` indices broke uniform SMEM broadcast.
+- **`__match_any_sync` warp-aggregated SMEM atomics on Ada (`sm_89`)**: added ~75 µs (+12–14 %) vs
+  native SMEM `atomicAdd` at $L=441, 646$.
+- **`r=0`-only shortcut for 16+16 Mode A** and **finer top `d_kill_bin` thresholds**: `r=0` occurs
+  with ~0.00 avg count at $w_{\text{hi}} \in \{5,6\}$; retuning `d_kill_bin` top thresholds was neutral
+  (±0.001 ms).
+
+### E5: Production `ptxas -v` & verification summary
+
+| Kernel | Registers | Stack frame | Spill stores/loads | Static SMEM |
+|---|---:|---:|---:|---:|
+| `cwc_mode_b_kernel<128>` | 56 | 0 B | 0 / 0 | 1,792 B |
+| `cwc_mode_b_kernel<256>` | 64 | 0 B | 0 / 0 | 1,936 B |
+| `cwc_mode_b_eval_step_b_kernel` | 40 | 0 B | 0 / 0 | 768 B |
+| `cwc_scan_batch_kernel` | 37 | 0 B | 0 / 0 | 1,296 B |
+| `cwc_scan_kernel` | 29 | 0 B | 0 / 0 | 1,168 B |
+| `cwc_reservoir_kernel` / `cwc_cavity_scan_kernel` | 39 / 22 | 32 B / 0 B | 0 / 0 | 176 / 144 B |
+
+All verification gates passed with 0 compiler warnings:
+- `cargo test --release`: root 21/21, `dashboard/` 5/5;
+- `cargo check --release --no-default-features` (CPU-only): pass, 0 warnings;
+- `cwc parity`: all single-hole, reservoir, cavity, and batched/nested/overflow checks 100 % bit-exact;
+- `cwc parity-mode-b`: all 4 targets (Step-B, Step-C, PAWS, 256T & 128T bit-identical, 256→128 resume) 100 % bit-exact, 0 duplicates;
+- `scripts/verify_cwc.py`: 10/10 E2E emitted codes `VERIFIED`.
