@@ -151,3 +151,17 @@ The pair pool now uses the shuffled list. Mode B adds a cap on queued Snap-Back 
 - 72-word record, 20 s: no M=73 and no new basins. This matches every earlier version.
 - Mode B `--init-mode cavity`, 256 islands, 60 s: no deadlock (1,188 Snap-Back jobs submitted and completed).
   All four cohorts reached best E=6, compared with E 41-61 for the earlier neighbor cohorts. There were no novel hits.
+
+## Follow-up 4: rigidity of the 72-word record with the fixed `cwc cavity` (2026-12-09)
+
+Run `work/runs/20261209T061923Z-cavity-p6_rigid_a31`: production binary at dfe850125, with
+`--e-slack 1 --r-list 0,4,8,12,16,20,22 --workers 12 --seconds 180`.
+
+- Measured: 345,898 Mode-A scans and 168,250 BBMC solves, with 3.0 % timeouts, 8 jobs too large and 0 % scan overflow.
+  It found 1 distinct M-code and 1 dist-hist. E_min stayed at 6 and nothing was saved.
+- Conclusion within this search model: no other 72-word code containing any of the 396 cavity words with E<=7
+  was reachable by removing N(x) plus up to 22 ranked or sampled shell words. About 97 % of the BBMC solves finished within budget.
+  The 72-word record is locally rigid at this radius. This confirms the earlier runs made before the fixes.
+- Not covered: cavity words with E>=8; shells outside the ranked/sampled pools; r>22; the 3 % of holes that timed out.
+- Next: an upward ladder (iterated `cwc cavity` from the `l0` M=62 and `s0` M=51 bases). It measures whether the tool can reach 72
+  from a different structure at all, which is the only way to interpret the absence of 73.
