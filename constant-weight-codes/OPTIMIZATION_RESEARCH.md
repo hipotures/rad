@@ -873,3 +873,15 @@ tuner. `pinned` keeps the cold rung at the design T_min with per-pair gap tuning
 
 Checkpoints store either layout. The validator accepts both, and resume works pinned->pinned,
 pinned->scale and pinned->pinned->resume, with 0 duplicates.
+
+**30-min `--pt-ladder pinned` resume of the second run (A(32,12,13), seed 42):**
+
+| Run (30 min session) | PT acc | snaps | novel / escape | E_p1 / E_p2 | max ooh | isl E p10 / p50 (2nd half) |
+|---|---|---|---|---|---|---|
+| scale #1 | 3.5 % | 77,996 | 7,833 / 690 | 1 / 1 | 4 | 40 / 165 |
+| scale #2 | 3.5 % | 69,609 | 8,846 / 820 | 2 / 1 | 5 | 40 / 166 |
+| pinned (resume of #2) | ~19 % in-session | 17,903 | 2,304 / 229 | 2 / 1 | 5 | 36 / 109 |
+
+The cold ladder lowered the median island energy (166 -> 109) but not the best energy or the
+out-of-hull count. It produced ~4x fewer snaps and novel/escape states, and no M=442. For this
+target `pinned` has no observed benefit; `scale` stays the default.
