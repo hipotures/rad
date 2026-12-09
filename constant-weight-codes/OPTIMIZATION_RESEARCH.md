@@ -797,3 +797,32 @@ ncu --kernel-name regex:cwc_mode_b_kernel --section SpeedOfLight --section Occup
   `proto/mode_b_var.cu`, the bench harnesses and the two Rust bench crates. If those are needed long
   term, they should be moved into a tracked research directory, which was outside this task's
   write-scope.
+
+## Phase C: follow-up to the 30-min A(32,12,13) run (2026-12-09)
+
+30-min `cwc mode-b` A(32,12,13), seed 42: 51.77M mv/s, 77,996 snaps (50,448 barrier-breaker),
+best coherent E=1 from minute ~8 on, max out-of-hull 4, no M=442. Best M=441 code VERIFIED.
+PT acceptance 3.5 %, the whole-ladder scale tuner pinned at its 2.5 clamp.
+
+Three candidate fixes were implemented and A/B-tested (seed 42; 480 s and 120-240 s isolation runs):
+
+| Variant | snaps / 120 s | PT acc | isl_e_min (2nd half) | Verdict |
+|---|---|---|---|---|
+| Baseline (86d6a00bb), seeds 42 / 7 | 14,831 / 9,838 | 9 % | 7-12 | reference |
+| Pinned T_min + per-pair gap tuner (compress to 0.5x) | 3,459 | 18.9 % | 2 | rejected as default |
+| Same, design ladder (no compression) | ~3,300 | 11.6 % | 3-4 | - |
+| Same, ladder heated x2.5 like baseline | 11,747 | 6.3 % | - | heat drives snap flow |
+| + (cohort, regime) snap buckets, seeds 42 / 7 | 11,185 / 12,994 | 9 % | - | mixed; r2_margin tries unchanged (~270-300) |
+| + batched barrier-breaker scans vs not | 3,459 vs 3,352 | - | - | no GPU-time gain (20.0 vs 18.9 s scan) |
+
+Conclusions:
+- The heated ladder trades island depth for ~3.5x more snap candidates (fresh states). The cold
+  pinned ladder fixes PT acceptance and island energy but cuts novel/escape hits 4-5x;
+  in 8 min both reached E=1. Not adopted.
+- Batching the nested barrier-breaker bases gives no measurable gain: the largest hole dominates
+  the batched kernel cost. My Phase B note ("0 sweeps") was wrong - barrier sweeps are 65 % of
+  snaps in long runs - but the batching conclusion (no gain) holds for a different reason.
+- r2_margin starvation is not a selection-bucket problem: its islands rarely produce new eligible
+  best states. Open question.
+- Kept: telemetry fix (spectrum island `regime` was (idx/4)%4, wrong for PT ladders), summary
+  `gpu_scan_ms`, nested-hole {0,4,8,12} batched-scan parity case.

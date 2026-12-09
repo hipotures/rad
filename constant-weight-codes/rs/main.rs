@@ -136,6 +136,25 @@ fn parity_scan_batch() {
                 }
             }
         }
+        // Barrier-breaker shape: nested drop sets {0, 4, 8, 12} of one base (incl. the empty hole).
+        {
+            let mut idx: Vec<usize> = (0..code.len()).collect();
+            rng.shuffle(&mut idx);
+            let holes: Vec<Vec<usize>> = [0usize, 4, 8, 12].iter().map(|&k| idx[..k].to_vec()).collect();
+            let bat = scanner.scan_batch(&code, &holes).unwrap_or_else(|e| die(e));
+            assert!(!bat.overflowed);
+            for (h, hole) in holes.iter().enumerate() {
+                let rem: Vec<u32> = code
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, _)| !hole.contains(j))
+                    .map(|(_, &x)| x)
+                    .collect();
+                let mut want = scanner.scan_full(&rem).unwrap_or_else(|e| die(e)).words;
+                want.sort_unstable();
+                assert_eq!(bat.per_hole[h], want, "NESTED-HOLE BATCH PARITY MISMATCH A({n},{d},{w}) hole={h}");
+            }
+        }
         // Overflow must be reported (never truncated), and one regrow must restore exact results.
         let holes: Vec<Vec<usize>> = (0..8).map(|h| vec![h, h + 8, h + 16, h + 24]).collect();
         let truth = scanner.scan_batch(&code, &holes).unwrap_or_else(|e| die(e));
@@ -153,7 +172,7 @@ fn parity_scan_batch() {
             assert_eq!(reg.per_hole, truth.per_hole, "regrown batched scan mismatch");
         }
         println!(
-            "PASS batched multi-hole scan parity A({n},{d},{w}) M={}: B in {{1,4,16,32}} x k in {{4,12,16}} == sequential single-hole scans, overflow+regrow exact (batch {bat_ms:.1} ms vs sequential {seq_ms:.1} ms)",
+            "PASS batched multi-hole scan parity A({n},{d},{w}) M={}: B in {{1,4,16,32}} x k in {{4,12,16}} + nested {{0,4,8,12}} == sequential single-hole scans, overflow+regrow exact (batch {bat_ms:.1} ms vs sequential {seq_ms:.1} ms)",
             code.len()
         );
     }
@@ -1523,7 +1542,7 @@ fn cmd_mode_b(args: &[String]) {
         0.0
     };
     println!(
-        "{{\"label\":\"{}\",\"n\":{n},\"d\":{d},\"w\":{w},\"base_record_m\":{},\"target_m\":{},\"islands\":{},\"elapsed_sec\":{:.2},\"total_moves\":{},\"moves_per_sec\":{:.0},\"cand_swaps_per_sec\":{:.0},\"gpu_modeb_ms\":{:.1},\"gpu_busy_pct\":{:.2},\"pt_accept_pct\":{pt_pct:.2},\"pt_attempts\":{},\"pt_accepts\":{},\"pt_rung_accept_pct\":{:?},\"barrier_breaker_sweeps\":{},\"best_snap_p1\":{},\"best_snap_p2\":{},\"snap_submitted\":{},\"snap_completed\":{},\"snap_overflows\":{},\"snap_too_large\":{},\"snap_regrows\":{},\"snap_timeouts\":{},\"snap_novel_hits\":{},\"snap_escape_hits\":{},\"snap_record_hits\":{},\"feedback_injections\":{},\"zero_e_record_hits\":{},\"total_duplicates_seen\":{},\"max_valid_drift\":{},\"max_valid_out_of_hull\":{},\"max_melted_base_drift\":{},\"best_valid_size\":{},\"best_valid_out_of_hull\":{},\"best_valid_non_mod4_pairs\":{},\"hull_dim\":{},\"linear_rank\":{},\"best_valid_dist_hist\":{},\"valid_run\":{},\"best_valid_path\":{},\"record_paths\":{:?}}}",
+        "{{\"label\":\"{}\",\"n\":{n},\"d\":{d},\"w\":{w},\"base_record_m\":{},\"target_m\":{},\"islands\":{},\"elapsed_sec\":{:.2},\"total_moves\":{},\"moves_per_sec\":{:.0},\"cand_swaps_per_sec\":{:.0},\"gpu_modeb_ms\":{:.1},\"gpu_busy_pct\":{:.2},\"pt_accept_pct\":{pt_pct:.2},\"pt_attempts\":{},\"pt_accepts\":{},\"pt_rung_accept_pct\":{:?},\"barrier_breaker_sweeps\":{},\"gpu_scan_ms\":{:.1},\"best_snap_p1\":{},\"best_snap_p2\":{},\"snap_submitted\":{},\"snap_completed\":{},\"snap_overflows\":{},\"snap_too_large\":{},\"snap_regrows\":{},\"snap_timeouts\":{},\"snap_novel_hits\":{},\"snap_escape_hits\":{},\"snap_record_hits\":{},\"feedback_injections\":{},\"zero_e_record_hits\":{},\"total_duplicates_seen\":{},\"max_valid_drift\":{},\"max_valid_out_of_hull\":{},\"max_melted_base_drift\":{},\"best_valid_size\":{},\"best_valid_out_of_hull\":{},\"best_valid_non_mod4_pairs\":{},\"hull_dim\":{},\"linear_rank\":{},\"best_valid_dist_hist\":{},\"valid_run\":{},\"best_valid_path\":{},\"record_paths\":{:?}}}",
         s.label,
         s.base_record_m,
         s.target_m,
@@ -1538,6 +1557,7 @@ fn cmd_mode_b(args: &[String]) {
         s.pt_accepts,
         s.pt_rung_accept_pct,
         s.barrier_breaker_sweeps,
+        s.gpu_scan_ms,
         snap_json(&s.best_snap_p1),
         snap_json(&s.best_snap_p2),
         s.snap_submitted,

@@ -1104,6 +1104,8 @@ pub struct ModeBCampaignSummary {
     pub pt_accepts: u64,
     pub pt_rung_accept_pct: Vec<f64>,
     pub barrier_breaker_sweeps: u64,
+    /// Total GPU kernel time of all Mode A snap scans (ms).
+    pub gpu_scan_ms: f64,
     pub max_valid_drift: usize,
     pub max_valid_out_of_hull: usize,
     pub max_melted_base_drift: usize,
@@ -1268,6 +1270,16 @@ pub fn run_mode_b_campaign(
         let group_idx = if pt_enabled { isl / pt_rungs } else { isl };
         island_cohort[isl] = group_idx % n_cohorts;
     }
+    // Hamiltonian regime of every island (PT ladder regime, or the legacy (isl / 4) % 4 split).
+    let island_regime: Vec<usize> = (0..cfg.islands)
+        .map(|isl| {
+            if pt_enabled && isl < n_ladders * pt_rungs {
+                ladder_regime[isl / pt_rungs]
+            } else {
+                (isl / 4) % 4
+            }
+        })
+        .collect();
 
     let mut scanner = GpuScanner::new(p, 32_768.min(cfg.max_scan_cap))?;
     let cavity_pool: Vec<(u32, u16)> = if cfg.init_mode == "cavity" && loaded_ckpt.is_none() {
@@ -2240,11 +2252,7 @@ pub fn run_mode_b_campaign(
                         (m_i.best_strict_e, m_i.best_conf_words, m_i.step.saturating_sub(m_i.stall)),
                     );
                 }
-                let reg = if pt_enabled && isl < n_ladders * pt_rungs {
-                    (((isl / pt_rungs) / n_cohorts.max(1)) % 4) as u8
-                } else {
-                    ((isl / 4) % 4) as u8
-                };
+                let reg = island_regime[isl] as u8;
                 let coh = (island_cohort[isl] as u8).min(n_cohorts.saturating_sub(1) as u8);
                 let m_snap = &last_meta[isl];
                 let e_snap = if use_best { m_snap.best_strict_e } else { m_snap.cur_strict_e };
@@ -2879,6 +2887,7 @@ pub fn run_mode_b_campaign(
                     &last_meta_for_tel,
                     &isl_injected,
                     &island_cohort,
+                    &island_regime,
                 );
                 tw.write_spectrum_atomic(&spec);
             }
@@ -3167,6 +3176,7 @@ pub fn run_mode_b_campaign(
             &last_meta_for_tel,
             &isl_injected,
             &island_cohort,
+            &island_regime,
         );
         tw.write_spectrum_atomic(&spec);
         tw.finish(
@@ -3259,6 +3269,7 @@ pub fn run_mode_b_campaign(
         pt_accepts,
         pt_rung_accept_pct,
         barrier_breaker_sweeps,
+        gpu_scan_ms,
         max_valid_drift,
         max_valid_out_of_hull,
         max_melted_base_drift,
@@ -3484,6 +3495,7 @@ fn format_modeb_spectrum(
     meta: &[ModeBIslandMeta],
     isl_injected: &[bool],
     island_cohort: &[usize],
+    island_regime: &[usize],
 ) -> String {
     let (ts, ts_epoch) = utc_now_iso_and_epoch();
     let best_st = analyze_structure(best_code, hull);
@@ -3499,7 +3511,8 @@ fn format_modeb_spectrum(
             isls.push(',');
         }
         first = false;
-        let reg = (idx / 4) % 4;
+        // Hamiltonian regime of the island (was mislabelled as (idx / 4) % 4 for PT ladders).
+        let reg = island_regime.get(idx).copied().unwrap_or((idx / 4) % 4);
         let inj = idx < isl_injected.len() && isl_injected[idx];
         let coh = island_cohort.get(idx).copied().unwrap_or(0);
         use std::fmt::Write as _;
