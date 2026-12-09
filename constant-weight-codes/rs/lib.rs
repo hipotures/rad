@@ -1,3 +1,4 @@
+#![cfg_attr(not(feature = "gpu"), allow(unused_imports, dead_code, unused_variables, unused_mut))]
 pub mod cavity;
 pub mod checkpoint;
 pub mod code;

@@ -81,8 +81,13 @@ struct ModeBIslandMeta {
   uint32_t strict_pow;   // 1 or 2
   uint32_t margin_w;     // 0 = pure conflict penalty; >0 = soft kissing-margin penalty (strict scaled x16)
   uint32_t initialized;  // 0 => compute initial energy from d_codes; 1 => resume
+  // M-1: exact total of the energy the move kernel actually samples (unweighted soft penalty:
+  // strict x16 + margin_w per kissing pair when the margin is on; equal to strict otherwise).
+  // Parallel Tempering exchanges must use this, not cur_strict_e.
+  uint32_t cur_soft_e;
+  uint32_t pad0;
 };
-static_assert(sizeof(ModeBIslandMeta) == 80, "ModeBIslandMeta FFI size must equal 80 bytes");
+static_assert(sizeof(ModeBIslandMeta) == 88, "ModeBIslandMeta FFI size must equal 88 bytes");
 
 // Block sum of 4 int32 values simultaneously (uses 8 warps = 256 threads).
 __device__ __forceinline__ void block_sum4(
@@ -286,7 +291,8 @@ cwc_mode_b_kernel(int n, int w, int max_ov, int m, int n_steps,
                   uint32_t* __restrict__ d_tabu_rings,
                   uint32_t* __restrict__ d_word_tabus,
                   ModeBIslandMeta* __restrict__ d_meta,
-                  uint32_t* __restrict__ d_any_zero) {
+                  uint32_t* __restrict__ d_any_zero,
+                  uint8_t* __restrict__ d_word_wt) {
   extern __shared__ unsigned char smem[];
   const int m_pad2 = (m + 1) & ~1;  // even so uint16_t[m_pad2] is 4-byte aligned
   uint32_t* s_code = reinterpret_cast<uint32_t*>(smem);
@@ -320,6 +326,7 @@ cwc_mode_b_kernel(int n, int w, int max_ov, int m, int n_steps,
   __shared__ int32_t s_save_best;
   __shared__ int32_t s_stop_now;
   __shared__ int32_t s_accept_move;
+  __shared__ int32_t s_accept_dsoft;
   __shared__ uint32_t s_forbid_add;
   __shared__ uint32_t s_forbid_drop;
 
@@ -355,7 +362,8 @@ cwc_mode_b_kernel(int n, int w, int max_ov, int m, int n_steps,
   for (int j = tid; j < m; j += kBBlock) {
     s_code[j] = d_codes[base_m + j];
     s_word_tabu[j] = (s_meta.initialized != 0u) ? d_word_tabus[base_m + j] : 0u;
-    s_word_wt[j] = 1u;
+    // L-5: PAWS weights persist across launches (reset only for fresh/injected/restored islands).
+    s_word_wt[j] = (s_meta.initialized != 0u) ? d_word_wt[base_m + j] : static_cast<uint8_t>(1u);
     if (s_meta.initialized == 1u) {
       s_conf_e[j] = d_conf_e[base_m + j];
       s_conf_deg[j] = d_conf_deg[base_m + j];
@@ -373,6 +381,7 @@ cwc_mode_b_kernel(int n, int w, int max_ov, int m, int n_steps,
     const bool is_fresh = (s_meta.initialized == 0u);
     int32_t loc_e_sum = 0;
     int32_t loc_cw = 0;
+    int32_t loc_soft = 0;
     for (int i = tid; i < m; i += kBBlock) {
       const uint32_t xi = s_code[i];
       int32_t ei = 0;
@@ -380,6 +389,7 @@ cwc_mode_b_kernel(int n, int w, int max_ov, int m, int n_steps,
       for (int j = 0; j < m; ++j) {
         if (j == i) continue;
         const int ov = __popc(xi & s_code[j]);
+        loc_soft += s_pen_soft[ov];
         if (ov > max_ov) {
           ei += s_pen_strict[ov];
           di += 1;
@@ -390,10 +400,11 @@ cwc_mode_b_kernel(int n, int w, int max_ov, int m, int n_steps,
       loc_e_sum += ei;
       if (di > 0) loc_cw += 1;
     }
-    int32_t tot_e2 = 0, tot_cw = 0, d2 = 0, d3 = 0;
-    block_sum4(loc_e_sum, loc_cw, 0, 0, s_red4, tot_e2, tot_cw, d2, d3);
+    int32_t tot_e2 = 0, tot_cw = 0, tot_soft2 = 0, d3 = 0;
+    block_sum4(loc_e_sum, loc_cw, loc_soft, 0, s_red4, tot_e2, tot_cw, tot_soft2, d3);
     if (tid == 0) {
       s_meta.cur_strict_e = static_cast<uint32_t>(tot_e2 / 2);
+      s_meta.cur_soft_e = static_cast<uint32_t>(tot_soft2 / 2);
       s_meta.cur_conf_words = static_cast<uint32_t>(tot_cw);
       if (is_fresh) {
         s_meta.best_strict_e = s_meta.cur_strict_e;
@@ -414,6 +425,11 @@ cwc_mode_b_kernel(int n, int w, int max_ov, int m, int n_steps,
     __syncthreads();
   }
 
+  // L-5: launch-start step counter in a register. s_meta.step is advanced by tid 0 in Step 0 with
+  // no barrier before the PAWS test, so the PAWS test must use step0 + it (block-uniform), never
+  // a shared-memory read (warps would disagree and diverge at the PAWS __syncthreads()).
+  const uint32_t step0 = s_meta.step;
+  __syncthreads();
   const int n_zeros = n - w;
   const int n_swaps = w * n_zeros;
   const int min_act_ov = (eff_margin_w > 0u) ? (max_ov > 0 ? max_ov - 1 : 0) : max_ov;
@@ -423,9 +439,11 @@ cwc_mode_b_kernel(int n, int w, int max_ov, int m, int n_steps,
 
     // Phase-4 PAWS / Breakout dynamic conflict weighting (zero global memory, shared-mem only):
     // When stalled, amplify weights of persistently conflicting words (up to 8x) and decay periodically.
-    if (paws_period > 0u && it > 0 && (static_cast<uint32_t>(it) % paws_period) == 0u &&
+    // L-5: period keyed on the persistent island step counter, not the per-launch loop index.
+    const uint32_t g_step = step0 + static_cast<uint32_t>(it);  // == s_meta.step before Step 0
+    if (paws_period > 0u && g_step > 0u && (g_step % paws_period) == 0u &&
         s_meta.stall >= paws_period) {
-      const bool do_decay = ((static_cast<uint32_t>(it) % (paws_period * 4u)) == 0u);
+      const bool do_decay = ((g_step % (paws_period * 4u)) == 0u);
       for (int j = tid; j < m; j += kBBlock) {
         uint8_t wt = s_word_wt[j];
         if (s_conf_deg[j] > 0u) {
@@ -634,6 +652,8 @@ cwc_mode_b_kernel(int n, int w, int max_ov, int m, int n_steps,
         }
         if (accept) {
           s_accept_move = 1;
+          // PAWS islands have no margin, so their unweighted soft delta equals the strict delta.
+          s_accept_dsoft = (paws_period > 0u) ? dstrict : dsoft;
           const int b1 = static_cast<int>(s_ones[best_tid / n_zeros]);
           const int b0 = static_cast<int>(s_zeros[best_tid % n_zeros]);
           s_x_new = x_u ^ (1u << b1) ^ (1u << b0);
@@ -702,6 +722,7 @@ cwc_mode_b_kernel(int n, int w, int max_ov, int m, int n_steps,
       s_conf_e[u] = static_cast<uint32_t>(tot_ue);
       s_conf_deg[u] = static_cast<uint16_t>(tot_udeg);
       s_meta.cur_strict_e = static_cast<uint32_t>(static_cast<int32_t>(s_meta.cur_strict_e) + tot_ds);
+      s_meta.cur_soft_e = static_cast<uint32_t>(static_cast<int32_t>(s_meta.cur_soft_e) + s_accept_dsoft);
       const int new_cw = static_cast<int32_t>(s_meta.cur_conf_words) + tot_dcw +
                          ((tot_udeg > 0) ? 1 : 0) - ((old_udeg > 0) ? 1 : 0);
       s_meta.cur_conf_words = static_cast<uint32_t>(new_cw);
@@ -741,6 +762,7 @@ cwc_mode_b_kernel(int n, int w, int max_ov, int m, int n_steps,
     d_conf_e[base_m + j] = s_conf_e[j];
     d_conf_deg[base_m + j] = s_conf_deg[j];
     d_word_tabus[base_m + j] = s_word_tabu[j];
+    d_word_wt[base_m + j] = s_word_wt[j];
   }
   if (tid < kTabuRingSize) {
     d_tabu_rings[static_cast<size_t>(isl) * kTabuRingSize + tid] = s_tabu_ring[tid];
@@ -853,6 +875,7 @@ struct ModeBGpuHandle {
   uint32_t* d_word_tabus;
   ModeBIslandMeta* d_meta;
   uint32_t* d_any_zero;
+  uint8_t* d_word_wt;
   // N7: Dedicated non-blocking stream + pinned host staging for async Mode B overlap.
   cudaStream_t stream;
   cudaEvent_t ev_start, ev_stop, ev_done;
@@ -891,6 +914,8 @@ int cwc_modeb_create(int n, int w, int max_ov, int m, int n_islands,
   CK_B(cudaMalloc(&h->d_tabu_rings, static_cast<size_t>(n_islands) * kTabuRingSize * sizeof(uint32_t)));
   CK_B(cudaMalloc(&h->d_meta, static_cast<size_t>(n_islands) * sizeof(ModeBIslandMeta)));
   CK_B(cudaMalloc(&h->d_any_zero, sizeof(uint32_t)));
+  CK_B(cudaMalloc(&h->d_word_wt, tot_m * sizeof(uint8_t)));
+  CK_B(cudaMemset(h->d_word_wt, 1, tot_m * sizeof(uint8_t)));
   CK_B(cudaMallocHost(&h->h_meta_pinned, static_cast<size_t>(n_islands) * sizeof(ModeBIslandMeta)));
   CK_B(cudaMallocHost(&h->h_any_zero_pinned, sizeof(uint32_t)));
 
@@ -930,7 +955,7 @@ int cwc_modeb_step_async(void* handle, int n_steps) {
   cwc_mode_b_kernel<<<h->n_islands, kBBlock, smem_bytes, h->stream>>>(
       h->n, h->w, h->max_ov, m, n_steps,
       h->d_codes, h->d_best_codes, h->d_conf_e, h->d_conf_deg,
-      h->d_tabu_rings, h->d_word_tabus, h->d_meta, h->d_any_zero);
+      h->d_tabu_rings, h->d_word_tabus, h->d_meta, h->d_any_zero, h->d_word_wt);
   CK_B(cudaGetLastError());
   CK_B(cudaEventRecord(h->ev_stop, h->stream));
   CK_B(cudaMemcpyAsync(h->h_meta_pinned, h->d_meta,
@@ -1064,6 +1089,23 @@ int cwc_modeb_restore_state(void* handle,
   return 0;
 }
 
+// L-5 / checkpoint v3: PAWS per-word weights (uint8, n_islands * m) for bit-exact dump/restore.
+int cwc_modeb_get_word_wt(void* handle, uint8_t* host_out) {
+  ModeBGpuHandle* h = static_cast<ModeBGpuHandle*>(handle);
+  const size_t tot_m = static_cast<size_t>(h->n_islands) * static_cast<size_t>(h->m);
+  CK_B(cudaMemcpyAsync(host_out, h->d_word_wt, tot_m, cudaMemcpyDeviceToHost, h->stream));
+  CK_B(cudaStreamSynchronize(h->stream));
+  return 0;
+}
+
+int cwc_modeb_set_word_wt(void* handle, const uint8_t* host_in) {
+  ModeBGpuHandle* h = static_cast<ModeBGpuHandle*>(handle);
+  const size_t tot_m = static_cast<size_t>(h->n_islands) * static_cast<size_t>(h->m);
+  CK_B(cudaMemcpyAsync(h->d_word_wt, host_in, tot_m, cudaMemcpyHostToDevice, h->stream));
+  CK_B(cudaStreamSynchronize(h->stream));
+  return 0;
+}
+
 int cwc_modeb_eval_step_b(int n, int w, int max_ov, int m, int u,
                           uint32_t strict_pow, uint32_t margin_w,
                           const uint32_t* host_code,
@@ -1122,6 +1164,7 @@ void cwc_modeb_destroy(void* handle) {
   if (h->d_word_tabus) cudaFree(h->d_word_tabus);
   if (h->d_meta) cudaFree(h->d_meta);
   if (h->d_any_zero) cudaFree(h->d_any_zero);
+  if (h->d_word_wt) cudaFree(h->d_word_wt);
   if (h->h_meta_pinned) cudaFreeHost(h->h_meta_pinned);
   if (h->h_any_zero_pinned) cudaFreeHost(h->h_any_zero_pinned);
   if (h->ev_start) cudaEventDestroy(h->ev_start);

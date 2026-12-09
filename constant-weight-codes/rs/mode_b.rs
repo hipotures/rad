@@ -19,7 +19,7 @@ use crate::dr::{percentile_f64, percentile_u32};
 use crate::gpu::GpuScanner;
 use crate::maxclique::solve_snap_back_budgeted;
 use crate::ml_ctrl::{CwcMlController, HoleObservation, N_ML_FEATURES, refit_report_jsonl};
-use crate::neighbor::{greedy_augment_to_target, greedy_pack_from_scratch};
+use crate::neighbor::{augment_to_target_best, greedy_pack_from_scratch};
 use crate::telemetry::{
     HeartbeatTimer, RunEndSummary, RunMeta, RunTelemetryWriter, emit_end_summary,
     emit_hull_escape, emit_new_best_e, emit_new_record, emit_stderr_line, fmt_budget, fmt_commas,
@@ -54,10 +54,15 @@ pub struct ModeBIslandMeta {
     pub strict_pow: u32,
     pub margin_w: u32,
     pub initialized: u32,
+    /// M-1: exact total soft energy actually sampled by the move kernel (strict x16 + margin per
+    /// kissing pair when the margin is on; equals `cur_strict_e` otherwise). Not serialized:
+    /// the GPU recomputes it whenever `initialized != 1`.
+    pub cur_soft_e: u32,
+    pub pad0: u32,
 }
 
-// Permanent FFI layout assertion matching static_assert(sizeof(ModeBIslandMeta) == 80) in mode_b.cu.
-const _: () = assert!(std::mem::size_of::<ModeBIslandMeta>() == 80);
+// Permanent FFI layout assertion matching static_assert(sizeof(ModeBIslandMeta) == 88) in mode_b.cu.
+const _: () = assert!(std::mem::size_of::<ModeBIslandMeta>() == 88);
 
 #[cfg(feature = "gpu")]
 unsafe extern "C" {
@@ -127,6 +132,8 @@ unsafe extern "C" {
         host_is_dup: *mut u8,
         host_is_tabu: *mut u8,
     ) -> i32;
+    fn cwc_modeb_get_word_wt(handle: *mut c_void, host_out: *mut u8) -> i32;
+    fn cwc_modeb_set_word_wt(handle: *mut c_void, host_in: *const u8) -> i32;
     fn cwc_modeb_destroy(handle: *mut c_void);
 }
 
@@ -219,6 +226,8 @@ impl ModeBGpu {
                 strict_pow: 1,
                 margin_w: 0,
                 initialized: 0,
+                cur_soft_e: 0,
+                pad0: 0,
             };
             self.n_islands
         ];
@@ -332,6 +341,8 @@ impl ModeBGpu {
                 strict_pow: 1,
                 margin_w: 0,
                 initialized: 0,
+                cur_soft_e: 0,
+                pad0: 0,
             };
             self.n_islands
         ];
@@ -391,6 +402,28 @@ impl ModeBGpu {
         }
         Ok(())
     }
+
+    /// PAWS per-word weights of every island (`n_islands * m` bytes).
+    pub fn dump_word_wt(&self) -> Result<Vec<u8>, String> {
+        let mut out = vec![1u8; self.n_islands * self.m];
+        let rc = unsafe { cwc_modeb_get_word_wt(self.h, out.as_mut_ptr()) };
+        if rc != 0 {
+            return Err(last_err());
+        }
+        Ok(out)
+    }
+
+    /// Restore PAWS per-word weights (must precede the first step after `restore_state`).
+    pub fn restore_word_wt(&self, wt: &[u8]) -> Result<(), String> {
+        if wt.len() != self.n_islands * self.m {
+            return Err("restore_word_wt buffer length mismatch".into());
+        }
+        let rc = unsafe { cwc_modeb_set_word_wt(self.h, wt.as_ptr()) };
+        if rc != 0 {
+            return Err(last_err());
+        }
+        Ok(())
+    }
 }
 
 #[cfg(feature = "gpu")]
@@ -441,6 +474,27 @@ pub fn cpu_recompute_energy(
     }
     let num_cw = conf_deg.iter().filter(|&&d| d > 0).count() as u32;
     (tot_e, num_cw, conf_e, conf_deg)
+}
+
+/// Exact total soft energy as sampled by the GPU move kernel (M-1): sum over pairs of
+/// `strict_pen(ov) * (16 if margin else 1) + margin * [ov == max_ov]`, margin = low 16 bits.
+pub fn cpu_soft_energy(p: CwcParams, words: &[u32], strict_pow: u32, margin_w: u32) -> u32 {
+    let max_ov = p.max_overlap();
+    let margin = margin_w & 0xFFFF;
+    let scale = if margin > 0 { 16 } else { 1 };
+    let mut tot = 0u32;
+    for i in 0..words.len() {
+        for j in (i + 1)..words.len() {
+            let ov = (words[i] & words[j]).count_ones();
+            if ov > max_ov {
+                let ex = ov - max_ov;
+                tot += scale * if strict_pow == 2 { ex * ex } else { ex };
+            } else if ov == max_ov {
+                tot += margin;
+            }
+        }
+    }
+    tot
 }
 
 /// Generate a random constant-weight word of weight `p.w` within `p.n` bits.
@@ -690,6 +744,11 @@ fn verify_step_b_exact(p: CwcParams, code: &[u32], u: usize, strict_pow: u32, ma
 /// Zero-trust parity verification for GPU Mode B:
 ///   1. Step-B per-swap exact delta_soft, delta_strict, H1 duplicate-ban, and P3 bitmask tabu
 ///   2. Step-C full O(M^2) incremental energy + zero-duplicate guarantee over 3,000 steps x 32 islands
+#[cfg(not(feature = "gpu"))]
+pub fn run_mode_b_parity(_p: CwcParams, _seed_code: &[u32]) -> Result<(), String> {
+    Err("cwc was built without the `gpu` feature; rebuild with default features (CUDA) for this command".to_string())
+}
+
 #[cfg(feature = "gpu")]
 pub fn run_mode_b_parity(p: CwcParams, seed_code: &[u32]) -> Result<(), String> {
     let m = seed_code.len() + 1;
@@ -729,8 +788,14 @@ pub fn run_mode_b_parity(p: CwcParams, seed_code: &[u32]) -> Result<(), String> 
         init_codes.extend_from_slice(&c);
 
         let strict_pow = if isl % 2 == 0 { 1 } else { 2 };
-        let margin_w = if (isl / 2) % 2 == 0 { 0 } else { 2 };
-        let temp_base = if (isl / 4) % 2 == 0 { 0.0 } else { 0.8 };
+        // L-6: margin 0 / 2 / 1 and PAWS (period 16 in the upper 16 bits) islands.
+        let margin_w = match (isl / 2) % 4 {
+            0 => 0,
+            1 => 2,
+            2 => 16u32 << 16,
+            _ => 1,
+        };
+        let temp_base = if (isl / 8) % 2 == 0 { 0.0 } else { 0.8 };
         init_meta.push(ModeBIslandMeta {
             rng_state: rng.next_u64() | 1,
             step: 0,
@@ -751,6 +816,8 @@ pub fn run_mode_b_parity(p: CwcParams, seed_code: &[u32]) -> Result<(), String> 
             strict_pow,
             margin_w,
             initialized: 0,
+            cur_soft_e: 0,
+            pad0: 0,
         });
     }
 
@@ -764,18 +831,22 @@ pub fn run_mode_b_parity(p: CwcParams, seed_code: &[u32]) -> Result<(), String> 
             assert_no_duplicates(&code, &format!("parity_cur round={round} isl={isl}"))?;
             let (ref_e, ref_cw, ref_ce, ref_cd) =
                 cpu_recompute_energy(p, &code, last_meta[isl].strict_pow);
+            let ref_soft = cpu_soft_energy(p, &code, last_meta[isl].strict_pow, last_meta[isl].margin_w);
             if last_meta[isl].cur_strict_e != ref_e
                 || last_meta[isl].cur_conf_words != ref_cw
+                || last_meta[isl].cur_soft_e != ref_soft
                 || ce != ref_ce
                 || cd != ref_cd
             {
                 return Err(format!(
-                    "MODE B PARITY MISMATCH round={round} isl={isl} pow={} margin={}: gpu(E={}, cw={}) vs cpu(E={}, cw={})",
+                    "MODE B PARITY MISMATCH round={round} isl={isl} pow={} margin={:#x}: gpu(E={}, soft={}, cw={}) vs cpu(E={}, soft={}, cw={})",
                     last_meta[isl].strict_pow,
                     last_meta[isl].margin_w,
                     last_meta[isl].cur_strict_e,
+                    last_meta[isl].cur_soft_e,
                     last_meta[isl].cur_conf_words,
                     ref_e,
+                    ref_soft,
                     ref_cw
                 ));
             }
@@ -799,19 +870,25 @@ pub fn run_mode_b_parity(p: CwcParams, seed_code: &[u32]) -> Result<(), String> 
     // Part 6 zero-trust bit-exact checkpoint/resume parity:
     // Run 500 uninterrupted steps on `gpu` vs dump -> restore into fresh `gpu_resumed` -> 500 steps.
     let (d_codes, d_best, d_rings, d_wtabu, d_meta) = gpu.dump_state()?;
+    let d_wt = gpu.dump_word_wt()?;
+    if !d_wt.iter().any(|&x| x > 1) {
+        return Err("MODE B PARITY: PAWS islands never raised a word weight (L-6 coverage)".into());
+    }
     let gpu_resumed = ModeBGpu::new(p, m, &d_codes, &d_meta)?;
     gpu_resumed.restore_state(&d_codes, &d_best, &d_rings, &d_wtabu, &d_meta)?;
+    gpu_resumed.restore_word_wt(&d_wt)?;
     let _ = gpu.step(500)?;
     let _ = gpu_resumed.step(500)?;
     let (c1, b1, r1, w1, m1) = gpu.dump_state()?;
     let (c2, b2, r2, w2, m2) = gpu_resumed.dump_state()?;
-    if c1 != c2 || b1 != b2 || r1 != r2 || w1 != w2 {
-        return Err("MODE B BIT-EXACT CHECKPOINT/RESUME MISMATCH in codes/tabus".into());
+    if c1 != c2 || b1 != b2 || r1 != r2 || w1 != w2 || gpu.dump_word_wt()? != gpu_resumed.dump_word_wt()? {
+        return Err("MODE B BIT-EXACT CHECKPOINT/RESUME MISMATCH in codes/tabus/PAWS weights".into());
     }
     for isl in 0..n_islands {
         if m1[isl].rng_state != m2[isl].rng_state
             || m1[isl].step != m2[isl].step
             || m1[isl].cur_strict_e != m2[isl].cur_strict_e
+            || m1[isl].cur_soft_e != m2[isl].cur_soft_e
             || m1[isl].best_strict_e != m2[isl].best_strict_e
             || m1[isl].stall != m2[isl].stall
             || m1[isl].ring_pos != m2[isl].ring_pos
@@ -820,7 +897,7 @@ pub fn run_mode_b_parity(p: CwcParams, seed_code: &[u32]) -> Result<(), String> 
         }
     }
     println!(
-        "PASS Mode B zero-trust parity A({},{},{}) M={m}: Step-B per-swap+dup-ban+bitmask-tabu, 32x3000 Step-C & bit-exact GPU resume 100% exact, 0 duplicates ({total_ms:.2} ms)",
+        "PASS Mode B zero-trust parity A({},{},{}) M={m}: Step-B per-swap+dup-ban+bitmask-tabu, 32x3000 Step-C (strict+soft energy, incl. PAWS islands) & bit-exact GPU resume (incl. PAWS weights) 100% exact, 0 duplicates ({total_ms:.2} ms)",
         p.n, p.d, p.w
     );
     Ok(())
@@ -853,6 +930,41 @@ pub fn pt_accept_prob(t_a: f64, t_b: f64, e_a: f64, e_b: f64) -> f64 {
     } else {
         delta.exp().clamp(0.0, 1.0)
     }
+}
+
+/// PT ladder Hamiltonian per regime: `(t_min, t_max, margin_w)`. Regime 3 enables PAWS
+/// dynamic conflict weighting (period 64 in the upper 16 bits of `margin_w`).
+pub fn pt_regime_params(regime: usize) -> (f32, f32, u32) {
+    match regime {
+        0 => (0.08, 1.15, 0),
+        1 => (0.12, 1.75, 0),
+        2 => (0.90, 10.0, 1),
+        _ => (0.08, 1.40, 64u32 << 16),
+    }
+}
+
+/// M-1: replica exchange only where every rung samples one stationary energy. PAWS ladders
+/// (regime 3) re-weight conflicts on the fly, so their energy is not stationary: no exchange.
+pub fn pt_regime_exchanges(regime: usize) -> bool {
+    regime != 3
+}
+
+/// Robbins-Monro step for one regime's PT temperature scale (target acceptance 0.27,
+/// at most +/-8 % per step, absolute scale clamped to [0.40, 2.50] of the base ladder).
+pub fn pt_scale_step(scale: f64, acc: f64) -> Option<f64> {
+    if !acc.is_finite() {
+        return None;
+    }
+    let err = 0.27 - acc;
+    if err.abs() < 0.03 {
+        return None;
+    }
+    let factor = (1.0 + (err * 0.45).clamp(-0.08, 0.08)).clamp(0.92, 1.08);
+    let next = (scale * factor).clamp(0.40, 2.50);
+    if (next / scale - 1.0).abs() < 0.005 {
+        return None;
+    }
+    Some(next)
 }
 
 /// Geometric temperature ladder T_0 < T_1 < ... < T_{L-1}.
@@ -928,6 +1040,7 @@ pub struct ModeBCampaignSummary {
     pub moves_per_sec: f64,
     pub cand_swaps_per_sec: f64,
     pub gpu_modeb_ms: f64,
+    /// Lower bound of GPU busy time: max(Mode B kernel ms, scan kernel ms) / wall (kernels overlap).
     pub gpu_busy_pct: f64,
     pub best_snap_p1: CoherentSnapshot,
     pub best_snap_p2: CoherentSnapshot,
@@ -1003,6 +1116,14 @@ fn greedy_climb_from_candidates(valid_base: &[u32], candidates: &[u32], max_ov: 
     }
     out.sort_unstable();
     out
+}
+
+#[cfg(not(feature = "gpu"))]
+pub fn run_mode_b_campaign(
+    _ref_seed_code: &[u32],
+    _cfg: &ModeBCampaignConfig,
+) -> Result<ModeBCampaignSummary, String> {
+    Err("cwc was built without the `gpu` feature; rebuild with default features (CUDA) for this command".to_string())
 }
 
 #[cfg(feature = "gpu")]
@@ -1089,6 +1210,15 @@ pub fn run_mode_b_campaign(
     let mut ladders: Vec<Vec<usize>> = (0..n_ladders)
         .map(|lid| (0..pt_rungs).map(|r| lid * pt_rungs + r).collect())
         .collect();
+    // One consistent Hamiltonian per ladder; base (unscaled) rung temperatures.
+    let ladder_regime: Vec<usize> = (0..n_ladders).map(|lid| (lid / n_cohorts.max(1)) % 4).collect();
+    let ladder_base_t: Vec<Vec<f32>> = ladder_regime
+        .iter()
+        .map(|&reg| {
+            let (t_min, t_max, _) = pt_regime_params(reg);
+            geometric_temp_ladder(t_min, t_max, pt_rungs)
+        })
+        .collect();
 
     for isl in 0..cfg.islands {
         let group_idx = if pt_enabled { isl / pt_rungs } else { isl };
@@ -1148,7 +1278,7 @@ pub fn run_mode_b_campaign(
                         if v.len() < target_m {
                             v.push(xw);
                         }
-                        greedy_augment_to_target(&v, p, target_m, &[], 32, &mut rng)
+                        augment_to_target_best(&v, p, target_m, Some(&scanner), &mut rng).0
                     } else if cid == 1 && !cavity_pool.is_empty() {
                         // Cavity shell seed: exact cavity word + medium perturbation on N(x) & 1-hop shell
                         let xw = cavity_pool[isl % cavity_pool.len()].0;
@@ -1165,7 +1295,7 @@ pub fn run_mode_b_campaign(
                         if v.len() < target_m {
                             v.push(xw);
                         }
-                        greedy_augment_to_target(&v, p, target_m, &[], 32, &mut rng)
+                        augment_to_target_best(&v, p, target_m, Some(&scanner), &mut rng).0
                     } else if cid == 2 {
                         // Localized spatial core-ball melt (8%..17% words)
                         let pivot = v[rng.below(v.len())];
@@ -1183,7 +1313,7 @@ pub fn run_mode_b_campaign(
                         if !cavity_pool.is_empty() && v.len() < target_m {
                             v.push(cavity_pool[rng.below(cavity_pool.len())].0);
                         }
-                        greedy_augment_to_target(&v, p, target_m, &[], 32, &mut rng)
+                        augment_to_target_best(&v, p, target_m, Some(&scanner), &mut rng).0
                     } else {
                         // Deep spatial core-ball melt (18%..36% words)
                         let pivot = v[rng.below(v.len())];
@@ -1198,7 +1328,7 @@ pub fn run_mode_b_campaign(
                         for &(_, idx) in by_ov.iter().take(n_pert) {
                             v[idx] = random_bit_swaps(v[idx], p, 1 + rng.below(2), &mut rng);
                         }
-                        greedy_augment_to_target(&v, p, target_m, &[], 32, &mut rng)
+                        augment_to_target_best(&v, p, target_m, Some(&scanner), &mut rng).0
                     }
                 }
                 "random" => greedy_pack_from_scratch(p, target_m, 32, &mut rng),
@@ -1238,7 +1368,7 @@ pub fn run_mode_b_campaign(
                             v[idx] = random_bit_swaps(v[idx], p, 1 + rng.below(2), &mut rng);
                         }
                     }
-                    greedy_augment_to_target(&v, p, target_m, &[], 32, &mut rng)
+                    augment_to_target_best(&v, p, target_m, Some(&scanner), &mut rng).0
                 }
                 _ => {
                     if cid == 0 {
@@ -1256,7 +1386,7 @@ pub fn run_mode_b_campaign(
                         for &(_, idx) in by_ov.iter().take(n_pert) {
                             v[idx] = random_bit_swaps(v[idx], p, 1 + rng.below(2), &mut rng);
                         }
-                        greedy_augment_to_target(&v, p, target_m, &[], 32, &mut rng)
+                        augment_to_target_best(&v, p, target_m, Some(&scanner), &mut rng).0
                     } else if cid == 1 {
                         // Deep spatial core-ball melt (20%..45% words)
                         let mut v = ref_seed_code.to_vec();
@@ -1272,7 +1402,7 @@ pub fn run_mode_b_campaign(
                         for &(_, idx) in by_ov.iter().take(n_pert) {
                             v[idx] = random_bit_swaps(v[idx], p, 1 + rng.below(2), &mut rng);
                         }
-                        greedy_augment_to_target(&v, p, target_m, &[], 32, &mut rng)
+                        augment_to_target_best(&v, p, target_m, Some(&scanner), &mut rng).0
                     } else if !cfg.extra_seeds.is_empty() && cid >= 2 && cid < 2 + cfg.extra_seeds.len() {
                         // Neighbor / orbit seed cohort (outside target seed's GF(2) affine hull!)
                         let mut v = cfg.extra_seeds[cid - 2].clone();
@@ -1281,7 +1411,7 @@ pub fn run_mode_b_campaign(
                             let idx = rng.below(v.len());
                             v[idx] = random_bit_swaps(v[idx], p, 1, &mut rng);
                         }
-                        greedy_augment_to_target(&v, p, target_m, &[], 32, &mut rng)
+                        augment_to_target_best(&v, p, target_m, Some(&scanner), &mut rng).0
                     } else if cfg.extra_seeds.is_empty() && cid == 2 {
                         if let Some(ref alt) = cfg.alt_target_seed {
                             let mut v = alt.clone();
@@ -1297,7 +1427,7 @@ pub fn run_mode_b_campaign(
                             for w_ref in &mut v {
                                 *w_ref = random_bit_swaps(*w_ref, p, 1, &mut rng);
                             }
-                            greedy_augment_to_target(&v, p, target_m, &[], 32, &mut rng)
+                            augment_to_target_best(&v, p, target_m, Some(&scanner), &mut rng).0
                         }
                     } else {
                         // From-scratch conflict-minimizing greedy packing
@@ -1328,14 +1458,10 @@ pub fn run_mode_b_campaign(
 
             let (temp_base, temp_reheat, margin_w, core_pct, tabu_len, stall_limit, reheat_steps) =
                 if let Some(r) = rung_in_ladder {
-                    // Geometric PT ladder with uniform Hamiltonian across rungs for exact detailed balance.
-                    let (t_min, t_max, mw) = match regime {
-                        0 => (0.08f32, 1.15f32, 0u32),
-                        1 => (0.12f32, 1.75f32, 0u32),
-                        2 => (0.90f32, 10.0f32, 1u32),
-                        // Phase 4: regime 3 enables PAWS dynamic conflict weighting (period=64 in upper 16 bits).
-                        _ => (0.08f32, 1.40f32, 64u32 << 16),
-                    };
+                    // Geometric PT ladder with one Hamiltonian (strict_pow, margin) per ladder. The swap
+                    // rule uses the sampled soft energy (M-1); the tabu/Gumbel move kernel has no exact
+                    // Boltzmann stationary law, so this is tempering in the heuristic sense.
+                    let (t_min, t_max, mw) = pt_regime_params(regime);
                     let ladder_ts = geometric_temp_ladder(t_min, t_max, pt_rungs);
                     let t_r = ladder_ts[r];
                     (
@@ -1408,13 +1534,53 @@ pub fn run_mode_b_campaign(
                 strict_pow,
                 margin_w,
                 initialized: 0,
+                cur_soft_e: 0,
+                pad0: 0,
             });
         }
     }
 
     let modeb = ModeBGpu::new(p, target_m, &init_codes, &init_meta)?;
+    let mut pt_scale = [1.0f64; 4];
+    let mut resumed_pt_phase = 0usize;
     if let Some(ref ck) = loaded_ckpt {
         modeb.restore_state(&ck.codes, &ck.best_codes, &ck.tabu_rings, &ck.word_tabus, &ck.meta)?;
+        if !ck.word_wt.is_empty() {
+            modeb.restore_word_wt(&ck.word_wt)?;
+        }
+        if pt_enabled {
+            // M-3: restore the ladder permutation (v3) or rebuild it from the stored temperatures (v2).
+            let valid_v3 = ck.pt_ladders.len() == n_ladders * pt_rungs
+                && ck.pt_scale.len() == 4
+                && ck.pt_ladders.chunks(pt_rungs).enumerate().all(|(lid, ch)| {
+                    let mut v: Vec<usize> = ch.iter().map(|&i| i as usize).collect();
+                    v.sort_unstable();
+                    v == (lid * pt_rungs..(lid + 1) * pt_rungs).collect::<Vec<_>>()
+                });
+            if valid_v3 {
+                for (lid, ch) in ck.pt_ladders.chunks(pt_rungs).enumerate() {
+                    ladders[lid] = ch.iter().map(|&i| i as usize).collect();
+                }
+                pt_scale.copy_from_slice(&ck.pt_scale);
+                resumed_pt_phase = ck.pt_phase as usize;
+            } else {
+                let mut ratios: Vec<Vec<f64>> = vec![Vec::new(); 4];
+                for (lid, ladder) in ladders.iter_mut().enumerate() {
+                    ladder.sort_by(|&a, &b| ck.meta[a].temp_base.total_cmp(&ck.meta[b].temp_base));
+                    let base0 = ladder_base_t[lid][0] as f64;
+                    if base0 > 0.0 {
+                        ratios[ladder_regime[lid]].push(ck.meta[ladder[0]].temp_base as f64 / base0);
+                    }
+                }
+                for (reg, mut r) in ratios.into_iter().enumerate() {
+                    if !r.is_empty() {
+                        r.sort_by(|a, b| a.total_cmp(b));
+                        pt_scale[reg] = r[r.len() / 2].clamp(0.40, 2.50);
+                    }
+                }
+                eprintln!("RESUME: v2 checkpoint has no PT ladder order; rebuilt {n_ladders} ladders by temperature");
+            }
+        }
     }
 
     // P2 + N1: Background CPU BBMC worker pool with immediate abort on deadline or SIGINT!
@@ -1635,9 +1801,9 @@ pub fn run_mode_b_campaign(
     let mut pt_rung_attempts = vec![0u64; pt_pairs];
     let mut pt_rung_accepts = vec![0u64; pt_pairs];
     let mut pt_round_ctr = 0usize;
-    let mut pt_phase = 0usize;
-    let mut pt_win_attempts = 0u64;
-    let mut pt_win_accepts = 0u64;
+    let mut pt_phase = resumed_pt_phase;
+    let mut pt_reg_attempts = [0u64; 4];
+    let mut pt_reg_accepts = [0u64; 4];
     let mut pt_tune_cycles = 0usize;
     let mut barrier_breaker_sweeps = 0u64;
     let mut ml_ctrl = CwcMlController::new(cohort_names.clone());
@@ -1710,18 +1876,24 @@ pub fn run_mode_b_campaign(
             let start_r = pt_phase & 1;
             pt_phase = pt_phase.wrapping_add(1);
             let mut any_swap = false;
-            for ladder in &mut ladders {
+            for (lid, ladder) in ladders.iter_mut().enumerate() {
+                let reg = ladder_regime[lid];
+                if !pt_regime_exchanges(reg) {
+                    continue;
+                }
                 let mut r = start_r;
                 while r + 1 < ladder.len() {
                     let ia = ladder[r];
                     let ib = ladder[r + 1];
                     let t_a = last_meta[ia].temp_base as f64;
                     let t_b = last_meta[ib].temp_base as f64;
-                    let e_a = last_meta[ia].cur_strict_e as f64;
-                    let e_b = last_meta[ib].cur_strict_e as f64;
+                    // M-1: exchange on the exact energy the move kernel samples (soft = strict x16
+                    // + margin per kissing pair on margin ladders; equal to strict otherwise).
+                    let e_a = last_meta[ia].cur_soft_e as f64;
+                    let e_b = last_meta[ib].cur_soft_e as f64;
                     let prob = pt_accept_prob(t_a, t_b, e_a, e_b);
                     pt_rung_attempts[r] += 1;
-                    pt_win_attempts += 1;
+                    pt_reg_attempts[reg] += 1;
                     let u = ((rng.next_u64() >> 11) as f64) / ((1u64 << 53) as f64);
                     if u < prob {
                         let tmp_tb = last_meta[ia].temp_base;
@@ -1732,30 +1904,44 @@ pub fn run_mode_b_campaign(
                         last_meta[ib].temp_reheat = tmp_tr;
                         ladder.swap(r, r + 1);
                         pt_rung_accepts[r] += 1;
-                        pt_win_accepts += 1;
+                        pt_reg_accepts[reg] += 1;
                         any_swap = true;
                     }
                     r += 2;
                 }
             }
-            // Phase-4 Robbins-Monro PT temperature scale auto-tuner (every 20 PT exchange cycles).
+            // Per-regime Robbins-Monro temperature scale (every 20 exchange cycles). Rung
+            // temperatures are rewritten as base_ladder[r] * scale (ladder islands only), so
+            // repeated tuning can neither drift nor collapse rungs (I-3).
             pt_tune_cycles += 1;
             let mut tuned_temps = false;
-            if pt_tune_cycles >= 20 && pt_win_attempts >= 200 {
-                let win_acc = pt_win_accepts as f64 / pt_win_attempts as f64;
+            if pt_tune_cycles >= 20 {
                 pt_tune_cycles = 0;
-                pt_win_attempts = 0;
-                pt_win_accepts = 0;
-                if let Some(factor) = ml_ctrl.update_pt_temperature_scale(win_acc) {
-                    let f32_fac = factor as f32;
-                    for m_i in &mut last_meta {
-                        if m_i.temp_base > 0.0 {
-                            m_i.temp_base = (m_i.temp_base * f32_fac).clamp(0.02, 40.0);
-                            m_i.temp_reheat = (m_i.temp_reheat * f32_fac).clamp(0.02, 40.0);
-                        }
+                for reg in 0..4 {
+                    if pt_reg_attempts[reg] < 200 {
+                        continue;
                     }
-                    tuned_temps = true;
+                    let acc = pt_reg_accepts[reg] as f64 / pt_reg_attempts[reg] as f64;
+                    pt_reg_attempts[reg] = 0;
+                    pt_reg_accepts[reg] = 0;
+                    if let Some(ns) = pt_scale_step(pt_scale[reg], acc) {
+                        pt_scale[reg] = ns;
+                        for (lid, ladder) in ladders.iter().enumerate() {
+                            if ladder_regime[lid] != reg {
+                                continue;
+                            }
+                            for (r, &isl) in ladder.iter().enumerate() {
+                                let t = (ladder_base_t[lid][r] as f64 * ns) as f32;
+                                last_meta[isl].temp_base = t;
+                                last_meta[isl].temp_reheat = t;
+                            }
+                        }
+                        ml_ctrl.pt_updates += 1;
+                        tuned_temps = true;
+                    }
                 }
+                let active: Vec<f64> = (0..4).filter(|&g| pt_regime_exchanges(g)).map(|g| pt_scale[g]).collect();
+                ml_ctrl.pt_t_scale = active.iter().sum::<f64>() / active.len().max(1) as f64;
             }
             if any_swap || tuned_temps {
                 modeb.update_meta(&last_meta)?;
@@ -1771,10 +1957,15 @@ pub fn run_mode_b_campaign(
                     .iter()
                     .enumerate()
                     .filter(|(isl, _)| island_cohort[*isl] == coh_id && !climb_used.contains(isl))
-                    .max_by_key(|(_, m_i)| (m_i.cur_strict_e, m_i.stall))
+                    .max_by_key(|(_, m_i)| (m_i.cur_conf_words, m_i.stall))
                 {
                     climb_used.insert(worst_isl);
-                    let mut aug = greedy_augment_to_target(&valid_code, p, target_m, &[], 32, &mut rng);
+                    // M-4: exact min-E cavity augmentation of the climbed packing.
+                    let (mut aug, _add_e, fb) =
+                        augment_to_target_best(&valid_code, p, target_m, Some(&scanner), &mut rng);
+                    if let Some(why) = fb {
+                        eprintln!("climb injection: exact cavity augmentation fell back to random greedy ({why})");
+                    }
                     ensure_distinct_cw_set(p, &mut aug, target_m, &mut rng);
                     let mut reset_m = last_meta[worst_isl];
                     reset_m.initialized = 0;
@@ -1801,7 +1992,7 @@ pub fn run_mode_b_campaign(
                     .iter()
                     .enumerate()
                     .filter(|(isl, _)| !injected_this_round.contains(isl))
-                    .max_by_key(|(_, m_i)| (m_i.cur_strict_e, m_i.stall))
+                    .max_by_key(|(_, m_i)| (m_i.cur_conf_words, m_i.stall))
                 {
                     injected_this_round.insert(worst_isl);
                     for _ in 0..4 {
@@ -1833,7 +2024,12 @@ pub fn run_mode_b_campaign(
                 if m_i.best_strict_e == 0 {
                     let rec = modeb.get_island_code(isl, true)?;
                     assert_no_duplicates(&rec, "E==0_record")?;
-                    verify_code(p, &rec)?;
+                    if let Err(e) = verify_code(p, &rec) {
+                        let (cpu_e, cpu_cw, _, _) = cpu_recompute_energy(p, &rec, m_i.strict_pow);
+                        return Err(format!(
+                            "E==0 best snapshot of island {isl} is invalid ({e}); gpu best_strict_e=0 vs cpu E={cpu_e} cw={cpu_cw}; meta={m_i:?}"
+                        ));
+                    }
                     let h = canonical_code_hash(&rec);
                     if saved_record_hashes.insert(h) {
                         zero_e_record_hits += 1;
@@ -2012,7 +2208,7 @@ pub fn run_mode_b_campaign(
             best_valid_size > last_ckpt_best_m || max_valid_out_of_hull > last_ckpt_ooh;
         let dumped_for_ckpt = if cfg.checkpoint_path.is_some() && (breakthrough || ckpt_timer.due())
         {
-            Some(modeb.dump_state()?)
+            Some((modeb.dump_state()?, modeb.dump_word_wt()?))
         } else {
             None
         };
@@ -2026,7 +2222,7 @@ pub fn run_mode_b_campaign(
         // ---- Host & Scanner work overlapped with the running RTX 4090 Mode B kernel! ----
 
         // Write checkpoint disk I/O overlapped with GPU!
-        if let (Some(cpath), Some((codes, best_codes, tabu_rings, word_tabus, meta))) =
+        if let (Some(cpath), Some(((codes, best_codes, tabu_rings, word_tabus, meta), word_wt))) =
             (&cfg.checkpoint_path, dumped_for_ckpt)
         {
             let ck = ModeBCheckpoint {
@@ -2065,6 +2261,10 @@ pub fn run_mode_b_campaign(
                 max_valid_drift,
                 max_valid_out_of_hull,
                 max_melted_base_drift,
+                word_wt,
+                pt_ladders: ladders.iter().flatten().map(|&i| i as u32).collect(),
+                pt_scale: pt_scale.to_vec(),
+                pt_phase: pt_phase as u64,
             };
             ck.save_atomic(cpath, p, seed_hash)?;
             if let Some(ref mut tw) = tel {
@@ -2540,7 +2740,9 @@ pub fn run_mode_b_campaign(
                 let d_moves = total_moves.saturating_sub(prev_tel_moves);
                 let d_modeb = (gpu_modeb_ms - prev_tel_modeb_ms).max(0.0);
                 let d_scan = (gpu_scan_ms - prev_tel_scan_ms).max(0.0);
-                let host_gap = (dt_ms - (d_modeb + d_scan)).max(0.0);
+                // L-2: Mode B and scan kernels overlap (async pipeline), so busy time is the union,
+                // bounded below by the larger of the two; the sum double-counts.
+                let host_gap = (dt_ms - d_modeb.max(d_scan)).max(0.0);
                 prev_tel_wall = now_i;
                 prev_tel_moves = total_moves;
                 prev_tel_modeb_ms = gpu_modeb_ms;
@@ -2549,7 +2751,7 @@ pub fn run_mode_b_campaign(
                 let el = t0.elapsed().as_secs_f64();
                 let cum_el = prev_elapsed_sec + el;
                 let inst_mps = d_moves as f64 / (dt_ms / 1e3).max(1e-6);
-                let gpu_pct = (100.0 * ((d_modeb + d_scan) / dt_ms.max(1e-6))).clamp(0.0, 100.0);
+                let gpu_pct = (100.0 * (d_modeb.max(d_scan) / dt_ms.max(1e-6))).clamp(0.0, 100.0);
                 let tot_snaps = snap_submitted + snap_overflows + snap_too_large;
                 let ovf_pct = if tot_snaps > 0 { 100.0 * snap_overflows as f64 / tot_snaps as f64 } else { 0.0 };
                 let tl_pct = if tot_snaps > 0 { 100.0 * snap_too_large as f64 / tot_snaps as f64 } else { 0.0 };
@@ -2636,7 +2838,7 @@ pub fn run_mode_b_campaign(
             let el = t0.elapsed().as_secs_f64();
             let cum_el = prev_elapsed_sec + el;
             let mps = total_moves as f64 / cum_el.max(1e-6);
-            let gpu_pct = 100.0 * ((gpu_modeb_ms + gpu_scan_ms) / 1e3) / cum_el.max(1e-6);
+            let gpu_pct = 100.0 * (gpu_modeb_ms.max(gpu_scan_ms) / 1e3) / cum_el.max(1e-6);
             let tot_snaps = snap_submitted + snap_overflows + snap_too_large;
             let ovf_pct = if tot_snaps > 0 {
                 100.0 * snap_overflows as f64 / tot_snaps as f64
@@ -2765,6 +2967,7 @@ pub fn run_mode_b_campaign(
     // Final atomic checkpoint on exit or graceful SIGINT/SIGTERM after draining all in-flight jobs!
     let saved_ckpt_str = if let Some(ref cpath) = cfg.checkpoint_path {
         let (codes, best_codes, tabu_rings, word_tabus, meta) = modeb.dump_state()?;
+        let word_wt = modeb.dump_word_wt()?;
         let ck = ModeBCheckpoint {
             n_islands: cfg.islands,
             target_m,
@@ -2801,6 +3004,10 @@ pub fn run_mode_b_campaign(
             max_valid_drift,
             max_valid_out_of_hull,
             max_melted_base_drift,
+            word_wt,
+            pt_ladders: ladders.iter().flatten().map(|&i| i as u32).collect(),
+            pt_scale: pt_scale.to_vec(),
+            pt_phase: pt_phase as u64,
         };
         ck.save_atomic(cpath, p, seed_hash)?;
         Some(cpath.display().to_string())
@@ -2820,7 +3027,7 @@ pub fn run_mode_b_campaign(
 
     let moves_per_sec = total_moves as f64 / elapsed_sec.max(1e-6);
     let gpu_busy_pct =
-        (100.0 * ((gpu_modeb_ms + gpu_scan_ms) / 1e3) / elapsed_sec.max(1e-6)).min(100.0);
+        (100.0 * (gpu_modeb_ms.max(gpu_scan_ms) / 1e3) / elapsed_sec.max(1e-6)).min(100.0);
     let total_snap_tries = snap_submitted + snap_overflows + snap_too_large;
     let ovf_pct = if total_snap_tries > 0 {
         100.0 * snap_overflows as f64 / total_snap_tries as f64
@@ -2843,7 +3050,7 @@ pub fn run_mode_b_campaign(
         let d_moves = total_moves.saturating_sub(prev_tel_moves);
         let d_modeb = (gpu_modeb_ms - prev_tel_modeb_ms).max(0.0);
         let d_scan = (gpu_scan_ms - prev_tel_scan_ms).max(0.0);
-        let host_gap = (dt_ms - (d_modeb + d_scan)).max(0.0);
+        let host_gap = (dt_ms - d_modeb.max(d_scan)).max(0.0);
         let inst_mps = if dt_ms > 50.0 {
             d_moves as f64 / (dt_ms / 1e3)
         } else {
@@ -3274,7 +3481,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parallel_tempering_metropolis_exact_detailed_balance() {
+    fn pt_accept_prob_formula_and_geometric_ladder() {
         // Cold rung T_a = 0.25 (beta_a = 4), hot rung T_b = 0.50 (beta_b = 2) -> d_beta = +2.
         // If cold rung has HIGHER energy than hot rung (E_a = 10 > E_b = 8), swap is always accepted (P = 1).
         assert_eq!(pt_accept_prob(0.25, 0.50, 10.0, 8.0), 1.0);
@@ -3298,5 +3505,40 @@ mod tests {
         for w in ts.windows(2) {
             assert!(w[1] > w[0]);
         }
+    }
+
+    #[test]
+    fn pt_regime_policy_and_scale_tuner_bounds() {
+        // PAWS (regime 3) has a non-stationary energy: no exchanges there.
+        assert!(pt_regime_exchanges(0) && pt_regime_exchanges(1) && pt_regime_exchanges(2));
+        assert!(!pt_regime_exchanges(3));
+        assert_eq!(pt_regime_params(3).2 >> 16, 64);
+        // Inside the dead band: no change.
+        assert_eq!(pt_scale_step(1.0, 0.27), None);
+        // Low acceptance -> scale temperatures up (smaller beta gaps); high -> scale down.
+        assert!(pt_scale_step(1.0, 0.05).unwrap() > 1.0);
+        assert!(pt_scale_step(1.0, 0.80).unwrap() < 1.0);
+        // Repeated steps never leave [0.40, 2.50] (I-3: no rung collapse / runaway).
+        let mut s = 1.0;
+        for _ in 0..200 {
+            s = pt_scale_step(s, 0.0).unwrap_or(s);
+        }
+        assert!((s - 2.50).abs() < 1e-12);
+        for _ in 0..400 {
+            s = pt_scale_step(s, 1.0).unwrap_or(s);
+        }
+        assert!((s - 0.40).abs() < 1e-12);
+        assert_eq!(pt_scale_step(1.0, f64::NAN), None);
+    }
+
+    #[test]
+    fn cpu_soft_energy_matches_definition() {
+        let p = CwcParams::new(16, 4, 3).unwrap(); // max_ov = 1 (n >= 16 required)
+        let words = [0b0000_0111u32, 0b0000_1011, 0b0111_0000, 0b1001_0001];
+        // pairs: ov(0,1)=2 (excess 1), ov(0,2)=0, ov(0,3)=1 (kiss), ov(1,2)=0, ov(1,3)=1 (kiss), ov(2,3)=1 (kiss)
+        assert_eq!(cpu_soft_energy(p, &words, 1, 0), 1);
+        assert_eq!(cpu_soft_energy(p, &words, 1, 2), 16 + 3 * 2);
+        // PAWS encodes its period in the upper 16 bits: no margin, unit scale.
+        assert_eq!(cpu_soft_energy(p, &words, 2, 64 << 16), 1);
     }
 }

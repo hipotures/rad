@@ -122,6 +122,41 @@ async fn incremental_tail_partial_line_and_truncation_reset() {
             .unwrap();
     assert!(spec.unwrap_or_default().contains("\"best_non_mod4_pairs\":500"));
 
+    // L-7a: blank/malformed complete lines must still advance the persisted offset.
+    {
+        let mut f = OpenOptions::new().append(true).open(&ts_path).unwrap();
+        f.write_all(b"\n{not json}\n").unwrap();
+    }
+    let st5 = ingest::ingest_run(&pool, &src).await.unwrap();
+    assert_eq!(st5.rows, 0);
+    let off: i64 = sqlx::query_scalar(
+        "SELECT byte_offset FROM ingest_offsets WHERE run_id = 'run_alpha' AND file_path = 'timeseries.jsonl'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(off, fs::metadata(&ts_path).unwrap().len() as i64);
+
+    // L-7b: in-place rewrite (same inode, longer file, old offset not at a line end) -> reset.
+    fs::write(
+        &ts_path,
+        concat!(
+            r#"{"ts":"2026-12-08T00:02:00Z","ts_epoch":1796688120,"elapsed_sec":2.0,"mode":"mode-b","target":"A(32,12,13)","best_m":441,"coh_e_p1":18,"gpu_busy_pct":96.0,"pad":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}"#,
+            "\n",
+            r#"{"ts":"2026-12-08T00:03:00Z","ts_epoch":1796688180,"elapsed_sec":3.0,"mode":"mode-b","target":"A(32,12,13)","best_m":441,"coh_e_p1":17,"gpu_busy_pct":96.0}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+    let st6 = ingest::ingest_run(&pool, &src).await.unwrap();
+    assert_eq!(st6.resets, 1);
+    assert_eq!(st6.rows, 2);
+    let count6: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM timeseries WHERE run_id = 'run_alpha'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count6, 2);
+
     db::checkpoint_and_close(&pool).await;
     let _ = fs::remove_dir_all(&root);
 }

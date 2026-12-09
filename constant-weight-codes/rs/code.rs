@@ -251,6 +251,25 @@ pub fn seed_drift(curr: &[u32], seed_set: &HashSet<u32>) -> usize {
     curr.iter().filter(|w| !seed_set.contains(w)).count()
 }
 
+/// Johnson upper bound for A(n, d, w): A(n, 2t, w) <= floor(n / w * A(n - 1, 2t, w - 1)),
+/// with A(n, 2t, w) = 1 for w < t, applied to both w and n - w (complement) and minimised.
+pub fn johnson_upper_bound(n: u32, d: u32, w: u32) -> u64 {
+    fn rec(n: u32, t: u32, w: u32) -> u64 {
+        if w < t {
+            return 1;
+        }
+        if w == 0 || w > n {
+            return 1;
+        }
+        (n as u64 * rec(n - 1, t, w - 1)) / w as u64
+    }
+    let t = d.div_ceil(2);
+    if w > n {
+        return 0;
+    }
+    rec(n, t, w).min(rec(n, t, n - w))
+}
+
 /// Full O(M^2) inline verification of a constant-weight code.
 pub fn verify_code(p: CwcParams, words: &[u32]) -> Result<(), String> {
     if words.is_empty() {

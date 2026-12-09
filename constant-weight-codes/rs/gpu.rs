@@ -611,6 +611,70 @@ impl Drop for GpuScanner {
     }
 }
 
+/// CPU-only build (`--no-default-features`): API-compatible stand-in so the library and the
+/// CPU-only subcommands compile. Every GPU entry point returns an explicit error.
+#[cfg(not(feature = "gpu"))]
+pub struct GpuScanner {
+    pub params: CwcParams,
+    pub n_tiles: usize,
+    pub scan_cap: u32,
+    pub tiles: Vec<u16>,
+    pub lo_words: Vec<u16>,
+    pub lo_offsets: [u32; 18],
+}
+
+#[cfg(not(feature = "gpu"))]
+const NO_GPU: &str = "cwc was built without the `gpu` feature; this command needs the CUDA scanner";
+
+#[cfg(not(feature = "gpu"))]
+impl GpuScanner {
+    pub fn new(_p: CwcParams, _scan_cap: u32) -> Result<Self, String> {
+        Err(NO_GPU.into())
+    }
+    pub fn scan_full(&self, _code: &[u32]) -> Result<ScanResult, String> {
+        Err(NO_GPU.into())
+    }
+    pub fn ensure_scan_cap(&mut self, _new_cap: u32) -> Result<(), String> {
+        Err(NO_GPU.into())
+    }
+    pub fn scan_full_regrow(&mut self, _code: &[u32], _max_cap_limit: u32) -> Result<(ScanResult, u32), String> {
+        Err(NO_GPU.into())
+    }
+    pub fn build_reservoir_checked(
+        &self,
+        _code: &[u32],
+        _max_k: usize,
+        _init_cap: u32,
+        _max_cap_limit: u32,
+    ) -> Result<Reservoir, String> {
+        Err(NO_GPU.into())
+    }
+    pub fn scan_tiles(&self, _code: &[u32], _custom_tiles: Option<&[u16]>) -> Result<ScanResult, String> {
+        Err(NO_GPU.into())
+    }
+    pub fn build_reservoir(
+        &self,
+        _code: &[u32],
+        _max_k: usize,
+        _res_cap: u32,
+        _custom_tiles: Option<&[u16]>,
+    ) -> Result<Reservoir, String> {
+        Err(NO_GPU.into())
+    }
+    pub fn scan_cavities(
+        &self,
+        _code: &[u32],
+        _max_e: u32,
+        _cap: u32,
+        _custom_tiles: Option<&[u16]>,
+    ) -> Result<CavityScanResult, String> {
+        Err(NO_GPU.into())
+    }
+    pub fn scan_min_e_cavities(&self, _code: &[u32], _slack: u32, _cap: u32) -> Result<(u32, CavityScanResult), String> {
+        Err(NO_GPU.into())
+    }
+}
+
 /// Naive CPU brute-force reference for zero-trust parity verification on selected tiles (or all tiles).
 pub fn cpu_bruteforce_tiles(
     p: CwcParams,

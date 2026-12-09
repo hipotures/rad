@@ -176,6 +176,14 @@ fn shuffle_within_energy_groups(cavs: &mut [(u32, u16)], rng: &mut Rng) {
     }
 }
 
+#[cfg(not(feature = "gpu"))]
+pub fn run_cavity_search(
+    _ref_seed_code: &[u32],
+    _cfg: &CavitySearchConfig,
+) -> Result<CavitySearchSummary, String> {
+    Err("cwc was built without the `gpu` feature; rebuild with default features (CUDA) for this command".to_string())
+}
+
 #[cfg(feature = "gpu")]
 pub fn run_cavity_search(
     ref_seed_code: &[u32],

@@ -1222,16 +1222,36 @@ fn cmd_seed_plus1(args: &[String]) {
 }
 
 fn cmd_parity_mode_b(args: &[String]) {
-    let _ = args;
-    let cases = [
-        (28u32, 12u32, 13u32, "seeds/a28_12_13_112.hex"),
-        (31u32, 14u32, 15u32, "seeds/a31_14_15_72.hex"),
-        (32u32, 12u32, 13u32, "seeds/a32_12_13_441.hex"),
-        (32u32, 12u32, 15u32, "seeds/a32_12_15_646.hex"),
+    // L-6: default = the four built-in cases; `--n --d --w --seed <hex>` runs one custom case.
+    let mut cases: Vec<(u32, u32, u32, String)> = vec![
+        (28, 12, 13, "seeds/a28_12_13_112.hex".into()),
+        (31, 14, 15, "seeds/a31_14_15_72.hex".into()),
+        (32, 12, 13, "seeds/a32_12_13_441.hex".into()),
+        (32, 12, 15, "seeds/a32_12_15_646.hex".into()),
     ];
+    let (mut n, mut d, mut w, mut seed_path) = (None, None, None, None);
+    let mut i = 0;
+    while i < args.len() {
+        let val = |i: usize| -> &String {
+            args.get(i + 1).unwrap_or_else(|| die(format!("parity-mode-b: {} needs a value", args[i])))
+        };
+        match args[i].as_str() {
+            "--n" => n = Some(val(i).parse::<u32>().unwrap_or_else(|e| die(e))),
+            "--d" => d = Some(val(i).parse::<u32>().unwrap_or_else(|e| die(e))),
+            "--w" => w = Some(val(i).parse::<u32>().unwrap_or_else(|e| die(e))),
+            "--seed" => seed_path = Some(val(i).clone()),
+            other => die(format!("parity-mode-b: unknown argument {other} (accepted: --n --d --w --seed)")),
+        }
+        i += 2;
+    }
+    match (n, d, w, seed_path) {
+        (Some(n), Some(d), Some(w), Some(sp)) => cases = vec![(n, d, w, sp)],
+        (None, None, None, None) => {}
+        _ => die("parity-mode-b: give all of --n --d --w --seed, or none"),
+    }
     for (n, d, w, path) in cases {
         let p = CwcParams::new(n, d, w).unwrap_or_else(|e| die(e));
-        let seed = load_seed(&PathBuf::from(path), p).unwrap_or_else(|e| die(e));
+        let seed = load_seed(&PathBuf::from(&path), p).unwrap_or_else(|e| die(e));
         run_mode_b_parity(p, &seed).unwrap_or_else(|e| die(e));
     }
     println!("ALL MODE B STEP-B & STEP-C PARITY TESTS PASSED (100% BIT-EXACT, 0 DUPLICATES).");
@@ -1506,7 +1526,7 @@ fn cmd_prepare_submission(args: &[String]) {
 
 fn cmd_seed_neighbor(args: &[String]) {
     let (mut n, mut d, mut w) = (32u32, 12u32, 13u32);
-    let mut target_m = 442usize;
+    let mut target_m: Option<usize> = None;
     let mut from_path: Option<PathBuf> = None;
     let (mut from_n, mut from_d, mut from_w) = (31u32, 12u32, 13u32);
     let mut ref_seed_path: Option<PathBuf> = None;
@@ -1520,7 +1540,7 @@ fn cmd_seed_neighbor(args: &[String]) {
             "--n" => { n = args[i + 1].parse().unwrap(); i += 2; }
             "--d" => { d = args[i + 1].parse().unwrap(); i += 2; }
             "--w" => { w = args[i + 1].parse().unwrap(); i += 2; }
-            "--target-m" => { target_m = args[i + 1].parse().unwrap(); i += 2; }
+            "--target-m" => { target_m = Some(args[i + 1].parse().unwrap()); i += 2; }
             "--from" => { from_path = Some(PathBuf::from(&args[i + 1])); i += 2; }
             "--from-n" => { from_n = args[i + 1].parse().unwrap(); i += 2; }
             "--from-d" => { from_d = args[i + 1].parse().unwrap(); i += 2; }
@@ -1537,6 +1557,19 @@ fn cmd_seed_neighbor(args: &[String]) {
     let fp = from_path.unwrap_or_else(|| die("seed-neighbor requires --from <path.hex>"));
     let target_p = CwcParams::new(n, d, w).unwrap_or_else(|e| die(e));
     let from_p = CwcParams::new(from_n, from_d, from_w).unwrap_or_else(|e| die(e));
+    // M-2: never fall back to a hard-coded target size. Default = |ref seed| + 1.
+    let target_m = match (target_m, ref_seed_path.as_deref()) {
+        (Some(m), _) => m,
+        (None, Some(rp)) => load_seed(rp, target_p).unwrap_or_else(|e| die(e)).len() + 1,
+        (None, None) if augment => die("seed-neighbor: augmentation (on by default) needs --target-m <M> or --ref-seed <record.hex>; use --no-augment to only write valid slices"),
+        (None, None) => 0,
+    };
+    if augment {
+        let jb = cwc::code::johnson_upper_bound(n, d, w);
+        if target_m as u64 > jb {
+            die(format!("--target-m {target_m} exceeds the Johnson bound {jb} for A({n},{d},{w})"));
+        }
+    }
     run_seed_neighbor(
         target_p,
         target_m,

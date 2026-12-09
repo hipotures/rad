@@ -224,7 +224,9 @@ async fn ingest_jsonl(
     .await?;
 
     let (mut offset, file_gen, needs_reset) = match prev {
-        Some((p_ino, p_off, p_gen)) if p_ino != inode || file_len < p_off => {
+        Some((p_ino, p_off, p_gen))
+            if p_ino != inode || file_len < p_off || !ends_line_at(path, p_off) =>
+        {
             (0i64, p_gen + 1, true)
         }
         Some((_, p_off, p_gen)) => (p_off, p_gen, false),
@@ -415,7 +417,9 @@ async fn ingest_jsonl(
         stats.rows += 1;
     }
 
-    if needs_reset || stats.rows > 0 {
+    // L-7: persist the offset whenever complete lines were consumed, even if none of them
+    // parsed into rows (blank or malformed lines would otherwise be re-read on every poll).
+    if needs_reset || stats.rows > 0 || new_offset != offset {
         sqlx::query(
             "INSERT INTO ingest_offsets (run_id, file_path, inode, byte_offset, generation)
              VALUES (?1, ?2, ?3, ?4, ?5)
@@ -556,8 +560,25 @@ fn read_proc_rss_mb(pid: i64) -> Option<f64> {
     None
 }
 
+/// L-7 rewrite fingerprint: a consumed prefix always ends with `\n`. If the byte before the
+/// stored offset is not a newline, the file was rewritten in place (same inode, not shorter).
+fn ends_line_at(path: &Path, offset: i64) -> bool {
+    if offset <= 0 {
+        return true;
+    }
+    let Ok(mut f) = File::open(path) else {
+        return true;
+    };
+    let mut b = [0u8; 1];
+    if f.seek(SeekFrom::Start((offset - 1) as u64)).is_err() || f.read_exact(&mut b).is_err() {
+        return true;
+    }
+    b[0] == b'\n'
+}
+
 async fn query_nvidia_smi() -> Option<(f64, f64, f64, f64, f64, f64)> {
     let fut = tokio::process::Command::new("nvidia-smi")
+        .kill_on_drop(true)
         .args([
             "--query-gpu=utilization.gpu,memory.used,memory.total,power.draw,temperature.gpu,clocks.current.graphics",
             "--format=csv,noheader,nounits",

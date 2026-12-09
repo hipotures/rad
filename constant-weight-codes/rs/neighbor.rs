@@ -12,9 +12,44 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::code::{
-    AffineHullF2, CwcParams, Rng, canonical_code_hash, load_seed, save_canonical_hex, save_raw_hex,
+    AffineHullF2, CwcParams, Rng, load_seed, save_canonical_hex, save_raw_hex,
     verify_code,
 };
+
+/// Coordinate-permutation invariant of a code (L-3): word count, sorted column weights, and the
+/// sorted multiset of per-word overlap profiles. Isomorphic codes always share it; equal values
+/// make isomorphism very likely (used to drop isomorphic copies among neighbor slices).
+pub fn isomorphism_invariant(words: &[u32], n: u32) -> u64 {
+    let mut cols: Vec<u32> = (0..n).map(|b| words.iter().filter(|&&x| (x >> b) & 1 == 1).count() as u32).collect();
+    cols.sort_unstable();
+    let mut profiles: Vec<Vec<u32>> = words
+        .iter()
+        .map(|&x| {
+            let mut h = vec![0u32; 33];
+            for &y in words {
+                if y != x {
+                    h[(x & y).count_ones() as usize] += 1;
+                }
+            }
+            h
+        })
+        .collect();
+    profiles.sort_unstable();
+    let mut buf: Vec<u32> = vec![words.len() as u32, n];
+    buf.extend_from_slice(&cols);
+    for pr in &profiles {
+        buf.extend_from_slice(pr);
+    }
+    // Order-sensitive hash (canonical_code_hash would sort the buffer and lose its structure).
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &v in &buf {
+        let mut z = (v as u64).wrapping_add(0x9E37_79B9_7F4A_7C15) ^ h;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        h = (z ^ (z >> 31)).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
 
 /// Delete coordinate `bit` from `x`, packing higher bits down by 1.
 #[inline]
@@ -83,7 +118,8 @@ pub fn shorten_0(
         }
         slice.sort_unstable();
         verify_code(target_p, &slice)?;
-        let h = canonical_code_hash(&slice);
+        // L-3: dedupe up to coordinate permutation (isomorphism invariant), not only exact sets.
+        let h = isomorphism_invariant(&slice, target_p.n);
         if seen.insert(h) {
             out.push((bit, slice));
         }
@@ -125,7 +161,8 @@ pub fn shorten_1(
         }
         slice.sort_unstable();
         verify_code(target_p, &slice)?;
-        let h = canonical_code_hash(&slice);
+        // L-3: dedupe up to coordinate permutation (isomorphism invariant), not only exact sets.
+        let h = isomorphism_invariant(&slice, target_p.n);
         if seen.insert(h) {
             out.push((bit, slice));
         }
@@ -270,6 +307,123 @@ pub fn greedy_augment_to_target(
     code
 }
 
+/// Exact cavity pool for one code: `words` holds `(x, E(x, code))` and contains *every*
+/// weight-w word with `E <= complete_upto` (E = sum of overlap excess over `max_ov`).
+pub struct CavityPool {
+    pub words: Vec<(u32, u32)>,
+    pub complete_upto: u32,
+}
+
+/// Turn a `GpuScanner::scan_min_e_cavities` result into a `CavityPool` with a sound
+/// completeness bound (an overflowed scan is complete only for its exact `e_min`).
+pub fn cavity_pool_from_scan(e_min: u32, res: &crate::gpu::CavityScanResult) -> CavityPool {
+    CavityPool {
+        words: res.words.iter().map(|&(x, e)| (x, e as u32)).collect(),
+        complete_upto: if res.overflowed { e_min } else { res.max_e.max(e_min) },
+    }
+}
+
+/// M-4: exact greedy min-E augmentation. Each added word has the exact minimum insertion
+/// energy E(x, code) over all C(n, w) weight-w words (ties broken at random), using an exact
+/// cavity scan `scan(code)` that is re-run only when the cached pool can no longer certify the
+/// minimum. Falls back to `greedy_augment_to_target` (random sampling) if a scan fails.
+/// Returns the code (sorted) and the insertion energy of each added word, in order.
+pub fn cavity_augment_to_target<F>(
+    base: &[u32],
+    p: CwcParams,
+    target_m: usize,
+    mut scan: F,
+    rng: &mut Rng,
+) -> (Vec<u32>, Vec<u32>, Option<String>)
+where
+    F: FnMut(&[u32]) -> Result<CavityPool, String>,
+{
+    let max_ov = p.max_overlap();
+    let mut code: Vec<u32> = Vec::with_capacity(target_m);
+    let mut used: HashSet<u32> = HashSet::with_capacity(target_m * 2);
+    for &x in base {
+        if code.len() < target_m && x.count_ones() == p.w && (x & !p.word_mask()) == 0 && used.insert(x) {
+            code.push(x);
+        }
+    }
+    let mut added_e = Vec::new();
+    let mut pool: Option<CavityPool> = None;
+    let mut since_scan: Vec<u32> = Vec::new();
+    let excess = |a: u32, b: u32| (a & b).count_ones().saturating_sub(max_ov);
+    while code.len() < target_m {
+        let fresh = pool.is_none();
+        if fresh {
+            match scan(&code) {
+                Ok(pl) => pool = Some(pl),
+                Err(e) => {
+                    let mut out = greedy_augment_to_target(&code, p, target_m, &[], 128, rng);
+                    out.sort_unstable();
+                    return (out, added_e, Some(e));
+                }
+            }
+            since_scan.clear();
+        }
+        let pl = pool.as_ref().unwrap();
+        let mut best_e = u32::MAX;
+        let mut ties: Vec<u32> = Vec::new();
+        for &(x, e0) in &pl.words {
+            if used.contains(&x) {
+                continue;
+            }
+            let e = e0 + since_scan.iter().map(|&a| excess(x, a)).sum::<u32>();
+            if e < best_e {
+                best_e = e;
+                ties.clear();
+            }
+            if e == best_e {
+                ties.push(x);
+            }
+        }
+        // Words outside the pool had E > complete_upto at scan time and E never decreases
+        // while words are added, so a pool word with E <= complete_upto is a global minimum.
+        if !ties.is_empty() && best_e <= pl.complete_upto {
+            let x = ties[rng.below(ties.len())];
+            used.insert(x);
+            code.push(x);
+            since_scan.push(x);
+            added_e.push(best_e);
+        } else if fresh {
+            let mut out = greedy_augment_to_target(&code, p, target_m, &[], 128, rng);
+            out.sort_unstable();
+            return (out, added_e, Some("cavity scan returned no usable word".into()));
+        } else {
+            pool = None;
+        }
+    }
+    code.sort_unstable();
+    (code, added_e, None)
+}
+
+/// Exact cavity augmentation with a GPU scanner when one is available (`slack` E-levels of
+/// cavities per scan, at most `cap` words), otherwise the random-sampling greedy fallback.
+pub fn augment_to_target_best(
+    base: &[u32],
+    p: CwcParams,
+    target_m: usize,
+    scanner: Option<&crate::gpu::GpuScanner>,
+    rng: &mut Rng,
+) -> (Vec<u32>, Vec<u32>, Option<String>) {
+    match scanner {
+        Some(sc) => cavity_augment_to_target(
+            base,
+            p,
+            target_m,
+            |c: &[u32]| sc.scan_min_e_cavities(c, 2, 65_536).map(|(e, r)| cavity_pool_from_scan(e, &r)),
+            rng,
+        ),
+        None => (
+            greedy_augment_to_target(base, p, target_m, &[], 128, rng),
+            Vec::new(),
+            Some("no GPU scanner".into()),
+        ),
+    }
+}
+
 /// From-scratch greedy constant-weight packing of `target_m` distinct words.
 pub fn greedy_pack_from_scratch(
     p: CwcParams,
@@ -381,6 +535,18 @@ pub fn run_seed_neighbor(
         target_m
     );
 
+    // M-4: exact cavity augmentation needs the GPU scanner; fall back to random greedy without it.
+    let scanner = if augment {
+        match crate::gpu::GpuScanner::new(target_p, 65_536) {
+            Ok(sc) => Some(sc),
+            Err(e) => {
+                eprintln!("seed-neighbor: GPU cavity scanner unavailable ({e}); using random greedy augmentation");
+                None
+            }
+        }
+    } else {
+        None
+    };
     let mut saved_files = Vec::new();
     for (idx, (tag, slice)) in slices.into_iter().take(top.max(1)).enumerate() {
         let ooh_slice = hull.as_ref().map(|h| h.out_of_hull_count(&slice));
@@ -395,7 +561,12 @@ pub fn run_seed_neighbor(
         save_canonical_hex(&valid_path, target_p, &slice)?;
 
         if augment && target_m > slice.len() {
-            let aug = greedy_augment_to_target(&slice, target_p, target_m, &[], 128, &mut rng);
+            let (aug, add_e, fb) = augment_to_target_best(&slice, target_p, target_m, scanner.as_ref(), &mut rng);
+            if let Some(why) = fb {
+                eprintln!("  {tag}: exact cavity augmentation unavailable ({why}); random greedy fallback used");
+            }
+            let aug_e: u32 = crate::mode_b::cpu_recompute_energy(target_p, &aug, 1).0;
+            println!("  {tag}: augmentation insertion energies {add_e:?} -> strict E={aug_e}");
             let ooh_aug = hull.as_ref().map(|h| h.out_of_hull_count(&aug));
             let aug_name = format!(
                 "nb_a{}_{}_{}_{tag}_augM{}.hex",

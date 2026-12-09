@@ -833,6 +833,11 @@ pub fn percentile_u32(vals: &[u32], q: f64) -> u32 {
     s[idx]
 }
 
+#[cfg(not(feature = "gpu"))]
+pub fn run_dr_benchmark(_start_code: &[u32], _cfg: &DrConfig) -> Result<DrSummary, String> {
+    Err("cwc was built without the `gpu` feature; rebuild with default features (CUDA) for this command".to_string())
+}
+
 #[cfg(feature = "gpu")]
 pub fn run_dr_benchmark(start_code: &[u32], cfg: &DrConfig) -> Result<DrSummary, String> {
     verify_code(cfg.params, start_code)?;
@@ -844,6 +849,17 @@ pub fn run_dr_benchmark(start_code: &[u32], cfg: &DrConfig) -> Result<DrSummary,
     let mut scanner = GpuScanner::new(cfg.params, cfg.max_cands)?;
     let hull_ref = cfg.orig_hull_seed.as_deref().unwrap_or(start_code);
     let hull = AffineHullF2::from_seed(hull_ref);
+    // L-4: for odd w every codeword lies in the odd-parity coset, so a hull of dim >= n-1 makes
+    // out_of_hull identically 0: escape preferences/metrics cannot discriminate anything.
+    let hull_is_full = hull.dim >= (cfg.params.n as usize).saturating_sub(1);
+    if hull_is_full {
+        eprintln!(
+            "WARNING: reference GF(2) affine hull has dim {} >= n-1 = {}; out_of_hull is identically 0, so escape metrics are vacuous{}",
+            hull.dim,
+            cfg.params.n - 1,
+            if cfg.prefer_escape { " and --prefer-escape is disabled" } else { "" }
+        );
+    }
     let seed_set: HashSet<u32> = hull_ref.iter().copied().collect();
     let start_hash = canonical_code_hash(start_code);
     let orig_seed_hash = canonical_code_hash(hull_ref);
@@ -1081,7 +1097,7 @@ pub fn run_dr_benchmark(start_code: &[u32], cfg: &DrConfig) -> Result<DrSummary,
         let label = cfg.label.clone();
         let dip_max = cfg.dip_max;
         let dip_recover_budget = cfg.dip_recover_budget;
-        let prefer_escape = cfg.prefer_escape;
+        let prefer_escape = cfg.prefer_escape && !hull_is_full;
         let shell_decay = cfg.shell_decay.max(1);
 
         handles.push(std::thread::spawn(move || {

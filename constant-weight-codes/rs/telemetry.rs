@@ -246,7 +246,10 @@ pub struct RunEndSummary<'a> {
 }
 
 pub fn emit_end_summary(s: &RunEndSummary<'_>) {
-    let outcome = if s.best_m > s.base_m {
+    // L-8: a zero baseline means "no baseline given" (e.g. orbit-search without --base-m).
+    let outcome = if s.base_m == 0 {
+        format!("BEST M={} (no baseline given; pass --base-m <known record> to compare)", s.best_m)
+    } else if s.best_m > s.base_m {
         format!(
             "NEW RECORD M={} (+{} over baseline M={})",
             s.best_m,

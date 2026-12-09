@@ -28,7 +28,11 @@ use std::io::Write;
 use std::path::Path;
 
 pub const CKPT_MAGIC: &[u8; 8] = b"CWCCHK01";
-pub const CKPT_VERSION: u32 = 2;
+/// v3 (2026-12-09): Mode B body gains a trailing section with PAWS word weights, the PT ladder
+/// permutation, per-regime PT temperature scales and the PT phase (M-3). v2 files still load.
+pub const CKPT_VERSION: u32 = 3;
+/// Oldest checkpoint version accepted by the loaders.
+pub const CKPT_MIN_VERSION: u32 = 2;
 pub const MODE_TAG_MODE_B: u32 = 1;
 pub const MODE_TAG_DR: u32 = 2;
 const HEADER_LEN: usize = 64;
@@ -93,6 +97,16 @@ impl BinWriter {
         self.buf.reserve(v.len() * 4);
         for &x in v {
             self.u32(x);
+        }
+    }
+    fn vec_u8(&mut self, v: &[u8]) {
+        self.u64(v.len() as u64);
+        self.buf.extend_from_slice(v);
+    }
+    fn vec_f64(&mut self, v: &[f64]) {
+        self.u64(v.len() as u64);
+        for &x in v {
+            self.f64(x);
         }
     }
     fn vec_u64(&mut self, v: &[u64]) {
@@ -194,6 +208,24 @@ impl<'a> BinReader<'a> {
         }
         Ok(out)
     }
+    fn vec_u8(&mut self) -> Result<Vec<u8>, String> {
+        let len = self.u64()? as usize;
+        if len > 800_000_000 {
+            return Err(format!("checkpoint vec_u8 length {len} exceeds sanity limit"));
+        }
+        Ok(self.take(len)?.to_vec())
+    }
+    fn vec_f64(&mut self) -> Result<Vec<f64>, String> {
+        let len = self.u64()? as usize;
+        if len > 1_000_000 {
+            return Err(format!("checkpoint vec_f64 length {len} exceeds sanity limit"));
+        }
+        let mut out = Vec::with_capacity(len);
+        for _ in 0..len {
+            out.push(self.f64()?);
+        }
+        Ok(out)
+    }
     fn vec_u64(&mut self) -> Result<Vec<u64>, String> {
         let len = self.u64()? as usize;
         if len > 100_000_000 {
@@ -239,6 +271,8 @@ impl<'a> BinReader<'a> {
             strict_pow: self.u32()?,
             margin_w: self.u32()?,
             initialized: self.u32()?,
+            cur_soft_e: 0,
+            pad0: 0,
         })
     }
 }
@@ -311,6 +345,13 @@ fn read_verified_framed(
             raw.len()
         ));
     }
+    // I-1: reserved header bytes 56..64 are written as zero and not covered by the CRC.
+    if raw[56..HEADER_LEN].iter().any(|&b| b != 0) {
+        return Err(format!(
+            "checkpoint {} has non-zero reserved header bytes 56..64",
+            path.display()
+        ));
+    }
     if &raw[0..8] != CKPT_MAGIC {
         return Err(format!(
             "checkpoint {} invalid magic (expected CWCCHK01)",
@@ -329,9 +370,9 @@ fn read_verified_framed(
         body_len: hr.u64()?,
         body_crc64: hr.u64()?,
     };
-    if hdr.version != CKPT_VERSION {
+    if hdr.version < CKPT_MIN_VERSION || hdr.version > CKPT_VERSION {
         return Err(format!(
-            "checkpoint {} unsupported version {} (expected {CKPT_VERSION})",
+            "checkpoint {} unsupported version {} (expected {CKPT_MIN_VERSION}..={CKPT_VERSION})",
             path.display(),
             hdr.version
         ));
@@ -427,6 +468,14 @@ pub struct ModeBCheckpoint {
     pub max_valid_drift: usize,
     pub max_valid_out_of_hull: usize,
     pub max_melted_base_drift: usize,
+    /// v3: PAWS per-word weights (`n_islands * target_m`); empty when loaded from v2.
+    pub word_wt: Vec<u8>,
+    /// v3: PT ladder permutation, `n_ladders * pt_rungs` island ids (rung order); empty from v2.
+    pub pt_ladders: Vec<u32>,
+    /// v3: per-regime PT temperature scale factors; empty from v2.
+    pub pt_scale: Vec<f64>,
+    /// v3: even/odd PT exchange phase counter.
+    pub pt_phase: u64,
 }
 
 impl ModeBCheckpoint {
@@ -480,6 +529,10 @@ impl ModeBCheckpoint {
         w.u64(self.max_valid_drift as u64);
         w.u64(self.max_valid_out_of_hull as u64);
         w.u64(self.max_melted_base_drift as u64);
+        w.vec_u8(&self.word_wt);
+        w.vec_u32(&self.pt_ladders);
+        w.vec_f64(&self.pt_scale);
+        w.u64(self.pt_phase);
         write_atomic_framed(path, MODE_TAG_MODE_B, params, self.target_m, seed_hash, &w.buf)
     }
 
@@ -489,7 +542,7 @@ impl ModeBCheckpoint {
         target_m: usize,
         seed_hash: u64,
     ) -> Result<Self, String> {
-        let (_hdr, body) =
+        let (hdr, body) =
             read_verified_framed(path, MODE_TAG_MODE_B, params, target_m, seed_hash)?;
         let mut r = BinReader::new(&body);
         let n_islands = r.u64()? as usize;
@@ -567,6 +620,24 @@ impl ModeBCheckpoint {
         let max_valid_drift = r.u64()? as usize;
         let max_valid_out_of_hull = r.u64()? as usize;
         let max_melted_base_drift = r.u64()? as usize;
+        let (word_wt, pt_ladders, pt_scale, pt_phase) = if hdr.version >= 3 {
+            let wt = r.vec_u8()?;
+            let lad = r.vec_u32()?;
+            let sc = r.vec_f64()?;
+            let ph = r.u64()?;
+            if !wt.is_empty() && wt.len() != n_islands * target_m {
+                return Err("mode-b checkpoint word_wt dimension mismatch".into());
+            }
+            if lad.iter().any(|&i| i as usize >= n_islands) {
+                return Err("mode-b checkpoint PT ladder references an out-of-range island".into());
+            }
+            if sc.iter().any(|x| !x.is_finite() || *x <= 0.0) {
+                return Err("mode-b checkpoint has a non-positive PT scale".into());
+            }
+            (wt, lad, sc, ph)
+        } else {
+            (Vec::new(), Vec::new(), Vec::new(), 0)
+        };
         r.ensure_eof()?;
         Ok(Self {
             n_islands,
@@ -604,6 +675,10 @@ impl ModeBCheckpoint {
             max_valid_drift,
             max_valid_out_of_hull,
             max_melted_base_drift,
+            word_wt,
+            pt_ladders,
+            pt_scale,
+            pt_phase,
         })
     }
 }
