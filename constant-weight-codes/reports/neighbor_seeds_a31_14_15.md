@@ -165,3 +165,22 @@ Run `work/runs/20261209T061923Z-cavity-p6_rigid_a31`: production binary at dfe85
 - Not covered: cavity words with E>=8; shells outside the ranked/sampled pools; r>22; the 3 % of holes that timed out.
 - Next: an upward ladder (iterated `cwc cavity` from the `l0` M=62 and `s0` M=51 bases). It measures whether the tool can reach 72
   from a different structure at all, which is the only way to interpret the absence of 73.
+
+## Follow-up 5: upward cavity ladder from `l0` M=62 (2026-12-09)
+
+Run: `scripts/analysis/ladder_cavity.sh <l0_p00_M62> l0_s7 7 60` (seed 7, 60 s per rung, single path; each rung takes
+the first M+1 record by file name). Output is in `work/ladder/l0_s7/`. Dashboard runs: `20261209T0630..0633Z-cavity-l0_s7_M6{2,3,4}`.
+
+| Rung | Seed E_min (count) | BBMC solves (timeouts) | Distinct M-codes | Best basin E_min | M+1 records |
+|---|---|---|---|---|---|
+| 62 | 5 (720) | 2,330 (43) | 6,673 | 1 | 11 x M=63 |
+| 63 | 4 (1) | 32,254 (3) | 4,639 | 1 | 44 x M=64 |
+| 64 | 4 (1) | 70,373 (0) | 1,107 | 3 | 0 |
+
+- Measured: the ladder climbed 62 -> 63 -> 64 and stopped. The top code is VERIFIED M=64 and shares 33/64 words with the `l0` start.
+  On the M=64 rung, BBMC never timed out and the best basin reached only E_min=3.
+- Inference (low-moderate confidence: one seed, one path, 60 s per rung): along this path the tool reaches about 64, 8 below the
+  record. So the absence of 73 around the record does not by itself show that 72 is optimal.
+- Not yet discriminated: whether the stop comes from the 60 s budget, from the arbitrary choice of one of the 44 M=64 codes,
+  or from a real ceiling of the one-word cavity move. Next: rerun rung 64 with 300 s, and run 120 s from 4-8 other
+  M=64 codes in `work/ladder/l0_s7/M63/records/`. The `s0` M=51 ladder has not been run.
