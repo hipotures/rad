@@ -20,7 +20,6 @@ use crate::code::{
     AffineHullF2, CwcParams, Rng, analyze_structure, canonical_code_hash, dist_hist_json,
     save_canonical_hex, verify_code,
 };
-use crate::neighbor::permute_word;
 use crate::telemetry::{
     HeartbeatTimer, RunEndSummary, RunMeta, RunTelemetryWriter, comb_u64, emit_end_summary,
     emit_stderr_line, fmt_budget, fmt_commas, stop_requested, utc_now_iso_and_epoch,
@@ -302,6 +301,39 @@ pub struct OrbitGraph {
     pub n_words: usize,
 }
 
+/// Byte-sliced lookup table for one bit permutation (C1 optimization).
+///
+/// `apply(x)` is bit-for-bit identical to `permute_word(x, perm)` for every `x: u32`: a
+/// permutation of bit positions distributes over OR, so the image of `x` is the OR of the images
+/// of its four bytes. Each table is 4 x 256 x u32 = 4 KiB; e.g. AGL(1,31) (|G| = 930) needs
+/// 3.6 MiB, built once per group and shared read-only across worker threads via `Arc`.
+pub struct PermLut {
+    t: Box<[[u32; 256]; 4]>,
+}
+
+impl PermLut {
+    pub fn new(perm: &[u8; 32]) -> Self {
+        let mut t = Box::new([[0u32; 256]; 4]);
+        for (byte, tb) in t.iter_mut().enumerate() {
+            // tb[v] = tb[v without its lowest set bit] | image of that bit (v ascending).
+            for v in 1..256usize {
+                let low = v.trailing_zeros() as usize;
+                tb[v] = tb[v & (v - 1)] | (1u32 << perm[byte * 8 + low]);
+            }
+        }
+        PermLut { t }
+    }
+
+    #[inline(always)]
+    pub fn apply(&self, x: u32) -> u32 {
+        let t = &*self.t;
+        t[0][(x & 0xFF) as usize]
+            | t[1][((x >> 8) & 0xFF) as usize]
+            | t[2][((x >> 16) & 0xFF) as usize]
+            | t[3][(x >> 24) as usize]
+    }
+}
+
 /// Advance a k-bit mask to the next k-bit mask in lexicographic order (Gosper's hack).
 #[inline]
 fn next_comb_u32(v: u32) -> Option<u32> {
@@ -323,7 +355,9 @@ pub fn enumerate_valid_orbits(
     max_orbits: usize,
     threads: usize,
 ) -> (Vec<Orbit>, u64) {
-    let elems = Arc::new(spec.generate_elements(p.n));
+    // C1: byte-sliced permutation LUTs (exact replacement for the bit-loop `permute_word`).
+    let elems: Arc<Vec<PermLut>> =
+        Arc::new(spec.generate_elements(p.n).iter().map(PermLut::new).collect());
     let m = spec.active_bits();
     let f = p.n - m;
     let max_ov = p.max_overlap();
@@ -456,7 +490,7 @@ pub fn enumerate_valid_orbits(
                     members_scratch.clear();
                     members_scratch.push(x);
                     for g in elems_c.iter().skip(1) {
-                        let y = permute_word(x, g);
+                        let y = g.apply(x);
                         if y == x {
                             continue;
                         }
@@ -1205,6 +1239,7 @@ pub fn run_orbit_search(cfg: &OrbitSearchConfig) -> Result<OrbitSearchSummary, S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::neighbor::permute_word;
     use std::collections::HashSet;
 
     /// Brute-force reference orbit enumeration over ALL C(n, w) words without any symmetry
@@ -1240,6 +1275,46 @@ mod tests {
         }
         out.sort();
         out
+    }
+
+    /// C1 parity: the byte-sliced LUT equals the bit-loop `permute_word` bit-for-bit for every
+    /// element of cyclic, block-cyclic, dihedral and affine (AGL) groups, on structured and
+    /// pseudo-random words covering all 32 bit positions.
+    #[test]
+    fn perm_lut_matches_permute_word_exact() {
+        let cases: [(u32, &str); 8] = [
+            (31, "cyclic:31"),
+            (32, "cyclic:16"),
+            (30, "block:15x2"),
+            (32, "block:8x4"),
+            (31, "dihedral:31"),
+            (30, "dihedral:30"),
+            (31, "agl:31"),
+            (31, "agl:31:6"),
+        ];
+        let mut words: Vec<u32> = vec![0, u32::MAX, 0x5555_5555, 0xAAAA_AAAA, 0x8000_0001];
+        words.extend((0..32).map(|b| 1u32 << b));
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        for _ in 0..2000 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            words.push(state as u32);
+        }
+        for (n, spec_s) in cases {
+            let spec = GroupSpec::parse(spec_s, n).unwrap();
+            let elems = spec.generate_elements(n);
+            assert!(elems.len() > 1, "{spec_s}: trivial group");
+            let word_mask = if n == 32 { u32::MAX } else { (1u32 << n) - 1 };
+            for g in &elems {
+                let lut = PermLut::new(g);
+                for &x in &words {
+                    assert_eq!(lut.apply(x), permute_word(x, g), "{spec_s}: x={x:#010x}");
+                    let xn = x & word_mask;
+                    assert_eq!(lut.apply(xn), permute_word(xn, g), "{spec_s}: x={xn:#010x}");
+                }
+            }
+        }
     }
 
     #[test]

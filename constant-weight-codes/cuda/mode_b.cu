@@ -192,6 +192,70 @@ __device__ __forceinline__ void block_argmin_f32(
   }
 }
 
+// Step-B scoring (B1 + B2, shared by cwc_mode_b_kernel AND cwc_mode_b_eval_step_b_kernel so that
+// Step-B parity verifies the exact production math).
+//
+// B1 (hoist): for a swap (b1 -> b0) of word u the delta over the active set A is
+//     sum_{k in A} pen(popc(x_cand & w_k)) - sum_{k in A} pen(o_k).
+// The second sum does not depend on the swap, so Step A accumulates it once per step
+// (integer atomics: order-independent, bit-exact) and Step B only evaluates the first sum.
+// Neighbors outside A have o_k < min_act_ov and a single bit-swap changes o_k by at most 1,
+// so their penalty is 0 before and after the swap (unchanged exactness argument).
+// B2 (ALU): the penalty is computed arithmetically; it is identical to the s_pen_strict /
+// s_pen_soft tables built in the kernel prologue (which remain in use for Step A / Step C).
+__device__ __forceinline__ int pen_strict_alu(int o, int max_ov, bool pow2) {
+  const int ex = max(o - max_ov, 0);
+  return pow2 ? ex * ex : ex;
+}
+
+__device__ __forceinline__ int pen_soft_from_strict(int pst, int o, int max_ov, int pscale,
+                                                    int pmargin) {
+  return pst * pscale + ((o == max_ov) ? pmargin : 0);
+}
+
+// Unweighted (non-PAWS) new-overlap penalty sums for candidate word xc over the active set.
+__device__ __forceinline__ void eval_swap_new_sums(
+    uint32_t xc, int w, int max_ov, bool pow2, int pscale, int pmargin, int n_act,
+    const uint32_t* __restrict__ s_act_word,
+    int32_t& out_soft, int32_t& out_strict, bool& out_is_dup) {
+  int32_t ss = 0;
+  int32_t st = 0;
+  bool dup = false;
+#pragma unroll 4
+  for (int k = 0; k < n_act; ++k) {
+    const int no = __popc(xc & s_act_word[k]);
+    dup |= (no == w);
+    const int pst = pen_strict_alu(no, max_ov, pow2);
+    ss += pen_soft_from_strict(pst, no, max_ov, pscale, pmargin);
+    st += pst;
+  }
+  out_soft = ss;
+  out_strict = st;
+  out_is_dup = dup;
+}
+
+// Phase-4 PAWS variant: soft penalties scaled by per-neighbor weights s_act_wt[k] in [1..8];
+// the strict sum stays unweighted (exact).
+__device__ __forceinline__ void eval_swap_new_sums_paws(
+    uint32_t xc, int w, int max_ov, bool pow2, int pscale, int pmargin, int n_act,
+    const uint32_t* __restrict__ s_act_word,
+    const uint8_t* __restrict__ s_act_wt,
+    int32_t& out_soft, int32_t& out_strict, bool& out_is_dup) {
+  int32_t ss = 0;
+  int32_t st = 0;
+  bool dup = false;
+  for (int k = 0; k < n_act; ++k) {
+    const int no = __popc(xc & s_act_word[k]);
+    dup |= (no == w);
+    const int pst = pen_strict_alu(no, max_ov, pow2);
+    ss += static_cast<int>(s_act_wt[k]) * pen_soft_from_strict(pst, no, max_ov, pscale, pmargin);
+    st += pst;
+  }
+  out_soft = ss;
+  out_strict = st;
+  out_is_dup = dup;
+}
+
 // Main Mode B kernel: each block runs `n_steps` bit-swap steps on its island in shared memory.
 // Dynamic shared memory layout (4-byte aligned):
 //   uint32_t s_code[M]
@@ -199,89 +263,10 @@ __device__ __forceinline__ void block_argmin_f32(
 //   uint32_t s_act_word[M]
 //   uint32_t s_word_tabu[M]
 //   uint16_t s_conf_deg[M]  (padded to 4-byte boundary)
-//   uint8_t  s_act_ov[M]
-// Shared production Step-B swap scoring helper (M1: used identically by BOTH cwc_mode_b_kernel
-// and cwc_mode_b_eval_step_b_kernel so Step-B parity verifies the exact 4-way-unrolled production math).
-__device__ __forceinline__ void eval_swap_deltas_prod(
-    int b1, int b0, int w, int n_act,
-    const uint32_t* __restrict__ s_act_word,
-    const uint8_t* __restrict__ s_act_ov,
-    const int32_t* __restrict__ s_pen_soft,
-    const int32_t* __restrict__ s_pen_strict,
-    int32_t& out_dsoft, int32_t& out_dstrict, bool& out_is_dup) {
-  int32_t delta_soft = 0;
-  int32_t delta_strict = 0;
-  bool is_dup = false;
-
-  int k = 0;
-  for (; k + 3 < n_act; k += 4) {
-    const uint32_t w0 = s_act_word[k];
-    const uint32_t w1 = s_act_word[k + 1];
-    const uint32_t w2 = s_act_word[k + 2];
-    const uint32_t w3 = s_act_word[k + 3];
-    const int o0 = static_cast<int>(s_act_ov[k]);
-    const int o1 = static_cast<int>(s_act_ov[k + 1]);
-    const int o2 = static_cast<int>(s_act_ov[k + 2]);
-    const int o3 = static_cast<int>(s_act_ov[k + 3]);
-    const int no0 = o0 + static_cast<int>((w0 >> b0) & 1u) - static_cast<int>((w0 >> b1) & 1u);
-    const int no1 = o1 + static_cast<int>((w1 >> b0) & 1u) - static_cast<int>((w1 >> b1) & 1u);
-    const int no2 = o2 + static_cast<int>((w2 >> b0) & 1u) - static_cast<int>((w2 >> b1) & 1u);
-    const int no3 = o3 + static_cast<int>((w3 >> b0) & 1u) - static_cast<int>((w3 >> b1) & 1u);
-    if (no0 == w || no1 == w || no2 == w || no3 == w) {
-      is_dup = true;
-    }
-    delta_soft += (s_pen_soft[no0] - s_pen_soft[o0]) + (s_pen_soft[no1] - s_pen_soft[o1]) +
-                  (s_pen_soft[no2] - s_pen_soft[o2]) + (s_pen_soft[no3] - s_pen_soft[o3]);
-    delta_strict += (s_pen_strict[no0] - s_pen_strict[o0]) +
-                    (s_pen_strict[no1] - s_pen_strict[o1]) +
-                    (s_pen_strict[no2] - s_pen_strict[o2]) +
-                    (s_pen_strict[no3] - s_pen_strict[o3]);
-  }
-  for (; k < n_act; ++k) {
-    const uint32_t w0 = s_act_word[k];
-    const int o0 = static_cast<int>(s_act_ov[k]);
-    const int no0 = o0 + static_cast<int>((w0 >> b0) & 1u) - static_cast<int>((w0 >> b1) & 1u);
-    if (no0 == w) {
-      is_dup = true;
-    }
-    delta_soft += s_pen_soft[no0] - s_pen_soft[o0];
-    delta_strict += s_pen_strict[no0] - s_pen_strict[o0];
-  }
-  out_dsoft = delta_soft;
-  out_dstrict = delta_strict;
-  out_is_dup = is_dup;
-}
-
-// Phase-4 PAWS / Breakout Local Search weighted swap scoring helper:
-// scales soft conflict deltas by per-neighbor dynamic conflict weights s_act_wt[k] in [1..8]
-// while keeping out_dstrict 100% mathematically exact (unweighted).
-__device__ __forceinline__ void eval_swap_deltas_paws(
-    int b1, int b0, int w, int n_act,
-    const uint32_t* __restrict__ s_act_word,
-    const uint8_t* __restrict__ s_act_ov,
-    const uint8_t* __restrict__ s_act_wt,
-    const int32_t* __restrict__ s_pen_soft,
-    const int32_t* __restrict__ s_pen_strict,
-    int32_t& out_dsoft, int32_t& out_dstrict, bool& out_is_dup) {
-  int32_t delta_soft = 0;
-  int32_t delta_strict = 0;
-  bool is_dup = false;
-  for (int k = 0; k < n_act; ++k) {
-    const uint32_t w0 = s_act_word[k];
-    const int o0 = static_cast<int>(s_act_ov[k]);
-    const int no0 = o0 + static_cast<int>((w0 >> b0) & 1u) - static_cast<int>((w0 >> b1) & 1u);
-    if (no0 == w) {
-      is_dup = true;
-    }
-    const int wt = static_cast<int>(s_act_wt[k]);
-    delta_soft += wt * (s_pen_soft[no0] - s_pen_soft[o0]);
-    delta_strict += s_pen_strict[no0] - s_pen_strict[o0];
-  }
-  out_dsoft = delta_soft;
-  out_dstrict = delta_strict;
-  out_is_dup = is_dup;
-}
-
+//   uint8_t  reserved[M]    (former s_act_ov; unused since the B1 Step-B hoist, kept so the
+//                            host-side shared-memory sizing and offsets stay unchanged)
+//   uint8_t  s_word_wt[M]
+//   uint8_t  s_act_wt[M]
 __global__ void __launch_bounds__(kBBlock)
 cwc_mode_b_kernel(int n, int w, int max_ov, int m, int n_steps,
                   uint32_t* __restrict__ d_codes,
@@ -300,8 +285,7 @@ cwc_mode_b_kernel(int n, int w, int max_ov, int m, int n_steps,
   uint32_t* s_act_word = s_conf_e + m;
   uint32_t* s_word_tabu = s_act_word + m;
   uint16_t* s_conf_deg = reinterpret_cast<uint16_t*>(s_word_tabu + m);
-  uint8_t* s_act_ov = reinterpret_cast<uint8_t*>(s_conf_deg + m_pad2);
-  uint8_t* s_word_wt = s_act_ov + m;
+  uint8_t* s_word_wt = reinterpret_cast<uint8_t*>(s_conf_deg + m_pad2) + m;  // + reserved[M]
   uint8_t* s_act_wt = s_word_wt + m;
 
   __shared__ int32_t s_pen_strict[34];
@@ -327,6 +311,8 @@ cwc_mode_b_kernel(int n, int w, int max_ov, int m, int n_steps,
   __shared__ int32_t s_stop_now;
   __shared__ int32_t s_accept_move;
   __shared__ int32_t s_accept_dsoft;
+  __shared__ int32_t s_old_soft;    // B1: sum_k wt_k * pen_soft(o_k) over the active set
+  __shared__ int32_t s_old_strict;  // B1: sum_k pen_strict(o_k) over the active set
   __shared__ uint32_t s_forbid_add;
   __shared__ uint32_t s_forbid_drop;
 
@@ -475,6 +461,8 @@ cwc_mode_b_kernel(int n, int w, int max_ov, int m, int n_steps,
       }
       s_n_act = 0u;
       s_save_best = 0;
+      s_old_soft = 0;
+      s_old_strict = 0;
       s_forbid_add = 0u;
       s_forbid_drop = 0u;
     }
@@ -546,8 +534,8 @@ cwc_mode_b_kernel(int n, int w, int max_ov, int m, int n_steps,
     const uint32_t x_u = s_x_u;
 
     // ------------------------------------------------------------------
-    // Step A: Collect exact active neighbors of x_u (ov >= min_act_ov)
-    //         AND build 32-bit bitmask tabu masks in parallel (P3).
+    // Step A: Collect exact active neighbors of x_u (ov >= min_act_ov), accumulate the
+    //         swap-independent old penalty sums (B1) AND build 32-bit bitmask tabu masks (P3).
     // ------------------------------------------------------------------
     for (int j = tid; j < m; j += kBBlock) {
       if (j == u) continue;
@@ -556,10 +544,13 @@ cwc_mode_b_kernel(int n, int w, int max_ov, int m, int n_steps,
       if (ov >= min_act_ov) {
         const uint32_t pos = atomicAdd(&s_n_act, 1u);
         s_act_word[pos] = xj;
-        s_act_ov[pos] = static_cast<uint8_t>(ov);
+        int wtj = 1;
         if (paws_period > 0u) {
           s_act_wt[pos] = s_word_wt[j];
+          wtj = static_cast<int>(s_word_wt[j]);
         }
+        atomicAdd(&s_old_soft, wtj * s_pen_soft[ov]);
+        atomicAdd(&s_old_strict, s_pen_strict[ov]);
       }
     }
     const uint32_t tlen = (s_meta.tabu_len < kTabuRingSize) ? s_meta.tabu_len : kTabuRingSize;
@@ -585,18 +576,22 @@ cwc_mode_b_kernel(int n, int w, int max_ov, int m, int n_steps,
     if (tid < n_swaps) {
       const int b1 = static_cast<int>(s_ones[tid / n_zeros]);
       const int b0 = static_cast<int>(s_zeros[tid % n_zeros]);
-      int32_t delta_soft = 0;
-      int32_t delta_strict = 0;
+      const uint32_t xc = x_u ^ (1u << b1) ^ (1u << b0);
+      const bool pow2 = (s_meta.strict_pow == 2u);
+      const int pscale = (eff_margin_w > 0u) ? 16 : 1;
+      const int pmargin = static_cast<int>(eff_margin_w);
+      int32_t new_soft = 0;
+      int32_t new_strict = 0;
       bool is_dup = false;
       if (paws_period > 0u) {
-        eval_swap_deltas_paws(b1, b0, w, n_act, s_act_word, s_act_ov, s_act_wt,
-                              s_pen_soft, s_pen_strict,
-                              delta_soft, delta_strict, is_dup);
+        eval_swap_new_sums_paws(xc, w, max_ov, pow2, pscale, pmargin, n_act, s_act_word,
+                                s_act_wt, new_soft, new_strict, is_dup);
       } else {
-        eval_swap_deltas_prod(b1, b0, w, n_act, s_act_word, s_act_ov,
-                              s_pen_soft, s_pen_strict,
-                              delta_soft, delta_strict, is_dup);
+        eval_swap_new_sums(xc, w, max_ov, pow2, pscale, pmargin, n_act, s_act_word,
+                           new_soft, new_strict, is_dup);
       }
+      const int32_t delta_soft = new_soft - s_old_soft;
+      const int32_t delta_strict = new_strict - s_old_strict;
 
       s_swap_dsoft[tid] = delta_soft;
       s_swap_dstrict[tid] = delta_strict;
@@ -786,7 +781,6 @@ cwc_mode_b_eval_step_b_kernel(int n, int w, int max_ov, int m, int u,
                               uint8_t* __restrict__ out_is_tabu) {
   extern __shared__ unsigned char smem[];
   uint32_t* s_act_word = reinterpret_cast<uint32_t*>(smem);
-  uint8_t* s_act_ov = reinterpret_cast<uint8_t*>(s_act_word + m);
 
   __shared__ int32_t s_pen_strict[34];
   __shared__ int32_t s_pen_soft[34];
@@ -796,6 +790,8 @@ cwc_mode_b_eval_step_b_kernel(int n, int w, int max_ov, int m, int u,
   __shared__ uint32_t s_forbid_add;
   __shared__ uint32_t s_forbid_drop;
   __shared__ uint32_t s_x_u;
+  __shared__ int32_t s_old_soft;
+  __shared__ int32_t s_old_strict;
 
   const int tid = threadIdx.x;
   if (tid < 34) {
@@ -812,6 +808,8 @@ cwc_mode_b_eval_step_b_kernel(int n, int w, int max_ov, int m, int u,
     s_n_act = 0u;
     s_forbid_add = 0u;
     s_forbid_drop = 0u;
+    s_old_soft = 0;
+    s_old_strict = 0;
     const uint32_t xu = d_code[u];
     s_x_u = xu;
     int io = 0, iz = 0;
@@ -834,7 +832,8 @@ cwc_mode_b_eval_step_b_kernel(int n, int w, int max_ov, int m, int u,
     if (ov >= min_act_ov) {
       const uint32_t pos = atomicAdd(&s_n_act, 1u);
       s_act_word[pos] = xj;
-      s_act_ov[pos] = static_cast<uint8_t>(ov);
+      atomicAdd(&s_old_soft, s_pen_soft[ov]);
+      atomicAdd(&s_old_strict, s_pen_strict[ov]);
     }
   }
   const uint32_t tlen = (tabu_len < kTabuRingSize) ? tabu_len : kTabuRingSize;
@@ -853,13 +852,15 @@ cwc_mode_b_eval_step_b_kernel(int n, int w, int max_ov, int m, int u,
   if (tid < n_swaps) {
     const int b1 = static_cast<int>(s_ones[tid / n_zeros]);
     const int b0 = static_cast<int>(s_zeros[tid % n_zeros]);
-    int32_t ds = 0, dstr = 0;
+    const uint32_t xc = x_u ^ (1u << b1) ^ (1u << b0);
+    const int pscale = (margin_w > 0u) ? 16 : 1;
+    int32_t ns = 0, nstr = 0;
     bool dup = false;
-    // M1: Invoke the EXACT shared production 4-way-unrolled scoring helper.
-    eval_swap_deltas_prod(b1, b0, w, n_act, s_act_word, s_act_ov,
-                          s_pen_soft, s_pen_strict, ds, dstr, dup);
-    out_dsoft[tid] = ds;
-    out_dstrict[tid] = dstr;
+    // M1: Invoke the EXACT shared production Step-B scoring helper (hoisted old sums, B1+B2).
+    eval_swap_new_sums(xc, w, max_ov, strict_pow == 2u, pscale, static_cast<int>(margin_w), n_act,
+                       s_act_word, ns, nstr, dup);
+    out_dsoft[tid] = ns - s_old_soft;
+    out_dstrict[tid] = nstr - s_old_strict;
     out_is_dup[tid] = dup ? 1u : 0u;
     out_is_tabu[tid] = ((((s_forbid_add >> b0) | (s_forbid_drop >> b1)) & 1u) != 0u) ? 1u : 0u;
   }
@@ -1129,7 +1130,7 @@ int cwc_modeb_eval_step_b(int n, int w, int max_ov, int m, int u,
   CK_B(cudaMemcpy(d_code, host_code, static_cast<size_t>(m) * sizeof(uint32_t), cudaMemcpyHostToDevice));
   CK_B(cudaMemcpy(d_ring, host_tabu_ring, kTabuRingSize * sizeof(uint32_t), cudaMemcpyHostToDevice));
 
-  const size_t smem_bytes = static_cast<size_t>(m) * (sizeof(uint32_t) + sizeof(uint8_t)) + 64;
+  const size_t smem_bytes = static_cast<size_t>(m) * sizeof(uint32_t) + 64;
   cwc_mode_b_eval_step_b_kernel<<<1, kBBlock, smem_bytes>>>(
       n, w, max_ov, m, u, strict_pow, margin_w, d_code, d_ring, ring_pos, tabu_len,
       d_ds, d_dstr, d_dup, d_tabu);

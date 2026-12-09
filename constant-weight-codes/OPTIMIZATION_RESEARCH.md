@@ -9,6 +9,41 @@ Notation: **measured** = number produced by a harness in this session; **project
 estimate from measured components (always labelled). "Parity EXACT" means the variant's output was
 bit-identical to the production code path on the stated inputs (see each subsection for the oracle).
 
+## Phase A implementation status (2026-12-09)
+
+Phase A (B1+B2 and C1) is implemented in the production tree. Every number below was measured
+on the implemented code, and the "before" binary is the `caf1dc109` build
+(SHA-256 `5fc7ce36…ad85`).
+
+- **B1+B2, `cuda/mode_b.cu`.**
+  - The old helpers `eval_swap_deltas_prod`/`_paws` are replaced by the shared helpers
+    `eval_swap_new_sums`/`_paws`, built on `pen_strict_alu` and `pen_soft_from_strict`.
+  - Step A accumulates `s_old_soft`/`s_old_strict` with integer atomics.
+  - `cwc_mode_b_eval_step_b_kernel` uses the same helper and the same hoisted subtraction, so
+    Step-B parity tests the production math. That parity covers `strict_pow` ∈ {1,2} and
+    `margin_w` ∈ {0,1,2}.
+  - The `s_act_ov` byte slot is no longer written. It is kept as `reserved[M]` so the host
+    shared-memory sizing is unchanged.
+  - ptxas (`-Xptxas -v`): `cwc_mode_b_kernel` 48 registers, 0 spills (unchanged);
+    `cwc_mode_b_eval_step_b_kernel` 22 registers, 0 spills.
+- **C1, `rs/orbit.rs`.**
+  - New type `PermLut`: 4×256 `u32` per group element, built once per group and shared via
+    `Arc<Vec<PermLut>>`. It is used in `enumerate_valid_orbits`.
+  - New unit test `perm_lut_matches_permute_word_exact` checks bit-for-bit equality with
+    `permute_word` for every element of `cyclic:31`, `cyclic:16`, `block:15x2`, `block:8x4`,
+    `dihedral:31`, `dihedral:30`, `agl:31` and `agl:31:6`, on 2,037 structured and pseudo-random
+    words.
+- **Verification.** All passed, with 0 compiler warnings:
+  - `cargo test --release`: root 19/19, `dashboard/` 3/3;
+  - `cwc parity`: all bit-exact;
+  - `cwc parity-mode-b`: 4 targets, 100 % bit-exact, 0 duplicates.
+
+| Sanity check | Before (`caf1dc109`) | After (Phase A) | Ratio | Output check |
+|---|---|---|---|---|
+| `mode-b` A(32,12,13), 768 islands, 15 s, seed 5: moves/s | 26.47M | 50.65M | 1.91× | 0 duplicates; best M=441 `VERIFIED` (`verify_cwc.py`) both runs |
+| `orbit-search` A(31,14,15) `dihedral:31`, enum ms (median of 3) | 155.8 | 54.2 | 2.87× | orbits 16 = 16 |
+| `orbit-search` A(31,14,15) `agl:31:6`, enum ms (median of 3) | 152.4 | 55.3 | 2.76× | orbits 1 = 1; best M=62 `VERIFIED`, identical canonical SHA-256 |
+
 ---
 
 ## 1. Executive summary and ranked decision table
