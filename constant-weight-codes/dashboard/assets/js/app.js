@@ -18,6 +18,8 @@
     allRuns: [], runs: [], filter: 'all', run: null, baseline: '', window: '15m',
     theme: localStorage.getItem('cwcdash.theme') || 'dark',
     paused: false, countdown: DIFF_EVERY_SEC, runsPollTicks: 0, runsSig: '',
+    // Follow mode: auto-switch to the newest ACTIVE run whenever a new one appears (persisted).
+    follow: localStorage.getItem('cwcdash.follow') === '1', followSeen: null,
     gen: null, rev: null, hostId: null,
     models: new Map(), charts: new Map(), diagCharts: new Map(), layoutKey: '',
     lastPayload: null, lastBytes: 0, lastAt: null, zoom: null,
@@ -458,7 +460,19 @@
     return (d.runs || []).map((r) => r.id + ':' + r.status).join('|');
   }
 
+  function runMenuOpen() {
+    const tm = $('#run').__tm;
+    return !!(tm && tm.root.hasAttribute('data-open'));
+  }
+
+  function newestActive(list) {
+    const key = (r) => r.started_utc || r.id;
+    return list.filter((r) => r.status === 'ACTIVE').sort((a, b) => key(b).localeCompare(key(a)))[0] || null;
+  }
+
   async function loadRuns(preserveIfUnchanged) {
+    // Never rebuild the run list under an open dropdown; retry on the next poll instead.
+    if (preserveIfUnchanged && runMenuOpen()) return !!S.run;
     const d = await api('./api/runs');
     const sig = computeRunsSig(d);
     if (preserveIfUnchanged && sig === S.runsSig) return !!S.run;
@@ -471,6 +485,13 @@
     fillSelect($('#filter'), filterOpts, S.filter);
     if (!S.allRuns.length) { showNoRuns(d.watch); return false; }
     applyFilter();
+    if (S.follow) {
+      const na = newestActive(S.runs);
+      if (na && na.id !== S.followSeen) {
+        S.followSeen = na.id;
+        if (na.id !== S.run) { S.run = na.id; applyFilter(); }
+      }
+    }
     return !!S.run;
   }
 
@@ -500,8 +521,10 @@
   async function diff() {
     if (!S.run || S.gen == null) return loadAll();
     S.runsPollTicks += 1;
-    if (S.runsPollTicks % 3 === 0) {
+    if (S.follow || S.runsPollTicks % 3 === 0) {
+      const before = S.run;
       try { await loadRuns(true); } catch (_) {}
+      if (S.run !== before) return snapshot();
     }
     const d = await api('./api/runs/' + encodeURIComponent(S.run) + '/diff?' + viewParams({
       gen: S.gen, since_rev: S.rev, since_host_id: S.hostId,
@@ -567,6 +590,15 @@
       S.paused = !S.paused;
       e.currentTarget.setAttribute('aria-pressed', String(S.paused));
       tick();
+    });
+    const followBtn = $('#follow');
+    followBtn.setAttribute('aria-pressed', String(S.follow));
+    followBtn.addEventListener('click', () => {
+      S.follow = !S.follow;
+      S.followSeen = null;
+      localStorage.setItem('cwcdash.follow', S.follow ? '1' : '0');
+      followBtn.setAttribute('aria-pressed', String(S.follow));
+      if (S.follow) guarded(loadAll);
     });
     $('#refresh').addEventListener('click', () => { S.countdown = DIFF_EVERY_SEC; guarded(loadAll); });
     $('#reset-view').addEventListener('click', () => {
