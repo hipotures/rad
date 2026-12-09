@@ -1130,3 +1130,25 @@ All verification gates passed with 0 compiler warnings:
 - `cwc parity`: all single-hole, reservoir, cavity, and batched/nested/overflow checks 100 % bit-exact;
 - `cwc parity-mode-b`: all 4 targets (Step-B, Step-C, PAWS, 256T & 128T bit-identical, 256→128 resume) 100 % bit-exact, 0 duplicates;
 - `scripts/verify_cwc.py`: 10/10 E2E emitted codes `VERIFIED`.
+
+### E6: 30-minute `A(32,12,13)` Mode B campaign comparison (2026-12-09 15:51–16:21 UTC)
+
+Exact reproduction of the two prior 30-min `scale` campaigns (`seed 42`, 768 islands,
+`--block-threads auto`, `run_id`: `20261209T155055Z-mode-b-modeb_a32_12_13_M442`, checkpoint
+`work/ckpt/mb_a32_12_13_30m_phase_e.ckpt`):
+
+| Run (30 min, seed 42) | Engine | Avg mv/s | Total moves | Snaps (barrier) | Novel / Escape | Best E p1/p2 | Max ooh | 2nd-half isl E p10/p50 | PT acc |
+|---|---|---:|---:|---:|---:|---|---:|---|---:|
+| `scale #1` | Phase B (256T) | 51.77M | ~93.2B | 77,996 (50,448) | 7,833 / 690 | 1 / 1 (~8 min) | 4 | 40 / 165 | 3.5 % |
+| `scale #2` | Phase B (256T) | 52.20M | ~94.0B | 69,609 | 8,846 / 820 | 2 / 1 | 5 | 40 / 166 | 3.5 % |
+| **`scale #3` (Phase E)** | **Phase E (128T)** | **114.30M** | **205.74B** | **98,608 (67,405)** | **8,051 / 749** | **1 / 1 (5 s)** | **4** | **42.9 / 163.8** | **3.08 %** |
+
+- **Health & verification:** average `gpu_busy = 92.75 %`, 0 overflows, 0 timeouts, 0 duplicates;
+  final best M=441 code (`work/phase2/modeb_a32_12_13_M442_modeb_best_M441_ooh4_drift13.hex`,
+  canonical SHA-256 `0f18cd924fce9e22...`) `VERIFIED` by `scripts/verify_cwc.py`. No M=442 upgrade.
+- **Key finding:** sustained 30-min throughput jumped **2.20×** (52M → **114.3M mv/s**, **205.7B moves**
+  vs ~93.5B) and coherent `E=1` was reached in 5 s instead of ~8 min, while snap production
+  decelerated in the second half (64,588 snaps in the first 12.5 min vs 34,020 in the remaining
+  17.5 min; `isl_stall_p50` climbed to 266M steps; `r2_margin` and `r3_paws` remained starved at
+  295 and 415 tries total). This confirms at 2.2× scale that `A(32,12,13)` M=442 progress is now
+  strictly search-dynamics/landscape-limited rather than GPU-throughput-limited.
