@@ -902,3 +902,12 @@ target `pinned` has no observed benefit; `scale` stays the default.
   upgrade. All final codes VERIFIED.
 - **Batch size:** it changes throughput, not the plateau.
 - **What limits progress:** `--prefer-escape` rejects >99.9 % of candidate moves as in-hull.
+
+**Same start without `--prefer-escape`** (B=16, 120 s): 540,538 holes/min, **66,763 unique
+states** (16x the prefer-escape run), 5,879 escape accepts. Max out-of-hull 6, reached at ~25 s.
+The final code has ooh 4 and is VERIFIED. No size upgrade.
+
+Free exploration covers far more states but does not climb out of the hull. `--prefer-escape`
+climbs to ooh 7 in seconds and then freezes, rejecting >99.9 % of moves. An intermediate
+acceptance rule is the untested next idea, e.g. alternating phases or accepting in-hull moves
+with some probability.
