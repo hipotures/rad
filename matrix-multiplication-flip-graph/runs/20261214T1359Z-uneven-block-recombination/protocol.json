@@ -1,0 +1,49 @@
+{
+  "run_id": "20261214T1359Z-uneven-block-recombination",
+  "created_utc": "2026-12-14T13:59:00Z",
+  "title": "GPU-Accelerated Uneven Block Recombination for Structured Matrix Multiplication",
+  "base_commit": "83c3a6ddc",
+  "hardware": {
+    "gpu": "NVIDIA GeForce RTX 4090 (24564 MiB VRAM)",
+    "cpu": "AMD Ryzen 9 7950X3D 16-Core Processor (capped <= 12 threads per GOAL.md)",
+    "fmm_binary": "work/builds/cargo-v24/release/fmm"
+  },
+  "external_sources": {
+    "orly_matmul_explicit_schemes": {
+      "repo": "https://github.com/aviv-stack/matmul-explicit-schemes",
+      "commit": "8fdaf94097014a4a09d933d3b27cc5d7c6c72627",
+      "release_dir": "r01",
+      "control_artifact": "r01/orly_2026-10x19x23_m2654.json",
+      "control_sha256": "9106dfc7ffda9ae6a94cb564ba8afeeb1c1f9215bfdf87514353607f86b75048"
+    },
+    "perminov_fmm": {
+      "paper": "https://arxiv.org/abs/2606.02480",
+      "repo": "https://github.com/dronperminov/FastMatrixMultiplication",
+      "commit": "63ae913dd7e21958346fea2f233c4778991b3981"
+    },
+    "lacelle_catalog": {
+      "paper": "https://arxiv.org/abs/2606.13408"
+    },
+    "tensor_rank_lower_bounds": {
+      "repo": "https://github.com/hipotures/tensor-rank-lower-bounds",
+      "commit": "6cbd23bb90dbf171e399337467b7449966e8b8a6"
+    }
+  },
+  "baselines": {
+    "rank_catalog": "rank-catalog.json (updated 2026-12-06T21:59:43Z, commit 295c68daf)",
+    "structured_baselines": "catalog/structured_baselines.json",
+    "general_mm_ranks": "catalog/general_mm_ranks.json",
+    "issac26_baseline": "catalog/issac26_baseline.json"
+  },
+  "tracks": {
+    "A": "General matrix multiplication controls: exact verification & reconstruction of Orly r01 <10,19,23>:2654 plus small-format uneven vs uniform controls",
+    "B": "Structured matrix multiplication frontier (n=6..10, all 19 ISSAC families, plus n=11..12 projection): direct uneven block recombination, uneven reverse-blocking, outer structured/general schemes, post-assembly pruning/fusion",
+    "C": "Hybrid recombination + GPU flip-graph refinement (RTX 4090, cargo-v24): controlled head-to-head A/B/C/D benchmarks across seeds and compute budgets",
+    "GPU_Eval": "CPU profiling of recombination search/evaluation/assembly and evaluation of whether GPU acceleration of recombination itself is justified"
+  },
+  "seeds": {
+    "track_c_main_15s": [101, 202, 303],
+    "track_c_deep_90s": [707]
+  },
+  "verdict": "CONDITIONAL GO (CPU ONLY for recombination search & uncharted n>=9..12+ catalog extension; HYBRID for cold-start triangular GPU basins; NO-GO for replacing record-seeded GPU search on existing n=6..10 walls or adding CUDA recombination kernels)"
+}
