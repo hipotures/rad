@@ -3,6 +3,8 @@ pub mod grass_conic;
 pub mod grass_crack;
 pub mod lean_gen;
 pub mod moduli;
+pub mod phase0_conics;
+pub mod phase0_geom;
 
 use num_bigint::BigInt;
 use num_integer::Integer;

@@ -628,6 +628,14 @@ fn main() {
                 std::process::exit(1);
             });
         }
+        "phase0-geom" => {
+            let ctx = OctCtx::new();
+            phase0_geom::run_phase0(&ctx);
+        }
+        "phase0-conics" => {
+            let ctx = OctCtx::new();
+            phase0_conics::run_phase0_conics(&ctx);
+        }
         _ => {
             usage();
             std::process::exit(2);
