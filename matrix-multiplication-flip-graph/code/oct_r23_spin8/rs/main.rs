@@ -1,0 +1,546 @@
+//! Rust + CUDA driver for the Spin(8) \ G_2 & mode-triality Octonion Rank-23
+//! sweep, calibration (M_89 / M_77), anti-swamp norm-capped continuation, and
+//! Branch-B Rank-24 stratum scan.
+
+mod oct;
+mod subgroups;
+
+use std::env;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::time::Instant;
+
+use oct::{Ansatz, CudaEqEntry, OctTables, build_oct_tables, full_jacobian_rank};
+use subgroups::{build_candidate_groups, enumerate_partitions_for_rank, write_manifest_json};
+
+#[cfg(feature = "gpu")]
+unsafe extern "C" {
+    fn oct_gpu_lm_batch(
+        rank: i32,
+        n_vars: i32,
+        n_eqs: i32,
+        total_nnz: i32,
+        h_eqs: *const CudaEqEntry,
+        h_row_ptr: *const i32,
+        h_col_var: *const i32,
+        h_col_coef: *const f32,
+        n_starts: i32,
+        s1_iters: i32,
+        s2_topk: i32,
+        s2_iters: i32,
+        box_bound: f64,
+        reg_l2: f64,
+        init_scale: f64,
+        seed_base: u64,
+        out_x: *mut f64,
+        out_res_l2: *mut f64,
+        out_max_tn: *mut f64,
+        out_time_s: *mut f64,
+    ) -> i32;
+}
+
+struct GpuRunResult {
+    best_x: Vec<f64>,
+    best_res_l2: f64,
+    best_res_linf: f64,
+    best_max_tn: f64,
+    hits_bounded_1e9: usize,
+    gpu_time_s: f64,
+}
+
+#[cfg(feature = "gpu")]
+fn run_gpu_batch(
+    ans: &Ansatz,
+    oct: &OctTables,
+    n_starts: usize,
+    s1_iters: usize,
+    s2_topk: usize,
+    s2_iters: usize,
+    box_bound: f64,
+    reg_l2: f64,
+    init_scale: f64,
+    seed_base: u64,
+) -> GpuRunResult {
+    let csr = ans.to_csr();
+    let k = n_starts.min(s2_topk.max(1));
+    let mut out_x = vec![0.0f64; k * ans.n_vars];
+    let mut out_res = vec![0.0f64; k];
+    let mut out_tn = vec![0.0f64; k];
+    let mut gpu_time_s = 0.0f64;
+
+    let rc = unsafe {
+        oct_gpu_lm_batch(
+            ans.rank as i32,
+            ans.n_vars as i32,
+            ans.active_eqs.len() as i32,
+            csr.col_var.len() as i32,
+            csr.eqs.as_ptr(),
+            csr.row_ptr.as_ptr(),
+            csr.col_var.as_ptr(),
+            csr.col_coef.as_ptr(),
+            n_starts as i32,
+            s1_iters as i32,
+            k as i32,
+            s2_iters as i32,
+            box_bound,
+            reg_l2,
+            init_scale,
+            seed_base,
+            out_x.as_mut_ptr(),
+            out_res.as_mut_ptr(),
+            out_tn.as_mut_ptr(),
+            &mut gpu_time_s as *mut f64,
+        )
+    };
+    assert_eq!(rc, 0, "CUDA oct_gpu_lm_batch failed on {}", ans.name);
+
+    // Independently evaluate full-512 metrics in Rust for all top-K candidates
+    let mut best_idx = 0usize;
+    let mut best_l2 = f64::INFINITY;
+    let mut best_linf = f64::INFINITY;
+    let mut best_tn = f64::INFINITY;
+    let mut hits = 0usize;
+    for i in 0..k {
+        let xi = &out_x[i * ans.n_vars..(i + 1) * ans.n_vars];
+        if xi.iter().any(|v| !v.is_finite()) {
+            continue;
+        }
+        let (l2, linf, tn) = ans.full_512_metrics(xi, oct);
+        if linf < 1e-9 && tn < 25.0 {
+            hits += 1;
+        }
+        if l2 < best_l2 {
+            best_idx = i;
+            best_l2 = l2;
+            best_linf = linf;
+            best_tn = tn;
+        }
+    }
+    let best_x = out_x[best_idx * ans.n_vars..(best_idx + 1) * ans.n_vars].to_vec();
+    GpuRunResult {
+        best_x,
+        best_res_l2: best_l2,
+        best_res_linf: best_linf,
+        best_max_tn: best_tn,
+        hits_bounded_1e9: hits,
+        gpu_time_s,
+    }
+}
+
+fn build_all_catalog(oct: &OctTables) -> (Vec<subgroups::GroupInfo>, Vec<Ansatz>, Vec<Ansatz>, Vec<Ansatz>) {
+    let groups = build_candidate_groups(oct);
+    let mut r23 = Vec::new();
+    let mut cal_r24 = Vec::new();
+    let mut branch_b_r24 = Vec::new();
+
+    for g in &groups {
+        // Up to 4 top distinct ansatze per group for R=23 (keeps sweep focused & thorough)
+        let mut a23 = enumerate_partitions_for_rank(g, 23, 4);
+        r23.append(&mut a23);
+
+        if g.name == "C2_M1" || g.name == "V4_M1_S123" {
+            let a24 = enumerate_partitions_for_rank(g, 24, 4);
+            if let Some(pure) = a24.into_iter().find(|a| !a.partition_str.contains('+')) {
+                cal_r24.push(pure);
+            }
+        } else if g.order >= 3 && g.order <= 12 {
+            let mut a24 = enumerate_partitions_for_rank(g, 24, 2);
+            if !a24.is_empty() {
+                branch_b_r24.push(a24.remove(0));
+            }
+        }
+    }
+
+    r23.sort_by(|a, b| {
+        let fa = if a.expected_dim >= -10 { 0 } else { 1 };
+        let fb = if b.expected_dim >= -10 { 0 } else { 1 };
+        fa.cmp(&fb)
+            .then(a.active_eqs.len().cmp(&b.active_eqs.len()))
+            .then(b.expected_dim.cmp(&a.expected_dim))
+            .then(a.name.cmp(&b.name))
+    });
+
+    (groups, cal_r24, r23, branch_b_r24)
+}
+
+fn cmd_enumerate(oct: &OctTables) {
+    let t0 = Instant::now();
+    let (groups, cal_r24, r23, branch_b_r24) = build_all_catalog(oct);
+    let manifest_path = "runs/20261216-octonion-r23-spin8-sweep/ansatz_manifest.json";
+    write_manifest_json(manifest_path, &groups, &cal_r24, &r23, &branch_b_r24);
+
+    println!("=== Phase 1: Exact Rust Spin(8)\\G_2 & Mode-Triality Enumeration ({:.2}s) ===", t0.elapsed().as_secs_f64());
+    println!("Groups enumerated: {} | Calibration R=24: {} | Feasible R=23: {} | Branch-B R=24: {}",
+             groups.len(), cal_r24.len(), r23.len(), branch_b_r24.len());
+    println!("Manifest written: {}", manifest_path);
+    println!("\nTop 20 R=23 ansatze (sorted by feasibility, lowest n_active_eqs):");
+    println!("{:<46} | {:>3} | {:>3} | {:>4} | {:>4} | {:>4}", "Name", "|G|", "Eqs", "Vars", "Gaug", "Dim");
+    println!("{}", "-".repeat(78));
+    for a in r23.iter().take(20) {
+        let short: String = a.name.chars().take(46).collect();
+        println!(
+            "{:<46} | {:>3} | {:>3} | {:>4} | {:>4} | {:>+4}",
+            short,
+            a.group_order,
+            a.active_eqs.len(),
+            a.n_vars,
+            a.n_gauge_dofs,
+            a.expected_dim
+        );
+    }
+}
+
+#[cfg(feature = "gpu")]
+fn cmd_calibrate(oct: &OctTables) {
+    let (_groups, cal_r24, _r23, _b24) = build_all_catalog(oct);
+    println!("=== Phase 2.1: Mandatory RTX 4090 Calibration (M_89 & M_77 at R=24) ===");
+    let mut all_pass = true;
+    for (idx, ans) in cal_r24.iter().rev().enumerate() {
+        let seed = 300_000u64 + (idx as u64) * 10_000;
+        let (starts, s1, s2) = if ans.n_vars <= 160 {
+            (2048, 350, 600)
+        } else {
+            (1024, 240, 260)
+        };
+        let res = run_gpu_batch(ans, oct, starts, s1, 128, s2, 12.0, 1e-5, 0.7, seed);
+        let (j_rk, kern, moduli) = full_jacobian_rank(ans, &res.best_x);
+        let pass = res.best_res_linf < 1e-12 && res.best_max_tn < 15.0;
+        if !pass {
+            all_pass = false;
+        }
+        println!(
+            "[{}] {:<28} starts={:4} res_l2={:.3e} res_linf={:.3e} max_tn={:.3} hits={:3} J_rk={}/512 kern={} mod={:+} gpu={:.2}s",
+            if pass { "PASS" } else { "FAIL" },
+            ans.name,
+            starts,
+            res.best_res_l2,
+            res.best_res_linf,
+            res.best_max_tn,
+            res.hits_bounded_1e9,
+            j_rk,
+            kern,
+            moduli,
+            res.gpu_time_s
+        );
+    }
+    if !all_pass {
+        eprintln!("CALIBRATION FAILED! Do not proceed to R=23.");
+        std::process::exit(1);
+    }
+    println!("CALIBRATION PASSED (both M_89 and M_77 hit res_linf < 1e-12, max_tn < 15)!");
+}
+
+#[cfg(feature = "gpu")]
+fn run_anti_swamp_continuation(
+    ans: &Ansatz,
+    oct: &OctTables,
+    seed_base: u64,
+) -> (String, f64, Vec<(f64, f64, f64)>) {
+    // Norm-capped continuation B in {4, 8, 16, 32}
+    let caps = [4.0f64, 8.0, 16.0, 32.0];
+    let mut pts = Vec::new();
+    for (ci, &b) in caps.iter().enumerate() {
+        let r = run_gpu_batch(
+            ans,
+            oct,
+            512,
+            200,
+            64,
+            180,
+            b,
+            1e-5,
+            0.65,
+            seed_base + 50_000 + (ci as u64) * 1000,
+        );
+        pts.push((b, r.best_res_l2, r.best_max_tn));
+    }
+    // Fit empirical exponent alpha in log(res) ~ c - alpha * log(B)
+    let xs: Vec<f64> = pts.iter().map(|(b, _, _)| b.ln()).collect();
+    let ys: Vec<f64> = pts.iter().map(|(_, res, _)| res.max(1e-16).ln()).collect();
+    let mx: f64 = xs.iter().sum::<f64>() / xs.len() as f64;
+    let my: f64 = ys.iter().sum::<f64>() / ys.len() as f64;
+    let num: f64 = xs.iter().zip(&ys).map(|(x, y)| (x - mx) * (y - my)).sum();
+    let den: f64 = xs.iter().map(|x| (x - mx) * (x - mx)).sum();
+    let alpha = if den > 1e-12 { -(num / den) } else { 0.0 };
+
+    // Classify:
+    // If res_l2 drops significantly with B (alpha > 0.35) and max_tn grows with B -> BORDER_RANK_SWAMP
+    // Else if res_l2 stays bounded above 1e-4 -> POSITIVE_FLOOR
+    let r_b4 = pts[0].1;
+    let r_b32 = pts[3].1;
+    let tn_b32 = pts[3].2;
+    let verdict = if r_b32 < 1e-9 && tn_b32 < 25.0 {
+        "CANDIDATE_HIT"
+    } else if (alpha > 0.35 && r_b32 < 0.5 * r_b4 && tn_b32 > 1.5 * pts[0].2) || (tn_b32 > 40.0 && r_b32 > 1e-6) {
+        "BORDER_RANK_SWAMP"
+    } else {
+        "POSITIVE_FLOOR"
+    };
+    (verdict.to_string(), alpha, pts)
+}
+
+#[cfg(feature = "gpu")]
+fn cmd_sweep_r23(oct: &OctTables, n_starts: usize, batch_filter: &str) {
+    let (_groups, _cal_r24, r23, _b24) = build_all_catalog(oct);
+    fs::create_dir_all("work/oct-4090").unwrap();
+    let log_path = "work/oct-4090/sweep_r23_results.jsonl";
+    let mut log_file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_path)
+        .unwrap();
+
+    let match_order = |ord: usize| -> bool {
+        match batch_filter {
+            "all" => true,
+            "o2" => ord == 2,
+            "o4" => ord == 4,
+            "o36" => ord == 3 || ord == 6,
+            "o8" => ord >= 8,
+            "ctrl" => false,
+            _ => true,
+        }
+    };
+
+    let selected: Vec<(usize, &Ansatz)> = r23
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| match_order(a.group_order))
+        .collect();
+
+    println!(
+        "=== Phase 2.2: Batched RTX 4090 R=23 Sweep [batch={}] ({} ansatze, {} starts each) ===",
+        batch_filter,
+        selected.len(),
+        n_starts
+    );
+    let t_all = Instant::now();
+    let mut total_gpu_s = 0.0;
+    let mut n_swamp = 0usize;
+    let mut n_floor = 0usize;
+    let mut n_hits = 0usize;
+
+    for (idx, ans) in selected {
+        let seed = 310_000u64 + (idx as u64) * 100_000;
+        let (s1, s2) = if ans.n_vars <= 150 { (300, 350) } else { (220, 260) };
+        let res = run_gpu_batch(ans, oct, n_starts, s1, 128, s2, 8.0, 1e-4, 0.7, seed);
+        total_gpu_s += res.gpu_time_s;
+
+        let (verdict, alpha, cont_pts) = if res.best_res_linf < 1e-9 && res.best_max_tn < 25.0 {
+            n_hits += 1;
+            let hit_path = format!("work/oct-4090/HIT_R23_{}.json", idx);
+            let vec_str = res.best_x.iter().map(|v| format!("{:.17e}", v)).collect::<Vec<_>>().join(",");
+            fs::write(&hit_path, format!("{{\"name\":\"{}\",\"res_linf\":{:.6e},\"max_tn\":{:.4},\"x\":[{}]}}\n",
+                                         ans.name, res.best_res_linf, res.best_max_tn, vec_str)).unwrap();
+            ("PROMOTED_HIT".to_string(), 0.0, Vec::new())
+        } else if res.best_res_l2 < 1e-2 {
+            let (v, a, pts) = run_anti_swamp_continuation(ans, oct, seed);
+            if v == "BORDER_RANK_SWAMP" {
+                n_swamp += 1;
+            } else if v == "CANDIDATE_HIT" {
+                n_hits += 1;
+            } else {
+                n_floor += 1;
+            }
+            (v, a, pts)
+        } else {
+            n_floor += 1;
+            ("POSITIVE_FLOOR".to_string(), 0.0, Vec::new())
+        };
+
+        let short: String = ans.name.chars().take(38).collect();
+        println!(
+            "[{:2}/{}] {:<38} eq={:3} v={:3} d={:+3} | l2={:.2e} linf={:.2e} tn={:5.2} | alpha={:5.2} {:<17} ({:.2}s)",
+            idx + 1,
+            r23.len(),
+            short,
+            ans.active_eqs.len(),
+            ans.n_vars,
+            ans.expected_dim,
+            res.best_res_l2,
+            res.best_res_linf,
+            res.best_max_tn,
+            alpha,
+            verdict,
+            res.gpu_time_s
+        );
+
+        let cont_json = cont_pts
+            .iter()
+            .map(|(b, r, tn)| format!("[{:.0},{:.4e},{:.3}]", b, r, tn))
+            .collect::<Vec<_>>()
+            .join(",");
+        writeln!(
+            log_file,
+            "{{\"idx\":{},\"name\":\"{}\",\"group\":\"{}\",\"order\":{},\"eqs\":{},\"vars\":{},\"dim\":{},\"starts\":{},\"res_l2\":{:.6e},\"res_linf\":{:.6e},\"max_tn\":{:.4},\"res_tn3\":{:.4e},\"alpha\":{:.4},\"verdict\":\"{}\",\"gpu_s\":{:.3},\"cont\":[{}]}}",
+            idx,
+            ans.name,
+            ans.group_name,
+            ans.group_order,
+            ans.active_eqs.len(),
+            ans.n_vars,
+            ans.expected_dim,
+            n_starts,
+            res.best_res_l2,
+            res.best_res_linf,
+            res.best_max_tn,
+            res.best_res_l2 * res.best_max_tn.powi(3),
+            alpha,
+            verdict,
+            res.gpu_time_s,
+            cont_json
+        )
+        .unwrap();
+    }
+
+    if batch_filter == "all" || batch_filter == "ctrl" {
+        println!("\n=== Phase 2.3: Unconstrained Bounded-Norm Control at R=23 (4,096 starts, box=10) ===");
+        let uncon = Ansatz::build_unconstrained(23, oct);
+        let ures = run_gpu_batch(&uncon, oct, 4096, 180, 64, 180, 10.0, 1e-4, 0.55, 900_000);
+        total_gpu_s += ures.gpu_time_s;
+        let uverdict = if ures.best_res_linf < 1e-9 && ures.best_max_tn < 25.0 {
+            n_hits += 1;
+            "PROMOTED_HIT"
+        } else if ures.best_res_l2 < 1e-2 && ures.best_max_tn > 20.0 {
+            "BORDER_RANK_SWAMP"
+        } else {
+            "POSITIVE_FLOOR"
+        };
+        println!(
+            "[CTRL] UNCONSTRAINED_R23 eq=512 v=552 d=-6 | l2={:.3e} linf={:.3e} tn={:.2} | {} ({:.2}s)",
+            ures.best_res_l2, ures.best_res_linf, ures.best_max_tn, uverdict, ures.gpu_time_s
+        );
+        writeln!(
+            log_file,
+            "{{\"idx\":999,\"name\":\"UNCONSTRAINED_R23\",\"group\":\"TRIVIAL\",\"order\":1,\"eqs\":512,\"vars\":552,\"dim\":-6,\"starts\":4096,\"res_l2\":{:.6e},\"res_linf\":{:.6e},\"max_tn\":{:.4},\"res_tn3\":{:.4e},\"alpha\":0.0,\"verdict\":\"{}\",\"gpu_s\":{:.3},\"cont\":[]}}",
+            ures.best_res_l2,
+            ures.best_res_linf,
+            ures.best_max_tn,
+            ures.best_res_l2 * ures.best_max_tn.powi(3),
+            uverdict,
+            ures.gpu_time_s
+        )
+        .unwrap();
+    }
+
+    println!(
+        "\n=== R=23 Batch [{}] Complete in {:.1}s wall ({:.1}s GPU): hits={}, swamp={}, floor={} ===",
+        batch_filter,
+        t_all.elapsed().as_secs_f64(),
+        total_gpu_s,
+        n_hits,
+        n_swamp,
+        n_floor
+    );
+}
+
+#[cfg(feature = "gpu")]
+fn cmd_scan_r24(oct: &OctTables, n_starts: usize) {
+    let (_groups, _cal_r24, _r23, b24) = build_all_catalog(oct);
+    fs::create_dir_all("work/oct-4090").unwrap();
+    let log_path = "work/oct-4090/scan_r24_strata.jsonl";
+    let mut log_file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(log_path)
+        .unwrap();
+
+    println!("=== Phase 3 (Branch B): Secondary Spin(8) Rank-24 Stratum Scan ({} groups, {} starts each) ===", b24.len(), n_starts);
+    let t_all = Instant::now();
+    let mut n_exact = 0usize;
+
+    for (idx, ans) in b24.iter().enumerate() {
+        let seed = 700_000u64 + (idx as u64) * 100_000;
+        let res = run_gpu_batch(ans, oct, n_starts, 220, 128, 220, 8.0, 1e-4, 0.7, seed);
+        let (j_rk, kern, moduli) = if res.best_res_linf < 1e-9 && res.best_max_tn < 25.0 {
+            n_exact += 1;
+            full_jacobian_rank(ans, &res.best_x)
+        } else {
+            (0, 0, 0)
+        };
+        let status = if res.best_res_linf < 1e-11 && res.best_max_tn < 25.0 {
+            "EXACT_R24"
+        } else if res.best_res_l2 < 1e-2 {
+            "LOW_RES"
+        } else {
+            "NO_HIT"
+        };
+        let short: String = ans.name.chars().take(38).collect();
+        println!(
+            "[{:2}/{}] {:<38} |G|={:2} eq={:3} v={:3} d={:+3} | linf={:.2e} tn={:5.2} hits={:3} | J_rk={:3} kern={:3} mod={:+3} {:<9} ({:.2}s)",
+            idx + 1,
+            b24.len(),
+            short,
+            ans.group_order,
+            ans.active_eqs.len(),
+            ans.n_vars,
+            ans.expected_dim,
+            res.best_res_linf,
+            res.best_max_tn,
+            res.hits_bounded_1e9,
+            j_rk,
+            kern,
+            moduli,
+            status,
+            res.gpu_time_s
+        );
+        writeln!(
+            log_file,
+            "{{\"idx\":{},\"name\":\"{}\",\"group\":\"{}\",\"order\":{},\"eqs\":{},\"vars\":{},\"dim\":{},\"starts\":{},\"res_l2\":{:.6e},\"res_linf\":{:.6e},\"max_tn\":{:.4},\"hits\":{},\"j_rk\":{},\"kern\":{},\"moduli\":{},\"status\":\"{}\",\"gpu_s\":{:.3}}}",
+            idx,
+            ans.name,
+            ans.group_name,
+            ans.group_order,
+            ans.active_eqs.len(),
+            ans.n_vars,
+            ans.expected_dim,
+            n_starts,
+            res.best_res_l2,
+            res.best_res_linf,
+            res.best_max_tn,
+            res.hits_bounded_1e9,
+            j_rk,
+            kern,
+            moduli,
+            status,
+            res.gpu_time_s
+        )
+        .unwrap();
+    }
+    println!(
+        "\n=== Branch-B R=24 Scan Complete in {:.1}s wall: {}/{} groups hit exact bounded R=24 ===",
+        t_all.elapsed().as_secs_f64(),
+        n_exact,
+        b24.len()
+    );
+}
+
+fn main() {
+    let args: Vec<String> = env::args().collect();
+    if args.len() < 2 {
+        eprintln!("Usage: oct_r23_spin8 <enumerate-subgroups|calibrate|sweep-r23 [starts]|scan-r24 [starts]>");
+        std::process::exit(2);
+    }
+    let oct = build_oct_tables();
+    match args[1].as_str() {
+        "enumerate-subgroups" => cmd_enumerate(&oct),
+        #[cfg(feature = "gpu")]
+        "calibrate" => cmd_calibrate(&oct),
+        #[cfg(feature = "gpu")]
+        "sweep-r23" => {
+            let starts = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1024);
+            let filter = args.get(3).map(|s| s.as_str()).unwrap_or("all");
+            cmd_sweep_r23(&oct, starts, filter);
+        }
+        #[cfg(feature = "gpu")]
+        "scan-r24" => {
+            let starts = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1024);
+            cmd_scan_r24(&oct, starts);
+        }
+        other => {
+            eprintln!("Unknown subcommand: {}", other);
+            std::process::exit(2);
+        }
+    }
+}
