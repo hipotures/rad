@@ -13,41 +13,41 @@
           "id": "time",
           "type": "time",
           "domain": "temporal",
-          "label": "Observation time"
+          "label": "Time"
         },
         {
           "id": "format",
           "type": "string",
           "domain": "categorical",
-          "label": "Tensor format",
+          "label": "Format",
           "nullable": true
         },
         {
           "id": "ring",
           "type": "string",
           "domain": "categorical",
-          "label": "Search ring",
+          "label": "Ring",
           "nullable": true
         },
         {
           "id": "phase",
           "type": "string",
           "domain": "categorical",
-          "label": "Search phase",
+          "label": "Phase",
           "nullable": true
         },
         {
           "id": "screen_outcome",
           "type": "string",
           "domain": "categorical",
-          "label": "Rational screen outcome",
+          "label": "Outcome",
           "nullable": true
         },
         {
           "id": "start_rank",
           "type": "integer",
           "domain": "discrete",
-          "label": "Starting search rank",
+          "label": "Start",
           "min": 0,
           "nullable": true
         },
@@ -55,7 +55,7 @@
           "id": "best_rank",
           "type": "integer",
           "domain": "discrete",
-          "label": "Best rank in the search ring",
+          "label": "Best",
           "min": 0,
           "nullable": true
         },
@@ -63,7 +63,7 @@
           "id": "rank",
           "type": "integer",
           "domain": "discrete",
-          "label": "Best verified characteristic-zero rank",
+          "label": "Verified",
           "min": 0,
           "nullable": true
         },
@@ -71,7 +71,7 @@
           "id": "saved",
           "type": "integer",
           "domain": "discrete",
-          "label": "Rank saved in the current search",
+          "label": "Saved",
           "min": 0,
           "nullable": true
         },
@@ -79,7 +79,7 @@
           "id": "flips",
           "type": "integer",
           "domain": "discrete",
-          "label": "Flips across completed batches in this target",
+          "label": "Flips",
           "min": 0,
           "nullable": true
         },
@@ -87,7 +87,7 @@
           "id": "lift_tested",
           "type": "integer",
           "domain": "discrete",
-          "label": "Completed lift tests in this target",
+          "label": "Lifts",
           "min": 0,
           "nullable": true
         },
@@ -95,7 +95,7 @@
           "id": "lift_ok",
           "type": "integer",
           "domain": "discrete",
-          "label": "Successful exact lifts in this target",
+          "label": "Lifted",
           "min": 0,
           "nullable": true
         },
@@ -111,7 +111,7 @@
           "id": "waves_done",
           "type": "integer",
           "domain": "discrete",
-          "label": "Completed waves",
+          "label": "Waves",
           "min": 0,
           "nullable": false
         },
@@ -119,7 +119,7 @@
           "id": "targets_done",
           "type": "integer",
           "domain": "discrete",
-          "label": "Completed targets",
+          "label": "Done",
           "min": 0,
           "nullable": false
         },
@@ -127,7 +127,7 @@
           "id": "targets_total",
           "type": "integer",
           "domain": "discrete",
-          "label": "Total targets",
+          "label": "Total",
           "min": 0,
           "nullable": false
         },
@@ -135,7 +135,7 @@
           "id": "flips_per_s",
           "type": "number",
           "domain": "continuous",
-          "label": "Completed GPU batch flip rate",
+          "label": "Rate",
           "unit": "flips/s",
           "min": 0,
           "nullable": true
@@ -144,7 +144,7 @@
           "id": "since_improve_s",
           "type": "number",
           "domain": "continuous",
-          "label": "Time since search rank last decreased",
+          "label": "Stale",
           "unit": "s",
           "min": 0,
           "nullable": true

@@ -26,13 +26,13 @@ PLAN = tuple((n, op, seconds) for n, seconds in ((9, 3000), (10, 4200)) for op i
 PERIOD = 10
 THREADS = 16
 SEARCH_COUNTERS = {
-    "start_rank": "Starting search rank",
-    "best_rank": "Best rank in the search ring",
-    "rank": "Best verified characteristic-zero rank",
-    "flips": "CPU flips across completed walks in this wave",
-    "lift_tested": "Completed lift tests in this wave",
-    "lift_ok": "Successful lift tests in this wave",
-    "saved": "Starting rank minus best search rank",
+    "start_rank": "Start",
+    "best_rank": "Best",
+    "rank": "Verified",
+    "flips": "Flips",
+    "lift_tested": "Lifts",
+    "lift_ok": "Lifted",
+    "saved": "Saved",
 }
 WALK_RANK = re.compile(r"\[\s*(\d+(?:\.\d+)?)s\] thread \d+: rank (\d+)")
 
@@ -71,24 +71,25 @@ class Telemetry:
         sync_dir(self.path)
         sync_dir(spool)
         self.definition = definitions / "00000001.json"
-        dims = [{"id": "time", "type": "time", "domain": "temporal"}]
-        for field, label in (("format", "Tensor format"), ("ring", "Search ring"),
-                             ("phase", "Search phase"), ("screen_outcome", "Rational screen outcome")):
+        dims = [{"id": "time", "type": "time", "domain": "temporal", "label": "Time"}]
+        for field, label in (("format", "Format"), ("ring", "Ring"),
+                             ("phase", "Phase"), ("screen_outcome", "Outcome")):
             dims.append({"id": field, "type": "string", "domain": "categorical",
                          "label": label, "nullable": True})
         for field, label in SEARCH_COUNTERS.items():
             dims.append({"id": field, "type": "integer", "domain": "discrete",
                          "label": label, "min": 0, "nullable": True})
-        for field, label, unit in (("flips_per_s", "Flip rate in last completed walk", "flips/s"),
-                                   ("since_improve_s", "Time since last rank improvement", "s")):
+        for field, label, unit in (("flips_per_s", "Rate", "flips/s"),
+                                   ("since_improve_s", "Stale", "s")):
             dims.append({"id": field, "type": "number", "domain": "continuous",
                          "label": label, "unit": unit, "min": 0, "nullable": True})
-        for field, label in (("targets_done", "Targets completed"), ("targets_total", "Targets planned")):
+        for field, label in (("targets_done", "Done"), ("targets_total", "Total")):
             dims.append({"id": field, "type": "integer", "domain": "discrete",
                          "label": label, "min": 0, "max": total})
         widgets = []
-        for field, title in (("wave", "Wave"), ("waves_done", "Completed waves")):
-            dims.append({"id": field, "type": "integer", "domain": "discrete", "min": 0, "max": total})
+        for field, title, label in (("wave", "Wave", "Wave"), ("waves_done", "Completed waves", "Waves")):
+            dims.append({"id": field, "type": "integer", "domain": "discrete",
+                         "label": label, "min": 0, "max": total})
             widgets.append({"id": field, "title": title, "kind": "kpi", "datasets": ["progress"],
                             "field": field, "reduce": "last"})
         definition = {
