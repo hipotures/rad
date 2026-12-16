@@ -152,7 +152,7 @@ pub fn eval_full_512_fp(ans: &Ansatz, x: &[Fp], oct: &OctTables) -> (Fp, Vec<[[F
 
 /// Select a well-conditioned square submatrix (pivot_rows, pivot_cols) of the reduced Jacobian
 /// in f64 via complete-pivoting Gaussian elimination.
-fn select_square_pivots(ans: &Ansatz, x_f64: &[f64]) -> (Vec<usize>, Vec<usize>, Vec<usize>) {
+pub(crate) fn select_square_pivots(ans: &Ansatz, x_f64: &[f64]) -> (Vec<usize>, Vec<usize>, Vec<usize>) {
     let m = ans.active_eqs.len();
     let n = ans.n_vars;
     let fac = ans.eval_factors(x_f64);
@@ -259,7 +259,7 @@ pub fn perturb_gauge(ans: &Ansatz, sol: &PolishedSolution, col: usize, bits: i32
     polish_square(ans, x, sol.piv_rows.clone(), sol.piv_cols.clone(), sol.fixed_cols.clone(), oct)
 }
 
-fn polish_square(ans: &Ansatz, mut x_fp: Vec<Fp>, piv_rows: Vec<usize>, piv_cols: Vec<usize>, fixed_cols: Vec<usize>, oct: &OctTables) -> PolishedSolution {
+pub(crate) fn polish_square(ans: &Ansatz, mut x_fp: Vec<Fp>, piv_rows: Vec<usize>, piv_cols: Vec<usize>, fixed_cols: Vec<usize>, oct: &OctTables) -> PolishedSolution {
     let r_rk = piv_rows.len();
     for iter in 0..10 {
         let (f, j_full) = eval_reduced_f_and_j_fp(ans, &x_fp);
@@ -392,7 +392,7 @@ pub struct KrawczykCertResult {
     pub root_radius_56: u128,
 }
 
-fn invert_f64_matrix(mut a: Vec<Vec<f64>>) -> Option<Vec<Vec<f64>>> {
+pub(crate) fn invert_f64_matrix(mut a: Vec<Vec<f64>>) -> Option<Vec<Vec<f64>>> {
     let n = a.len();
     let mut inv = vec![vec![0.0f64; n]; n];
     for i in 0..n {

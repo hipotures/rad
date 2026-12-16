@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 // 1. Exact Cayley-Dickson Octonion Tensor T_O
 // ---------------------------------------------------------------------------
 
-fn cd_conj(x: &[i32]) -> Vec<i32> {
+pub(crate) fn cd_conj(x: &[i32]) -> Vec<i32> {
     if x.len() == 1 {
         return vec![x[0]];
     }
@@ -21,7 +21,7 @@ fn cd_conj(x: &[i32]) -> Vec<i32> {
     r
 }
 
-fn cd_mul(x: &[i32], y: &[i32]) -> Vec<i32> {
+pub(crate) fn cd_mul(x: &[i32], y: &[i32]) -> Vec<i32> {
     if x.len() == 1 {
         return vec![x[0] * y[0]];
     }

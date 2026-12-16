@@ -639,3 +639,11 @@ pub fn build_nonmonomial_catalog(oct: &OctTables) -> (Vec<NonMonomialGroup>, Vec
 
     (groups, r23_ans, r24_ans)
 }
+
+/// Rank-parametrized twisted Hurwitz involution with one fixed character
+/// for odd ranks and free two-term orbits for the remaining terms.
+pub(crate) fn hurwitz_nv_rank(group: &NonMonomialGroup, rank: usize, oct: &OctTables) -> Option<Ansatz> {
+    assert_eq!(group.name, "HURW_C2_NV");
+    let fixed = if rank % 2 == 0 { Vec::new() } else { vec![(1,[1.0,1.0,1.0])] };
+    build_orth_ansatz(format!("HURW_C2_NV_R{rank}_laurent"), group, rank/2, &fixed, oct)
+}

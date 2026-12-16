@@ -420,7 +420,7 @@ __global__ void lm_batch_kernel(
     }
 }
 
-extern "C" int oct_gpu_lm_batch(
+static int lm_batch(
     int rank,
     int n_vars,
     int n_eqs,
@@ -437,6 +437,7 @@ extern "C" int oct_gpu_lm_batch(
     double reg_l2,
     double init_scale,
     uint64_t seed_base,
+    const double* initial,
     // Outputs: top K solutions (K = min(n_starts, max(s2_topk, 1)))
     double* out_x,       // [K * n_vars]
     double* out_res_l2,  // [K]
@@ -460,7 +461,7 @@ extern "C" int oct_gpu_lm_batch(
 
     size_t per_start_f32 = ((size_t)n_eqs * n_vars + (size_t)n_vars * n_vars
                            + n_eqs + 4 * n_vars) * sizeof(float);
-    int max_chunk = (int)std::min<size_t>(
+    int max_chunk = initial ? 1 : (int)std::min<size_t>(
         n_starts,
         std::max<size_t>(64, (4ULL << 30) / std::max<size_t>(per_start_f32, 1))
     );
@@ -488,7 +489,7 @@ extern "C" int oct_gpu_lm_batch(
     cudaEventCreate(&ev1);
     cudaEventRecord(ev0);
 
-    for (int off = 0; off < n_starts; off += max_chunk) {
+    for (int off = 0; !initial && off < n_starts; off += max_chunk) {
         int cnt = std::min(max_chunk, n_starts - off);
         lm_batch_kernel<float><<<cnt, BLOCK_SIZE>>>(
             d_spec, d_x1, d_J1, d_H1, d_v1, d_res1, d_tn1,
@@ -535,10 +536,11 @@ extern "C" int oct_gpu_lm_batch(
     cudaFree(d_tn1);
 
     // Stage 2: FP64 unregularized LM polish on top_cands
-    int K = (int)top_cands.size();
+    int K = initial ? n_starts : (int)top_cands.size();
     std::vector<double> h_x2((size_t)K * n_vars);
     for (int k = 0; k < K; ++k) {
-        memcpy(h_x2.data() + (size_t)k * n_vars, top_cands[k].x.data(), n_vars * sizeof(double));
+        const double* seed = initial ? initial + (size_t)k * n_vars : top_cands[k].x.data();
+        memcpy(h_x2.data() + (size_t)k * n_vars, seed, n_vars * sizeof(double));
     }
 
     double *d_x2 = nullptr, *d_J2 = nullptr, *d_H2 = nullptr, *d_v2 = nullptr;
@@ -600,4 +602,30 @@ extern "C" int oct_gpu_lm_batch(
     cudaEventDestroy(ev0);
     cudaEventDestroy(ev1);
     return 0;
+}
+
+extern "C" int oct_gpu_init_blocking() {
+    // Must run in the CUDA feeder process before its first runtime API call.
+    CUDA_CHECK(cudaSetDeviceFlags(cudaDeviceScheduleBlockingSync));
+    return 0;
+}
+
+extern "C" int oct_gpu_lm_batch(
+    int rank, int n_vars, int n_eqs, int nnz, const EqEntry* eqs,
+    const int32_t* row, const int32_t* var, const float* coef,
+    int starts, int iters, int topk, int polish, double box, double reg,
+    double scale, uint64_t seed, double* x, double* res, double* tn, double* seconds
+) {
+    return lm_batch(rank, n_vars, n_eqs, nnz, eqs, row, var, coef, starts, iters,
+                    topk, polish, box, reg, scale, seed, nullptr, x, res, tn, seconds);
+}
+
+extern "C" int oct_gpu_lm_seeded(
+    int rank, int n_vars, int n_eqs, int nnz, const EqEntry* eqs,
+    const int32_t* row, const int32_t* var, const float* coef,
+    int count, int polish, double box, uint64_t seed, const double* initial,
+    double* x, double* res, double* tn, double* seconds
+) {
+    return lm_batch(rank, n_vars, n_eqs, nnz, eqs, row, var, coef, count, 0,
+                    count, polish, box, 0, 1, seed, initial, x, res, tn, seconds);
 }

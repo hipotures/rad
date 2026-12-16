@@ -1,0 +1,41 @@
+{
+  "base_commits": ["6669d7313", "1ae74ddb7", "23d30b5da"],
+  "seed_start": 320000,
+  "gpu": {
+    "device": "NVIDIA GeForce RTX 4090",
+    "arch": "sm_89",
+    "toolkit": "13.4.3",
+    "synchronization": "cudaDeviceScheduleBlockingSync set before other runtime calls",
+    "sample_period_s_nominal": 1,
+    "minimum_mean_utilization_pct": 85,
+    "laurent_coeff_box": 6,
+    "lower_coefficient_residual_weight": 8
+  },
+  "cpu_side_lane": {
+    "worker_count": 14,
+    "nice": 10,
+    "minimum_summed_thread_cpu_per_wall_time": 11,
+    "minimum_host_cpu_utilization_pct": 80,
+    "fixed_point_fraction_bits": 512
+  },
+  "health_gates": {
+    "filesystem_used_pct_strictly_below": 80,
+    "inodes_used_pct_strictly_below": 70,
+    "mem_available_gib_strictly_above": 16
+  },
+  "primary_inputs": {
+    "zorn_rank21": {
+      "file": "results/zorn_rank21_input.json",
+      "doi": "10.5281/zenodo.24530921",
+      "upstream_name": "zorn_gf3_R21_p0_sd0_tr0_EXACT_PURE_Q.json",
+      "sha256": "019578123b6562064f65c78a157eb3d9e3d39ab9f9eba5058f0d4d60e17e8f98"
+    },
+    "m77_seed_export": {
+      "file": "results/m77_census_seeds.jsonl",
+      "upstream": "work/oct-4090/oct-geometry-campaign/census_hits_wave08_deep_r24.jsonl",
+      "upstream_sha256": "9fc1bf8ca9213b9da4e5af0368b075d2ec1096d1fa5f3a6e119d1d0e9e51ae2c",
+      "rows": 8
+    },
+    "m82_seed": "../20261202T0830Z-octonion-r24-real-cert/results/oct_r24_s3_krawczyk.cert.txt"
+  }
+}

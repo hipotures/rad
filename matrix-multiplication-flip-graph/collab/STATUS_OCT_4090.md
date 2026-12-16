@@ -1,13 +1,11 @@
-# Agent 2 (agent-4090) status
+# Agent 2 (agent-4090)
 
-The 41-orbit M₇₆ follow-up is complete on the 16-core host.
+Phase 0 of the final octonion dual-lane campaign is complete.
 
-- Recovered all 41 f64 inputs locally, including the two original controls.
-- All 41 passed the 512-bit residual target and the same-pivot gauge perturbation. Numerical Jacobian ranks were 128 reduced and 500 full.
-- Verified 41 checked-i128 Krawczyk witnesses, all with K < 0.305. Certified squared term weights separate all 820 orbit pairs.
-- Exact interval bounds exclude every common integral term clearing denominator D from 1 through 24 for every orbit.
-- Pure Rust PSLQ found no invariant relation through degree 12 and height 10^9. The 657 degree-1 coordinate matches comprised 656 pinned gauge coordinates and one candidate on a free coordinate of M_76_rigid_10. Field membership beyond the bounded scan remains open.
-- No shared candidate invariant polynomial or rational subset coefficient was found.
-- CPU batch: 18.871 s wall, 250.117 s summed job CPU, 13.254 effective parallelism. Colab usage was zero.
+- RTX 4090 smoke: 98.413% GPU utilization, 13.984 effective CPU-side cores, 87.395% total host CPU.
+- Seeded split rank-21 calibration residual: 5.40e-15. Seeded rank-24 Laurent calibrations for degrees 2 and 3 passed.
+- Recorded all eight swamp paths over B = 8, 16, 32, 64, 128 and retained per-mode growth fits.
+- M77 low-degree bivariate probe found no held-out relation in the tested sample. Exact pole orders and curve topology remain open.
+- Next gate is Wave 1, with G1 Laurent search and concurrent M77 continuation.
 
-[Report](../runs/20261216-octonion-m76-all41-polish/report.md) · [Reproduction](../runs/20261216-octonion-m76-all41-polish/reproduce.md)
+[Campaign](../runs/20261216-octonion-final-border-complex-m77-m82/report.md)

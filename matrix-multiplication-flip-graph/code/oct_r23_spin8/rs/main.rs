@@ -5,6 +5,12 @@
 mod border;
 mod border_joint;
 mod census;
+#[cfg(feature = "gpu")]
+mod final_campaign;
+#[cfg(feature = "gpu")]
+mod final_cpu;
+#[cfg(feature = "gpu")]
+mod final_hits;
 mod m76;
 mod m76_all;
 mod mp;
@@ -1216,6 +1222,8 @@ fn main() {
             border_joint::cmd_border_joint(&oct, mode, starts, seed, wave);
         }
         "m76-analyze" => cmd_m76_analyze(&oct),
+        #[cfg(feature = "gpu")]
+        "oct-final" => final_campaign::command(&oct, &args[2..]),
         #[cfg(feature = "gpu")]
         "m76-harvest-all41" => m76_all::harvest(&oct, args.get(2).map(String::as_str) == Some("replay")),
         "m76-sweep-all41" => m76_all::sweep(&oct, args.get(2).map(String::as_str)),

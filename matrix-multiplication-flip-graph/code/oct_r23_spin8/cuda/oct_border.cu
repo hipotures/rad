@@ -1,5 +1,5 @@
 // Batched RTX 4090 CUDA Levenberg-Marquardt Solver for Exact Bounded-Coefficient
-// Degree-1 Real Border-Rank Laurent Systems:
+// Degree 1–3 Real Border-Rank Laurent Systems:
 //   F^(0)(x0)            = sum_{k=0}^{s-1} u0_k (x) v0_k (x) w0_k = 0
 //   F^(1)(x0, x1, xreg)  = sum_{k=0}^{s-1} (u1_k v0_k w0_k + u0_k v1_k w0_k + u0_k v0_k w1_k)
 //                        + sum_{k=0}^{r-1} ur_k (x) vr_k (x) wr_k - T_O = 0
@@ -34,12 +34,14 @@ struct BorderEqEntry {
 };
 
 struct BorderSpec {
+    int degree;
+    bool complex;
     int s_terms;
     int r_terms;
     int n_vars0;   // vars for x0 (and x1 has the same count n_vars0)
     int n_vars_r;  // vars for x_reg
-    int n_vars;    // 2 * n_vars0 + n_vars_r
-    int n_eqs;     // active equations per power of eps (total eqs = 2 * n_eqs)
+    int n_vars;    // (degree + 1) * n_vars0 + n_vars_r
+    int n_eqs;     // active equations per power of eps
     BorderEqEntry* eqs;
     int* s_row_ptr;
     int* s_col_var;
@@ -91,163 +93,128 @@ __device__ void b_eval_csr(
     __syncthreads();
 }
 
+
 template <typename T>
-__device__ T b_compute_obj(
-    const BorderSpec& spec,
-    const T* __restrict__ fac0,
-    const T* __restrict__ fac1,
-    const T* __restrict__ facr,
-    const T* __restrict__ x,
-    T reg_l2,
-    int tid,
-    T* s_red
+__device__ void b_add_derivative(
+    T* row, int slot, T value, const int* ptr, const int* var, const float* coef
 ) {
-    T local = (T)0;
-    for (int ei = tid; ei < spec.n_eqs; ei += B_BLOCK) {
-        BorderEqEntry eq = spec.eqs[ei];
-        int a = eq.a, b = eq.b, c = eq.c;
-        T sum0 = (T)0;
-        T sum1 = -(T)eq.rhs;
+    for (int p = ptr[slot]; p < ptr[slot + 1]; ++p) {
+        row[var[p]] += (T)coef[p] * value;
+    }
+}
+
+template <typename T, bool derivative>
+__device__ T b_equation(
+    const BorderSpec& spec, const T* singular, const T* regular, int equation, T* row
+) {
+    int power = equation / spec.n_eqs;
+    BorderEqEntry eq = spec.eqs[equation % spec.n_eqs];
+    int width = spec.s_terms * 24;
+    if (spec.complex) {
+        T weight = (T)eq.weight;
+        T value = power == 0 ? -(T)eq.rhs : (T)0;
+        int width = spec.s_terms * 24;
         for (int k = 0; k < spec.s_terms; ++k) {
-            int base = k * 24;
-            T u0 = fac0[base + a];
-            T v0 = fac0[base + 8 + b];
-            T w0 = fac0[base + 16 + c];
-            T u1 = fac1[base + a];
-            T v1 = fac1[base + 8 + b];
-            T w1 = fac1[base + 16 + c];
-            sum0 += u0 * v0 * w0;
-            sum1 += u1 * v0 * w0 + u0 * v1 * w0 + u0 * v0 * w1;
+            int a = k * 24 + eq.a, b = k * 24 + 8 + eq.b, c = k * 24 + 16 + eq.c;
+            for (int i = 0; i <= 1; ++i) {
+                for (int j = 0; j <= 1; ++j) {
+                    int l = power ^ i ^ j;
+                    T sign = i + j + l < 2 ? (T)1 : (T)-1;
+                    T u = singular[i * width + a];
+                    T v = singular[j * width + b];
+                    T w = singular[l * width + c];
+                    value += sign * u * v * w;
+                    if constexpr (derivative) {
+                        b_add_derivative(row + i * spec.n_vars0, a, sign * weight * v * w,
+                                         spec.s_row_ptr, spec.s_col_var, spec.s_col_coef);
+                        b_add_derivative(row + j * spec.n_vars0, b, sign * weight * u * w,
+                                         spec.s_row_ptr, spec.s_col_var, spec.s_col_coef);
+                        b_add_derivative(row + l * spec.n_vars0, c, sign * weight * u * v,
+                                         spec.s_row_ptr, spec.s_col_var, spec.s_col_coef);
+                    }
+                }
+            }
         }
+        return weight * value;
+    }
+    T weight = (T)eq.weight * (power < spec.degree ? (T)8 : (T)1);
+    T value = power == spec.degree ? -(T)eq.rhs : (T)0;
+    for (int k = 0; k < spec.s_terms; ++k) {
+        int base = k * 24;
+        int a = base + eq.a, b = base + 8 + eq.b, c = base + 16 + eq.c;
+        for (int i = 0; i <= power; ++i) {
+            for (int j = 0; j <= power - i; ++j) {
+                int l = power - i - j;
+                T u = singular[i * width + a];
+                T v = singular[j * width + b];
+                T w = singular[l * width + c];
+                value += u * v * w;
+                if constexpr (derivative) {
+                    b_add_derivative(row + i * spec.n_vars0, a, weight * v * w,
+                                     spec.s_row_ptr, spec.s_col_var, spec.s_col_coef);
+                    b_add_derivative(row + j * spec.n_vars0, b, weight * u * w,
+                                     spec.s_row_ptr, spec.s_col_var, spec.s_col_coef);
+                    b_add_derivative(row + l * spec.n_vars0, c, weight * u * v,
+                                     spec.s_row_ptr, spec.s_col_var, spec.s_col_coef);
+                }
+            }
+        }
+    }
+    if (power == spec.degree) {
         for (int k = 0; k < spec.r_terms; ++k) {
             int base = k * 24;
-            sum1 += facr[base + a] * facr[base + 8 + b] * facr[base + 16 + c];
+            int a = base + eq.a, b = base + 8 + eq.b, c = base + 16 + eq.c;
+            T u = regular[a], v = regular[b], w = regular[c];
+            value += u * v * w;
+            if constexpr (derivative) {
+                T* regular_row = row + (spec.degree + 1) * spec.n_vars0;
+                b_add_derivative(regular_row, a, weight * v * w,
+                                 spec.r_row_ptr, spec.r_col_var, spec.r_col_coef);
+                b_add_derivative(regular_row, b, weight * u * w,
+                                 spec.r_row_ptr, spec.r_col_var, spec.r_col_coef);
+                b_add_derivative(regular_row, c, weight * u * v,
+                                 spec.r_row_ptr, spec.r_col_var, spec.r_col_coef);
+            }
         }
-        T w = (T)eq.weight;
-        T r0 = ((T)8.0) * w * sum0;
-        T r1 = w * sum1;
-        local += r0 * r0 + r1 * r1;
+    }
+    return weight * value;
+}
+
+template <typename T>
+__device__ T b_compute_obj(
+    const BorderSpec& spec, const T* singular, const T* regular,
+    const T* x, T reg_l2, int tid, T* reduction
+) {
+    T local = 0;
+    for (int i = tid; i < (spec.degree + 1) * spec.n_eqs; i += B_BLOCK) {
+        T value = b_equation<T, false>(spec, singular, regular, i, nullptr);
+        local += value * value;
     }
     if (reg_l2 > (T)0) {
-        for (int v = tid; v < spec.n_vars; v += B_BLOCK) {
-            local += reg_l2 * x[v] * x[v];
-        }
+        for (int i = tid; i < spec.n_vars; i += B_BLOCK) local += reg_l2 * x[i] * x[i];
     }
-    s_red[tid] = local;
+    reduction[tid] = local;
     __syncthreads();
-    for (int s = B_BLOCK / 2; s > 0; s >>= 1) {
-        if (tid < s) s_red[tid] += s_red[tid + s];
+    for (int stride = B_BLOCK / 2; stride > 0; stride >>= 1) {
+        if (tid < stride) reduction[tid] += reduction[tid + stride];
         __syncthreads();
     }
-    T ans = s_red[0];
+    T objective = reduction[0];
     __syncthreads();
-    return ans;
+    return objective;
 }
 
 template <typename T>
 __device__ void b_build_normal_eqs(
-    const BorderSpec& spec,
-    const T* __restrict__ fac0,
-    const T* __restrict__ fac1,
-    const T* __restrict__ facr,
-    const T* __restrict__ x,
-    T reg_l2,
-    T* __restrict__ J, // (2 * n_eqs) x n_vars
-    T* __restrict__ r, // 2 * n_eqs
-    T* __restrict__ H, // n_vars x n_vars
-    T* __restrict__ g, // n_vars
-    int tid
+    const BorderSpec& spec, const T* singular, const T* regular, const T* x,
+    T reg_l2, T* J, T* r, T* H, T* g, int tid
 ) {
     int N = spec.n_vars;
-    int N0 = spec.n_vars0;
-    int M = spec.n_eqs;
-    int M2 = 2 * M;
-
-    // Zero J
-    int total_j = M2 * N;
-    for (int idx = tid; idx < total_j; idx += B_BLOCK) {
-        J[idx] = (T)0;
-    }
+    int M2 = (spec.degree + 1) * spec.n_eqs;
+    for (int idx = tid; idx < M2 * N; idx += B_BLOCK) J[idx] = (T)0;
     __syncthreads();
-
-    // Fill rows ei (F^0) and M + ei (F^1)
-    for (int ei = tid; ei < M; ei += B_BLOCK) {
-        BorderEqEntry eq = spec.eqs[ei];
-        int a = eq.a, b = eq.b, c = eq.c;
-        T w = (T)eq.weight;
-        T* row0 = J + ei * N;
-        T* row1 = J + (M + ei) * N;
-
-        T sum0 = (T)0;
-        T sum1 = -(T)eq.rhs;
-        for (int k = 0; k < spec.s_terms; ++k) {
-            int base = k * 24;
-            T u0 = fac0[base + a];
-            T v0 = fac0[base + 8 + b];
-            T w0 = fac0[base + 16 + c];
-            T u1 = fac1[base + a];
-            T v1 = fac1[base + 8 + b];
-            T w1 = fac1[base + 16 + c];
-            sum0 += u0 * v0 * w0;
-            sum1 += u1 * v0 * w0 + u0 * v1 * w0 + u0 * v0 * w1;
-
-            T w0_scale = ((T)8.0) * w;
-            T d0_u = w * v0 * w0;
-            T d0_v = w * u0 * w0;
-            T d0_w = w * u0 * v0;
-
-            T d1_u0 = w * (v1 * w0 + v0 * w1);
-            T d1_v0 = w * (u1 * w0 + u0 * w1);
-            T d1_w0 = w * (u1 * v0 + u0 * v1);
-
-            // slot a
-            for (int p = spec.s_row_ptr[base + a]; p < spec.s_row_ptr[base + a + 1]; ++p) {
-                int v = spec.s_col_var[p];
-                T coef = (T)spec.s_col_coef[p];
-                row0[v] += coef * w0_scale * v0 * w0;
-                row1[v] += coef * d1_u0;
-                row1[N0 + v] += coef * d0_u;
-            }
-            // slot 8 + b
-            for (int p = spec.s_row_ptr[base + 8 + b]; p < spec.s_row_ptr[base + 8 + b + 1]; ++p) {
-                int v = spec.s_col_var[p];
-                T coef = (T)spec.s_col_coef[p];
-                row0[v] += coef * w0_scale * u0 * w0;
-                row1[v] += coef * d1_v0;
-                row1[N0 + v] += coef * d0_v;
-            }
-            // slot 16 + c
-            for (int p = spec.s_row_ptr[base + 16 + c]; p < spec.s_row_ptr[base + 16 + c + 1]; ++p) {
-                int v = spec.s_col_var[p];
-                T coef = (T)spec.s_col_coef[p];
-                row0[v] += coef * w0_scale * u0 * v0;
-                row1[v] += coef * d1_w0;
-                row1[N0 + v] += coef * d0_w;
-            }
-        }
-        int reg_off = 2 * N0;
-        for (int k = 0; k < spec.r_terms; ++k) {
-            int base = k * 24;
-            T ur = facr[base + a];
-            T vr = facr[base + 8 + b];
-            T wr = facr[base + 16 + c];
-            sum1 += ur * vr * wr;
-
-            T du = w * vr * wr;
-            T dv = w * ur * wr;
-            T dw = w * ur * vr;
-            for (int p = spec.r_row_ptr[base + a]; p < spec.r_row_ptr[base + a + 1]; ++p) {
-                row1[reg_off + spec.r_col_var[p]] += (T)spec.r_col_coef[p] * du;
-            }
-            for (int p = spec.r_row_ptr[base + 8 + b]; p < spec.r_row_ptr[base + 8 + b + 1]; ++p) {
-                row1[reg_off + spec.r_col_var[p]] += (T)spec.r_col_coef[p] * dv;
-            }
-            for (int p = spec.r_row_ptr[base + 16 + c]; p < spec.r_row_ptr[base + 16 + c + 1]; ++p) {
-                row1[reg_off + spec.r_col_var[p]] += (T)spec.r_col_coef[p] * dw;
-            }
-        }
-        r[ei] = ((T)8.0) * w * sum0;
-        r[M + ei] = w * sum1;
+    for (int i = tid; i < M2; i += B_BLOCK) {
+        r[i] = b_equation<T, true>(spec, singular, regular, i, J + i * N);
     }
     __syncthreads();
 
@@ -341,6 +308,18 @@ __device__ void b_cholesky_solve_serial(const T* L, const T* g, T* dx, int N, in
 }
 
 template <typename T>
+__device__ void b_eval_all(const BorderSpec& spec, const T* x, T* singular, T* regular, int tid) {
+    for (int i = 0; i <= spec.degree; ++i) {
+        b_eval_csr(spec.s_terms, spec.s_row_ptr, spec.s_col_var, spec.s_col_coef,
+                   x + i * spec.n_vars0, singular + i * spec.s_terms * 24, tid);
+    }
+    if (spec.r_terms > 0) {
+        b_eval_csr(spec.r_terms, spec.r_row_ptr, spec.r_col_var, spec.r_col_coef,
+                   x + (spec.degree + 1) * spec.n_vars0, regular, tid);
+    }
+}
+
+template <typename T>
 __global__ void border_lm_kernel(
     BorderSpec spec,
     int n_starts,
@@ -364,7 +343,7 @@ __global__ void border_lm_kernel(
     if (bid >= n_starts) return;
     int tid = threadIdx.x;
     int N = spec.n_vars;
-    int M2 = 2 * spec.n_eqs;
+    int M2 = (spec.degree + 1) * spec.n_eqs;
 
     T* x = all_x + (size_t)bid * N;
     T* J = all_J + (size_t)bid * M2 * N;
@@ -375,8 +354,7 @@ __global__ void border_lm_kernel(
     T* dx = all_dx + (size_t)bid * N;
     T* xtry = all_xtry + (size_t)bid * N;
 
-    __shared__ T s_fac0[B_MAX_S * 24];
-    __shared__ T s_fac1[B_MAX_S * 24];
+    __shared__ T s_fac[4 * B_MAX_S * 24];
     __shared__ T s_facr[B_MAX_R * 24];
     __shared__ T s_red[B_BLOCK];
     __shared__ int s_ok;
@@ -393,17 +371,13 @@ __global__ void border_lm_kernel(
         __syncthreads();
     }
 
-    b_eval_csr(spec.s_terms, spec.s_row_ptr, spec.s_col_var, spec.s_col_coef, x, s_fac0, tid);
-    b_eval_csr(spec.s_terms, spec.s_row_ptr, spec.s_col_var, spec.s_col_coef, x + spec.n_vars0, s_fac1, tid);
-    if (spec.r_terms > 0) {
-        b_eval_csr(spec.r_terms, spec.r_row_ptr, spec.r_col_var, spec.r_col_coef, x + 2 * spec.n_vars0, s_facr, tid);
-    }
-    T cur_obj = b_compute_obj(spec, s_fac0, s_fac1, s_facr, x, reg_l2, tid, s_red);
+    b_eval_all(spec, x, s_fac, s_facr, tid);
+    T cur_obj = b_compute_obj(spec, s_fac, s_facr, x, reg_l2, tid, s_red);
     T lambda = (T)1e-1;
 
     for (int it = 0; it < n_iters; ++it) {
         if (cur_obj < (T)1e-29) break;
-        b_build_normal_eqs(spec, s_fac0, s_fac1, s_facr, x, reg_l2, J, r, H, g, tid);
+        b_build_normal_eqs(spec, s_fac, s_facr, x, reg_l2, J, r, H, g, tid);
 
         bool accepted = false;
         for (int tries = 0; tries < 6; ++tries) {
@@ -420,12 +394,8 @@ __global__ void border_lm_kernel(
                 }
                 __syncthreads();
                 if (s_ok != 0) {
-                    b_eval_csr(spec.s_terms, spec.s_row_ptr, spec.s_col_var, spec.s_col_coef, xtry, s_fac0, tid);
-                    b_eval_csr(spec.s_terms, spec.s_row_ptr, spec.s_col_var, spec.s_col_coef, xtry + spec.n_vars0, s_fac1, tid);
-                    if (spec.r_terms > 0) {
-                        b_eval_csr(spec.r_terms, spec.r_row_ptr, spec.r_col_var, spec.r_col_coef, xtry + 2 * spec.n_vars0, s_facr, tid);
-                    }
-                    T new_obj = b_compute_obj(spec, s_fac0, s_fac1, s_facr, xtry, reg_l2, tid, s_red);
+                    b_eval_all(spec, xtry, s_fac, s_facr, tid);
+                    T new_obj = b_compute_obj(spec, s_fac, s_facr, xtry, reg_l2, tid, s_red);
                     if (new_obj < cur_obj) {
                         for (int i = tid; i < N; i += B_BLOCK) x[i] = xtry[i];
                         __syncthreads();
@@ -439,22 +409,17 @@ __global__ void border_lm_kernel(
             lambda = (lambda * (T)5.0 < (T)1e8) ? (lambda * (T)5.0) : (T)1e8;
         }
         if (!accepted) {
-            b_eval_csr(spec.s_terms, spec.s_row_ptr, spec.s_col_var, spec.s_col_coef, x, s_fac0, tid);
-            b_eval_csr(spec.s_terms, spec.s_row_ptr, spec.s_col_var, spec.s_col_coef, x + spec.n_vars0, s_fac1, tid);
-            if (spec.r_terms > 0) {
-                b_eval_csr(spec.r_terms, spec.r_row_ptr, spec.r_col_var, spec.r_col_coef, x + 2 * spec.n_vars0, s_facr, tid);
-            }
+            b_eval_all(spec, x, s_fac, s_facr, tid);
             if (lambda >= (T)1e7) break;
         }
     }
 
-    if (tid == 0) {
-        T pure = b_compute_obj(spec, s_fac0, s_fac1, s_facr, x, (T)0, 0, s_red);
-        out_res_l2[bid] = sqrt((double)pure);
-    }
+    T pure = b_compute_obj(spec, s_fac, s_facr, x, (T)0, tid, s_red);
+    if (tid == 0) out_res_l2[bid] = sqrt((double)pure);
 }
 
-extern "C" int oct_gpu_border_d1_batch(
+extern "C" int oct_gpu_border_batch(
+    int32_t degree,
     int32_t s_terms,
     int32_t r_terms,
     int32_t n_vars0,
@@ -477,6 +442,7 @@ extern "C" int oct_gpu_border_d1_batch(
     double reg_l2,
     double init_scale,
     uint64_t seed_base,
+    const double* initial,
     double* out_x,
     double* out_res_l2,
     double* out_time_s
@@ -486,10 +452,14 @@ extern "C" int oct_gpu_border_d1_batch(
     CUDA_CHECK_B(cudaEventCreate(&ev1));
     CUDA_CHECK_B(cudaEventRecord(ev0));
 
-    int N = 2 * n_vars0 + n_vars_r;
-    int M2 = 2 * n_eqs;
+    bool complex = degree == -1;
+    if (complex) degree = 1;
+    int N = (degree + 1) * n_vars0 + n_vars_r;
+    int M2 = (degree + 1) * n_eqs;
 
     BorderSpec spec{};
+    spec.degree = degree;
+    spec.complex = complex;
     spec.s_terms = s_terms;
     spec.r_terms = r_terms;
     spec.n_vars0 = n_vars0;
@@ -517,7 +487,7 @@ extern "C" int oct_gpu_border_d1_batch(
     }
 
     // Stage 1 (FP32) chunked to stay well inside 24 GB VRAM
-    int max_chunk = std::min(n_starts, 2048);
+    int max_chunk = initial ? 1 : std::min(n_starts, 2048);
     size_t per_start_f32 = (size_t)(M2 * N + 2 * N * N + 4 * N + M2) * sizeof(float);
     while (max_chunk > 128 && (size_t)max_chunk * per_start_f32 > (size_t)12ULL * 1024 * 1024 * 1024) {
         max_chunk /= 2;
@@ -538,7 +508,7 @@ extern "C" int oct_gpu_border_d1_batch(
     std::vector<float> h_all_x((size_t)n_starts * N);
     std::vector<double> h_all_res(n_starts);
 
-    for (int off = 0; off < n_starts; off += max_chunk) {
+    for (int off = 0; !initial && off < n_starts; off += max_chunk) {
         int cur = std::min(max_chunk, n_starts - off);
         border_lm_kernel<float><<<cur, B_BLOCK>>>(
             spec, cur, s1_iters, (float)box_bound, (float)reg_l2, (float)init_scale,
@@ -558,14 +528,15 @@ extern "C" int oct_gpu_border_d1_batch(
     int K = std::min(n_starts, std::max(1, s2_topk));
     std::vector<int> order(n_starts);
     for (int i = 0; i < n_starts; ++i) order[i] = i;
-    std::partial_sort(order.begin(), order.begin() + K, order.end(), [&](int a, int b) {
+    if (!initial) std::partial_sort(order.begin(), order.begin() + K, order.end(), [&](int a, int b) {
         double ra = std::isfinite(h_all_res[a]) ? h_all_res[a] : 1e30;
         double rb = std::isfinite(h_all_res[b]) ? h_all_res[b] : 1e30;
         return ra < rb;
     });
 
     std::vector<double> h_x64((size_t)K * N);
-    for (int i = 0; i < K; ++i) {
+    if (initial) std::copy(initial, initial + (size_t)K * N, h_x64.begin());
+    else for (int i = 0; i < K; ++i) {
         int src = order[i];
         for (int j = 0; j < N; ++j) h_x64[(size_t)i * N + j] = (double)h_all_x[(size_t)src * N + j];
     }
@@ -605,4 +576,14 @@ extern "C" int oct_gpu_border_d1_batch(
     cudaEventDestroy(ev0);
     cudaEventDestroy(ev1);
     return 0;
+}
+
+extern "C" int oct_gpu_border_d1_batch(
+    int s, int r, int n0, int nr, int m, int sn, int rn, const BorderEqEntry* eq,
+    const int* sr, const int* sv, const float* sc, const int* rr, const int* rv, const float* rc,
+    int starts, int coarse, int topk, int fine, double box, double reg, double scale,
+    uint64_t seed, double* x, double* res, double* seconds
+) {
+    return oct_gpu_border_batch(1, s, r, n0, nr, m, sn, rn, eq, sr, sv, sc, rr, rv, rc,
+                                starts, coarse, topk, fine, box, reg, scale, seed, nullptr, x, res, seconds);
 }

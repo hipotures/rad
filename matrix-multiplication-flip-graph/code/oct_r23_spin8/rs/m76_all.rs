@@ -209,7 +209,7 @@ fn dot(a: &[Fp; 8], b: &[Fp; 8]) -> Fp {
 
 /// The first eight power sums encode the spectrum of the 8x8 normalized
 /// frame operator (and hence the nonzero spectrum of the 24x24 cosine Gram).
-fn gram_power_sums(fac: &[[[Fp; 8]; 3]], mode: usize) -> Vec<Fp> {
+pub(crate) fn gram_power_sums(fac: &[[[Fp; 8]; 3]], mode: usize) -> Vec<Fp> {
     let mut gram = [[Fp::ZERO; 8]; 8];
     for term in fac {
         let v = term[mode];
