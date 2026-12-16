@@ -5,6 +5,7 @@
 mod census;
 mod m76;
 mod mp;
+mod nonmonomial;
 mod oct;
 mod subgroups;
 
@@ -742,6 +743,212 @@ fn cmd_census_r24(
     }
 }
 
+#[cfg(feature = "gpu")]
+fn cmd_nonmonomial_sweep(oct: &OctTables, starts: usize, seed_base: u64, wave_name: &str) {
+    let t_wave = Instant::now();
+    let (groups, r23_ans, r24_ans) = nonmonomial::build_nonmonomial_catalog(oct);
+    println!(
+        "=== Track 2B: Non-Monomial Spin(8) Sweep [wave={}, groups={}, R23={}, R24={}, starts={}] ===",
+        wave_name,
+        groups.len(),
+        r23_ans.len(),
+        r24_ans.len(),
+        starts
+    );
+    for g in &groups {
+        println!(
+            "  Group {:<20} |G|={:2} eqs={:3} | {}",
+            g.name,
+            g.order,
+            g.active_eqs.len(),
+            g.desc
+        );
+    }
+
+    // --- Part 1: R = 23 Non-Monomial Sweep (with anti-swamp continuation) ---
+    let mut r23_log = fs::File::create(format!(
+        "runs/20261216-octonion-m76-census-border/results/nonmonomial_r23_{}.jsonl",
+        wave_name
+    ))
+    .unwrap();
+    let mut total_starts = 0usize;
+    let mut total_gpu_s = 0.0f64;
+
+    println!("\n--- Part 1: Non-Monomial R=23 Sweep ({} ansatze) ---", r23_ans.len());
+    for (idx, ans) in r23_ans.iter().enumerate() {
+        let seed = seed_base + (idx as u64) * 50_000;
+        let res = run_gpu_batch(ans, oct, starts, 240, 128, 300, 12.0, 1e-5, 0.7, seed);
+        total_starts += starts;
+        total_gpu_s += res.gpu_time_s;
+
+        let (verdict, alpha, _pts) = if res.best_res_linf < 1e-9 && res.best_max_tn < 25.0 {
+            ("EXACT_BOUNDED_HIT".to_string(), 0.0, Vec::new())
+        } else if res.best_res_l2 < 1e-2 {
+            run_anti_swamp_continuation(ans, oct, seed + 25_000)
+        } else {
+            ("POSITIVE_FLOOR".to_string(), 0.0, Vec::new())
+        };
+        println!(
+            "  [{:2}/{}] {:<34} eqs={:3} vars={:3} dim={:+4} l2={:.3e} linf={:.3e} tn={:6.2} alpha={:.2} -> {} ({:.1}s)",
+            idx + 1,
+            r23_ans.len(),
+            ans.name,
+            ans.active_eqs.len(),
+            ans.n_vars,
+            ans.expected_dim,
+            res.best_res_l2,
+            res.best_res_linf,
+            res.best_max_tn,
+            alpha,
+            verdict,
+            res.gpu_time_s
+        );
+        writeln!(
+            r23_log,
+            "{{\"name\":\"{}\",\"group\":\"{}\",\"order\":{},\"eqs\":{},\"vars\":{},\"dim\":{},\"starts\":{},\"res_l2\":{:.6e},\"res_linf\":{:.6e},\"max_tn\":{:.4},\"alpha\":{:.3},\"verdict\":\"{}\",\"gpu_s\":{:.2}}}",
+            ans.name,
+            ans.group_name,
+            ans.group_order,
+            ans.active_eqs.len(),
+            ans.n_vars,
+            ans.expected_dim,
+            starts,
+            res.best_res_l2,
+            res.best_res_linf,
+            res.best_max_tn,
+            alpha,
+            verdict,
+            res.gpu_time_s
+        )
+        .unwrap();
+    }
+
+    // --- Part 2: R = 24 Non-Monomial Stratum Scan (feeding census + gold-mining!) ---
+    println!("\n--- Part 2: Non-Monomial R=24 Stratum Scan ({} ansatze) ---", r24_ans.len());
+    let mut all_hits = Vec::new();
+    let mut total_cpu_wall_s = 0.0f64;
+    let mut total_cpu_work_s = 0.0f64;
+    let mut r24_log = fs::File::create(format!(
+        "runs/20261216-octonion-m76-census-border/results/nonmonomial_r24_{}.jsonl",
+        wave_name
+    ))
+    .unwrap();
+
+    for (idx, ans) in r24_ans.iter().enumerate() {
+        let (chunk_sz, n_chunks, s1, topk, s2) = if ans.group_order <= 2 {
+            (2048usize, (starts / 2048).max(1), 240, 256, 320)
+        } else {
+            (4096usize, ((starts * 2) / 4096).max(1), 320, 384, 520)
+        };
+        let mut ans_hits = Vec::new();
+        let mut ans_gpu_s = 0.0f64;
+        let mut best_l2 = f64::INFINITY;
+        let mut best_linf = f64::INFINITY;
+        let mut best_tn = f64::INFINITY;
+        for ch in 0..n_chunks {
+            let seed = seed_base + 500_000 + (idx as u64) * 50_000 + (ch as u64) * 10_000;
+            let init_scale = if ch % 2 == 0 { 0.7 } else { 1.05 };
+            let (surv, gs) = run_gpu_batch_survivors(
+                ans, chunk_sz, s1, topk, s2, 12.0, 1e-5, init_scale, seed,
+            );
+            total_starts += chunk_sz;
+            total_gpu_s += gs;
+            ans_gpu_s += gs;
+            for xi in &surv {
+                if xi.iter().all(|v| v.is_finite()) {
+                    let (l2, linf, tn) = ans.full_512_metrics(xi, oct);
+                    if l2 < best_l2 {
+                        best_l2 = l2;
+                        best_linf = linf;
+                        best_tn = tn;
+                    }
+                }
+            }
+            let (mut hits, cw, cwork) = census::analyze_candidates_parallel(ans, oct, &surv);
+            total_cpu_wall_s += cw;
+            total_cpu_work_s += cwork;
+            ans_hits.append(&mut hits);
+        }
+        let n_h = ans_hits.len();
+        let best_kern = ans_hits.iter().map(|h| h.kern).min().unwrap_or(0);
+        println!(
+            "  [{:2}/{}] {:<34} |G|={:2} eqs={:3} vars={:3} dim={:+4} starts={:5} hits={:4} best_linf={:.2e} tn={:5.2} min_kern={:3} ({:.1}s)",
+            idx + 1,
+            r24_ans.len(),
+            ans.name,
+            ans.group_order,
+            ans.active_eqs.len(),
+            ans.n_vars,
+            ans.expected_dim,
+            chunk_sz * n_chunks,
+            n_h,
+            best_linf,
+            best_tn,
+            best_kern,
+            ans_gpu_s
+        );
+        writeln!(
+            r24_log,
+            "{{\"name\":\"{}\",\"group\":\"{}\",\"order\":{},\"eqs\":{},\"vars\":{},\"dim\":{},\"starts\":{},\"hits\":{},\"best_l2\":{:.6e},\"best_linf\":{:.6e},\"best_tn\":{:.4},\"min_kern\":{},\"gpu_s\":{:.2}}}",
+            ans.name,
+            ans.group_name,
+            ans.group_order,
+            ans.active_eqs.len(),
+            ans.n_vars,
+            ans.expected_dim,
+            chunk_sz * n_chunks,
+            n_h,
+            best_l2,
+            best_linf,
+            best_tn,
+            best_kern,
+            ans_gpu_s
+        )
+        .unwrap();
+        all_hits.append(&mut ans_hits);
+    }
+
+    // Cluster R=24 non-monomial hits against known M_76a / M_76b
+    let (_g0, _c0, _r0, b24) = build_all_catalog(oct);
+    let mut known_rigid: Vec<(&str, census::F64Fingerprint)> = Vec::new();
+    if let Some(a1) = b24.iter().find(|a| a.name == "V4_N1_S123_R24_6xfree_o4") {
+        let x1 = m76::load_hit_x_from_json(
+            "runs/20261216-octonion-r23-spin8-sweep/results/V4_N1_S123_R24_6xfree_o4_hit.json",
+        );
+        known_rigid.push(("M_76a", census::compute_fingerprint_f64(&a1.eval_factors(&x1))));
+    }
+    if let Some(a2) = b24.iter().find(|a| a.name == "V4_N1_P2_R24_6xfree_o4") {
+        let x2 = m76::load_hit_x_from_json(
+            "runs/20261216-octonion-r23-spin8-sweep/results/V4_N1_P2_R24_6xfree_o4_hit.json",
+        );
+        known_rigid.push(("M_76b", census::compute_fingerprint_f64(&a2.eval_factors(&x2))));
+    }
+    let clusters = census::cluster_hits(&all_hits, &known_rigid);
+    let wall_s = t_wave.elapsed().as_secs_f64();
+    census::save_census_wave_outputs(
+        wave_name,
+        "nonmonomial_r23_r24",
+        total_starts,
+        all_hits.len(),
+        total_gpu_s,
+        total_cpu_wall_s,
+        total_cpu_work_s,
+        wall_s,
+        &clusters,
+        &all_hits,
+    );
+    println!(
+        "\n=== Track 2B Non-Monomial Wave {} Complete: {} starts, {} R24 hits, {} components | gpu={:.1}s wall={:.1}s ===",
+        wave_name, total_starts, all_hits.len(), clusters.len(), total_gpu_s, wall_s
+    );
+    for c in &clusters {
+        println!(
+            "  {:<16} | J_rk={:3} kern={:2} mod={:+3} hits={:4} linf={:.2e} min_tn={:.3} ({})",
+            c.id, c.j_rk, c.kern, c.moduli, c.count, c.best_linf, c.min_max_tn, c.sample_ansatz
+        );
+    }
+}
+
 fn cmd_m76_analyze(oct: &OctTables) {
     let (_groups, _cal, _r23, b24) = build_all_catalog(oct);
     let ans_s123 = b24
@@ -764,6 +971,13 @@ fn main() {
     let oct = build_oct_tables();
     match args[1].as_str() {
         "enumerate-subgroups" => cmd_enumerate(&oct),
+        #[cfg(feature = "gpu")]
+        "nonmonomial-sweep" => {
+            let starts = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(4096);
+            let seed = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(340_000);
+            let wave = args.get(4).map(|s| s.as_str()).unwrap_or("wave03_nonmonomial");
+            cmd_nonmonomial_sweep(&oct, starts, seed, wave);
+        }
         "m76-analyze" => cmd_m76_analyze(&oct),
         #[cfg(feature = "gpu")]
         "census-r24" => {
