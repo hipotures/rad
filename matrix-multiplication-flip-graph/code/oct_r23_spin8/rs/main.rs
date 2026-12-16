@@ -2,6 +2,7 @@
 //! sweep, calibration (M_89 / M_77), anti-swamp norm-capped continuation, and
 //! Branch-B Rank-24 stratum scan.
 
+mod census;
 mod m76;
 mod mp;
 mod oct;
@@ -530,6 +531,217 @@ fn cmd_scan_r24(oct: &OctTables, n_starts: usize) {
     );
 }
 
+#[cfg(feature = "gpu")]
+fn run_gpu_batch_survivors(
+    ans: &Ansatz,
+    n_starts: usize,
+    s1_iters: usize,
+    s2_topk: usize,
+    s2_iters: usize,
+    box_bound: f64,
+    reg_l2: f64,
+    init_scale: f64,
+    seed_base: u64,
+) -> (Vec<Vec<f64>>, f64) {
+    let csr = ans.to_csr();
+    let k = n_starts.min(s2_topk.max(1));
+    let mut out_x = vec![0.0f64; k * ans.n_vars];
+    let mut out_res = vec![0.0f64; k];
+    let mut out_tn = vec![0.0f64; k];
+    let mut gpu_time_s = 0.0f64;
+
+    let rc = unsafe {
+        oct_gpu_lm_batch(
+            ans.rank as i32,
+            ans.n_vars as i32,
+            ans.active_eqs.len() as i32,
+            csr.col_var.len() as i32,
+            csr.eqs.as_ptr(),
+            csr.row_ptr.as_ptr(),
+            csr.col_var.as_ptr(),
+            csr.col_coef.as_ptr(),
+            n_starts as i32,
+            s1_iters as i32,
+            k as i32,
+            s2_iters as i32,
+            box_bound,
+            reg_l2,
+            init_scale,
+            seed_base,
+            out_x.as_mut_ptr(),
+            out_res.as_mut_ptr(),
+            out_tn.as_mut_ptr(),
+            &mut gpu_time_s as *mut f64,
+        )
+    };
+    assert_eq!(rc, 0, "CUDA oct_gpu_lm_batch failed on {}", ans.name);
+    let mut surv = Vec::with_capacity(k);
+    for i in 0..k {
+        surv.push(out_x[i * ans.n_vars..(i + 1) * ans.n_vars].to_vec());
+    }
+    (surv, gpu_time_s)
+}
+
+#[cfg(feature = "gpu")]
+fn cmd_census_r24(
+    oct: &OctTables,
+    mode: &str,
+    starts_arg: usize,
+    seed_base: u64,
+    wave_name: &str,
+    box_bound: f64,
+) {
+    let t_wave = Instant::now();
+    let (groups, _cal, _r23, b24) = build_all_catalog(oct);
+
+    // Build known rigid reference fingerprints (M_76a and M_76b)
+    let mut known_rigid: Vec<(&str, census::F64Fingerprint)> = Vec::new();
+    if let Some(a1) = b24.iter().find(|a| a.name == "V4_N1_S123_R24_6xfree_o4") {
+        let x1 = m76::load_hit_x_from_json(
+            "runs/20261216-octonion-r23-spin8-sweep/results/V4_N1_S123_R24_6xfree_o4_hit.json",
+        );
+        known_rigid.push(("M_76a", census::compute_fingerprint_f64(&a1.eval_factors(&x1))));
+    }
+    if let Some(a2) = b24.iter().find(|a| a.name == "V4_N1_P2_R24_6xfree_o4") {
+        let x2 = m76::load_hit_x_from_json(
+            "runs/20261216-octonion-r23-spin8-sweep/results/V4_N1_P2_R24_6xfree_o4_hit.json",
+        );
+        known_rigid.push(("M_76b", census::compute_fingerprint_f64(&a2.eval_factors(&x2))));
+    }
+
+    // Select ansatze for this wave
+    let mut targets: Vec<Ansatz> = Vec::new();
+    if mode == "weak" {
+        for g in &groups {
+            if g.order == 2 || g.order == 3 || g.order == 4 {
+                let mut a24 = enumerate_partitions_for_rank(g, 24, 2);
+                if let Some(pure) = a24.iter().position(|a| !a.partition_str.contains('+')) {
+                    targets.push(a24.remove(pure));
+                } else if !a24.is_empty() {
+                    targets.push(a24.remove(0));
+                }
+            }
+        }
+    } else if mode == "unconstrained" {
+        targets.push(Ansatz::build_unconstrained(24, oct));
+    } else {
+        eprintln!("Unknown census mode: {} (use weak or unconstrained)", mode);
+        std::process::exit(2);
+    }
+
+    println!(
+        "=== Track 2A R=24 Component Census [wave={}, mode={}, targets={}, starts_arg={}, box={:.1}, seed={}] ===",
+        wave_name,
+        mode,
+        targets.len(),
+        starts_arg,
+        box_bound,
+        seed_base
+    );
+
+    let mut all_hits = Vec::new();
+    let mut total_starts = 0usize;
+    let mut total_gpu_s = 0.0f64;
+    let mut total_cpu_wall_s = 0.0f64;
+    let mut total_cpu_work_s = 0.0f64;
+
+    for (ti, ans) in targets.iter().enumerate() {
+        let (chunk_sz, n_chunks, s1, topk, s2) = if mode == "unconstrained" {
+            let cs = 2048usize;
+            let nc = (starts_arg + cs - 1) / cs;
+            (cs, nc, 260, 256, 300)
+        } else if ans.group_order == 2 {
+            let cs = 2048usize;
+            let nc = (starts_arg + cs - 1) / cs;
+            (cs, nc, 240, 256, 320)
+        } else {
+            // order 3 or 4: very fast on RTX 4090!
+            let cs = 4096usize;
+            let nc = ((starts_arg * 2) + cs - 1) / cs;
+            (cs, nc, 300, 384, 500)
+        };
+
+        let mut ans_hits = 0usize;
+        let mut ans_gpu_s = 0.0f64;
+        for ch in 0..n_chunks {
+            let seed = seed_base + (ti as u64) * 100_000 + (ch as u64) * 10_000;
+            let init_scale = if ch % 2 == 0 { 0.7 } else { 1.05 };
+            let (surv, gs) = run_gpu_batch_survivors(
+                ans,
+                chunk_sz,
+                s1,
+                topk,
+                s2,
+                box_bound,
+                1e-5,
+                init_scale,
+                seed,
+            );
+            total_starts += chunk_sz;
+            total_gpu_s += gs;
+            ans_gpu_s += gs;
+
+            let (mut hits, cw, cwork) = census::analyze_candidates_parallel(ans, oct, &surv);
+            total_cpu_wall_s += cw;
+            total_cpu_work_s += cwork;
+            ans_hits += hits.len();
+            all_hits.append(&mut hits);
+        }
+        println!(
+            "  [{:2}/{}] {:<32} starts={:5} hits={:4} gpu={:6.1}s",
+            ti + 1,
+            targets.len(),
+            ans.name,
+            chunk_sz * n_chunks,
+            ans_hits,
+            ans_gpu_s
+        );
+    }
+
+    let mut clusters = census::cluster_hits(&all_hits, &known_rigid);
+    let mut ans_map = std::collections::BTreeMap::new();
+    for a in &targets {
+        ans_map.insert(a.name.clone(), a);
+    }
+    census::gold_mine_rigid_clusters(&mut clusters, &ans_map, oct);
+
+    let wall_s = t_wave.elapsed().as_secs_f64();
+    census::save_census_wave_outputs(
+        wave_name,
+        mode,
+        total_starts,
+        all_hits.len(),
+        total_gpu_s,
+        total_cpu_wall_s,
+        total_cpu_work_s,
+        wall_s,
+        &clusters,
+        &all_hits,
+    );
+
+    println!(
+        "\n=== Census Wave {} Complete: {} starts, {} exact bounded hits, {} distinct components | gpu={:.1}s cpu_par={:.2}x wall={:.1}s ===",
+        wave_name,
+        total_starts,
+        all_hits.len(),
+        clusters.len(),
+        total_gpu_s,
+        if total_cpu_wall_s > 1e-6 { total_cpu_work_s / total_cpu_wall_s } else { 1.0 },
+        wall_s
+    );
+    println!(
+        "{:<16} | {:>4} | {:>4} | {:>4} | {:>5} | {:>10} | {:>7} | {:<28}",
+        "Component", "J_rk", "Kern", "Mod", "Hits", "Best Linf", "Min TN", "Sample Ansatz"
+    );
+    println!("{}", "-".repeat(95));
+    for c in &clusters {
+        println!(
+            "{:<16} | {:>4} | {:>4} | {:>+4} | {:>5} | {:>10.2e} | {:>7.3} | {:<28}",
+            c.id, c.j_rk, c.kern, c.moduli, c.count, c.best_linf, c.min_max_tn, c.sample_ansatz
+        );
+    }
+}
+
 fn cmd_m76_analyze(oct: &OctTables) {
     let (_groups, _cal, _r23, b24) = build_all_catalog(oct);
     let ans_s123 = b24
@@ -553,6 +765,15 @@ fn main() {
     match args[1].as_str() {
         "enumerate-subgroups" => cmd_enumerate(&oct),
         "m76-analyze" => cmd_m76_analyze(&oct),
+        #[cfg(feature = "gpu")]
+        "census-r24" => {
+            let mode = args.get(2).map(|s| s.as_str()).unwrap_or("weak");
+            let starts = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(2048);
+            let seed = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(310_000);
+            let wave = args.get(5).map(|s| s.as_str()).unwrap_or("wave01");
+            let box_b = args.get(6).and_then(|s| s.parse().ok()).unwrap_or(10.0);
+            cmd_census_r24(&oct, mode, starts, seed, wave, box_b);
+        }
         #[cfg(feature = "gpu")]
         "calibrate" => cmd_calibrate(&oct),
         #[cfg(feature = "gpu")]
