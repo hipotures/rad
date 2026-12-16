@@ -22,4 +22,5 @@
   Review the completed waves.jsonl in a fresh session.
 
 
-- Completed wave 2. See the run report for compute and arithmetic results.
+
+- Completed wave 3. See the run report for compute and arithmetic results.
