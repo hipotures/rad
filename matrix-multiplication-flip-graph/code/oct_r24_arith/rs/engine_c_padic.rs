@@ -557,7 +557,7 @@ pub fn run_engine_c_wave(ctx: &OctCtx, cfg: &EngineCConfig) {
 }
 
 /// Linear p-adic Hensel lift from mod p to mod p^target_k using BigInt arithmetic.
-fn hensel_lift_d8(
+pub(crate) fn hensel_lift_d8(
     p: i32,
     inv: &[i32],
     mp_i64: &[[i64; 8]; 64],

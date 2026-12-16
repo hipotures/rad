@@ -27,3 +27,27 @@ The harvest output path must be fresh. Compare the rank histogram and
 residual thresholds against `results/phase0-harvest.json`. CPU time
 depends on the machine. Intermediate real factor tables are
 regenerable from the listed seeds.
+
+## Algebraic follow-up and sustained waves
+
+```bash
+record=runs/20261216-octonion-r24-m89-deep-campaign/results/octonion_r24_d8_Z1_6_D24.txt
+RAYON_NUM_THREADS=2 "$bin" match-m89-bases "$record" "$scratch/phase0-d16.jsonl"
+mkdir -p "$scratch/m89-lift-candidates"
+RAYON_NUM_THREADS=2 "$bin" audit-m89-local "$record" 16 222000 "$scratch/m89-lift-candidates"
+```
+
+The latter checks the explicit 512-entry mod-3 solution and all 27
+D16 kernel choices at the first Hensel step. For a scaled-down dry
+run of the current sustained worker, use a unique output file and the
+saved or regenerated point pool.
+
+```bash
+"$bin" wave-m87 smoke "$scratch/reproduced-harvest.jsonl" "$scratch" 223000 15
+```
+
+The publishing supervisor is `code/oct_r24_arith/campaign-m87.sh`.
+It runs the first wave as a 24-step calibration of the quotient
+walker and uses longer trajectories and the symmetric-frame solver
+in later waves. It requires a working authenticated GitHub CLI and
+push access to the repository's main branch.

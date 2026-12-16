@@ -10,3 +10,8 @@
   points on the three mode-swap models, at 15.10/16 parallelism.
 - Current certified record is Z[1/6], D=24, max_abs=8, nnz=338.
 - Run artifacts are in runs/20261216-octonion-r24-m87-and-mod3/.
+
+- Split-preserving signed-monomial maps connect all 122 bases to #30.
+  A different D8 completion verifies 512/512 modulo 3 on base #30.
+  Its 27 D16 kernel choices fail the first Hensel step to modulo 9.
+- Sustained 16-core M87 wave 01 is running.

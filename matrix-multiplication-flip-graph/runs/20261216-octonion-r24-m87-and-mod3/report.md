@@ -78,3 +78,82 @@ The [mod-3 summary](results/mod3-summary.json) records the certificate
 and [harvest summary](results/phase0-harvest.json) records group metrics.
 The exact audit and its historical input are under
 [`evidence/phase0`](evidence/phase0/). See [reproduction](reproduce.md).
+
+## Split-preserving equivalence and good reduction on M89
+
+An exhaustive signed-monomial stabilizer enumeration found 344,064
+triples. The support equation is `c = a xor b`. It forces the three
+permutations to use the same invertible linear map of `F_2^3` followed
+by translations whose offsets sum to zero. The signs solve 64 binary
+linear equations. Each compatible permutation triple has 32 sign
+assignments. Two global sign choices only negate whole modes and
+can be omitted when comparing the projective input factors.
+
+Every archived base matches an image of base #30 under a triple that
+preserves the slice set `{5,6,7}` and conjugates the first two Moufang
+operators by the same sign. The transformed D24 schemes verify exactly.
+This recovers D24 completions and transfers the term Gram obstruction
+for all 11 historically highlighted base IDs and all 122 archived
+bases. The regenerated completions are signed-monomial images. The
+historical run did not retain the 10 other original D24 hit tables.
+[All transformation witnesses](evidence/phase0/m89-monomial-witnesses.json.gz)
+and the [summary](results/m89-monomial-summary.json) identify the
+images.
+
+There is **a different solution over F_3** to the reduced equations on base #30. The D8 slices commute with the complex
+structures given by left and right multiplication by `e1` in the
+sense `L M = M R`. Since `i^2 = -1` is irreducible over `F_3`,
+their matrices compress to 4 × 4 over `F_9 = F_3[i]`. The D16 columns
+give a 2,187-element translation space. The search chooses an invertible
+residual matrix `A` in a projective slice direction and tests two
+independent directions for `B,C`. It checks that `A^(-1)B` and
+`A^(-1)C` commute and each satisfies `X^3 = X`. The latter polynomial
+has distinct roots in `F_3`, so their simultaneous eigenbasis gives
+four D8 Moufang pairs and their slice weights. The Rust verifier checks
+all 512 original coefficients modulo 3 after expanding those pairs.
+Split-preserving equivalence transports the modular solution to all
+122 archived bases. This directly rules out a blanket inconsistency
+of their completion equations modulo 3.
+
+For the saved D8 modular factors, none of the 27 independent choices
+along the D16 right kernel on slices 5, 6, and 7 lifts to mod 9. Each
+failed the first linear Hensel equation. This result applies to those
+D8 residues and leaves open other mod-3 completions. The
+[modular solution and lift data](results/m89-local-mod3.json) use
+`a + 3b` to encode `a + bi` in `F_9`.
+
+## Arithmetic engines
+
+The field sieve eliminates the output factor independently in the
+two exact symmetry blocks. The ternary elimination packs the two
+nonzero digits into bit masks. The rational and field parameterization
+for the symmetric slice writes `U V^T = S/2 + K`, with `K` skew
+and `S` the target symmetric slice. For full-row-rank `U`, an
+eight-column frame solves eight rows of `V^T` from the other four
+rows and the 28 free skew entries. Every such start satisfies the
+symmetric slice by construction before testing the alternating
+completion. The wave records ranks and consistency separately.
+
+The tangent walker orthogonalizes the reduced Jacobian rows and
+subtracts the independent orbit-scaling and triality directions.
+Its measured quotient dimension must equal 11 before any move.
+Newton corrects the reduced residual after a projected lattice step.
+The reported bound 15 applies to the product of the three Euclidean
+factor norms. The census convention takes the cube root of this
+product. For example, the phase-0 minimum RHO product 8.4467
+corresponds to approximately 2.037 in the census convention.
+
+At the 188-of-288 snap gate, progressive pinning fixes rational
+coordinates and reduces the corrector to the remaining variables.
+A double-double refinement uses compensated residual evaluation
+and floating-point Jacobian corrections. Two-dimensional Gauss
+lattice reduction reconstructs individual bounded rationals before
+the exact whole-tensor check. A compatible field seed can enter
+Hensel lifting to 3^28, 5^24, or 7^20 with independent kernel restarts.
+Route eligibility and results are recorded per wave.
+
+For all-free `C2_RHO` terms, the integer parity test excludes
+2-integral factors in this ansatz. In the exact coordinates the
+symmetric target is the identity matrix and every orbit contributes
+`uv^T + vu^T` on that slice. Its diagonal is twice the diagonal
+of the first term. Fixed terms could remove this specific obstruction.

@@ -1,3 +1,5 @@
+pub mod m89_local;
+pub mod m89_monomial;
 pub mod m87;
 pub mod m89_audit;
 pub mod d8_complete;

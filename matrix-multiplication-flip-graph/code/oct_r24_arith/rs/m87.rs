@@ -1,3 +1,8 @@
+mod arithmetic;
+pub mod planes;
+mod precision;
+mod tangent;
+pub mod wave;
 use crate::{cd_mul, inv_mat, mm, OctCtx, Q};
 use rayon::prelude::*;
 use serde_json::{json, Value};
@@ -328,12 +333,40 @@ impl Solver {
         iterations: usize,
         penalty: f64,
     ) -> bool {
+        self.correct_with_pins(model, x, iterations, penalty, &[])
+    }
+
+    fn correct_pinned(
+        &mut self,
+        model: &Model,
+        x: &mut [f64; NV],
+        pinned: &[usize],
+        iterations: usize,
+    ) -> bool {
+        self.correct_with_pins(model, x, iterations, 0.0, pinned)
+    }
+
+    fn correct_with_pins(
+        &mut self,
+        model: &Model,
+        x: &mut [f64; NV],
+        iterations: usize,
+        penalty: f64,
+        pinned: &[usize],
+    ) -> bool {
         let mut damping = 0.1;
         let mut rhs = vec![0.0; self.residual.len()];
         for _ in 0..iterations {
             model.evaluate(x, &mut self.residual, Some(&mut self.j));
             if infinity(&self.residual) < 1.5e-15 {
                 return true;
+            }
+            if !pinned.is_empty() {
+                for row in self.j.chunks_exact_mut(NV) {
+                    for &coordinate in pinned {
+                        row[coordinate] = 0.0;
+                    }
+                }
             }
             let loss = squared(&self.residual) + penalty * squared(x);
             gram(&self.j, self.residual.len(), NV, &mut self.g);

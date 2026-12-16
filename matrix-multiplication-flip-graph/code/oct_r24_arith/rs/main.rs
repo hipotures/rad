@@ -12,6 +12,10 @@ fn usage() {
            construct [--p P] [--q Q] [--t T] [--sgn-x S] [--rot R] [--prio-den] [--balance] [--out FILE]\n\
            verify-oct FILE [FILE...]\n\
            audit-m89\n\
+           audit-m89-mod3 RECORD HARVEST\n\
+           match-m89-bases RECORD HARVEST\n\
+           harvest-m87 OUTPUT SEED ATTEMPTS ITERATIONS\n\
+           wave-m87 WAVE POINTS SCRATCH SEED SECONDS\n\
            sweep-pqt [--max-h H] [--rot R] [--off-locus] [--out FILE]\n\
            optimize-gauge FILE [--out FILE]\n\
            probe-moduli\n\
@@ -548,6 +552,24 @@ fn main() {
         std::process::exit(2);
     }
     match args[1].as_str() {
+        "audit-m87-planes" => {
+            assert_eq!(args.len(), 4, "audit-m87-planes SEED ATTEMPTS");
+            println!("{}", oct_r24_arith::m87::planes::audit(&OctCtx::new(), args[3].parse().unwrap(),args[2].parse().unwrap()));
+        }
+        "audit-m89-local" => {
+            assert!([3,6].contains(&args.len()), "audit-m89-local RECORD [ATTEMPTS SEED SCRATCH]");
+            let lifting = (args.len() == 6).then(|| (args[3].parse().unwrap(),args[4].parse().unwrap(),std::path::Path::new(&args[5])));
+            println!("{}", oct_r24_arith::m89_local::audit(&OctCtx::new(), &args[2], lifting));
+        }
+        "match-m89-bases" => {
+            assert_eq!(args.len(), 4, "match-m89-bases RECORD HARVEST");
+            println!("{}", oct_r24_arith::m89_monomial::search(&OctCtx::new(), &args[2], &args[3]));
+        }
+        "wave-m87" => {
+            assert_eq!(args.len(), 7, "wave-m87 WAVE POINTS SCRATCH SEED SECONDS");
+            rayon::ThreadPoolBuilder::new().num_threads(16).build_global().unwrap();
+            println!("{}", oct_r24_arith::m87::wave::run(&OctCtx::new(), &args[2], &args[3], std::path::Path::new(&args[4]), args[5].parse().unwrap(), args[6].parse().unwrap()));
+        }
         "harvest-m87" => {
             assert_eq!(args.len(), 6, "harvest-m87 OUTPUT SEED ATTEMPTS ITERATIONS");
             rayon::ThreadPoolBuilder::new().num_threads(16).build_global().unwrap();
