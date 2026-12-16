@@ -636,6 +636,81 @@ fn main() {
             let ctx = OctCtx::new();
             phase0_conics::run_phase0_conics(&ctx);
         }
+        "engine-a" => {
+            let mut cfg = engine_a_sieve::EngineAConfig {
+                wave_name: "waveA".to_string(),
+                alphabet_max: 2,
+                time_limit_sec: 30.0,
+                seed_base: 210000,
+                out_dir: "runs/20261216-octonion-r24-m89-deep-campaign".to_string(),
+                waves_jsonl: "runs/20261216-octonion-r24-m89-deep-campaign/waves.jsonl".to_string(),
+            };
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--wave" => { cfg.wave_name = args[i + 1].clone(); i += 2; }
+                    "--alpha" => { cfg.alphabet_max = args[i + 1].parse().unwrap(); i += 2; }
+                    "--secs" => { cfg.time_limit_sec = args[i + 1].parse().unwrap(); i += 2; }
+                    "--seed" => { cfg.seed_base = args[i + 1].parse().unwrap(); i += 2; }
+                    "--no-log" => { cfg.waves_jsonl.clear(); i += 1; }
+                    other => { eprintln!("Unknown arg: {}", other); std::process::exit(2); }
+                }
+            }
+            let ctx = OctCtx::new();
+            engine_a_sieve::run_engine_a_wave(&ctx, &cfg);
+        }
+        "engine-b" => {
+            let mut cfg = engine_b_manifold::EngineBConfig {
+                wave_name: "waveB".to_string(),
+                target_ring: 2,
+                num_trajs: 256,
+                steps_per_traj: 300,
+                seed_base: 220000,
+                time_limit_sec: 30.0,
+                out_dir: "runs/20261216-octonion-r24-m89-deep-campaign".to_string(),
+                waves_jsonl: "runs/20261216-octonion-r24-m89-deep-campaign/waves.jsonl".to_string(),
+            };
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--wave" => { cfg.wave_name = args[i + 1].clone(); i += 2; }
+                    "--target" => { cfg.target_ring = args[i + 1].parse().unwrap(); i += 2; }
+                    "--trajs" => { cfg.num_trajs = args[i + 1].parse().unwrap(); i += 2; }
+                    "--steps" => { cfg.steps_per_traj = args[i + 1].parse().unwrap(); i += 2; }
+                    "--secs" => { cfg.time_limit_sec = args[i + 1].parse().unwrap(); i += 2; }
+                    "--seed" => { cfg.seed_base = args[i + 1].parse().unwrap(); i += 2; }
+                    "--no-log" => { cfg.waves_jsonl.clear(); i += 1; }
+                    other => { eprintln!("Unknown arg: {}", other); std::process::exit(2); }
+                }
+            }
+            let ctx = OctCtx::new();
+            engine_b_manifold::run_engine_b_wave(&ctx, &cfg);
+        }
+        "engine-c" => {
+            let mut cfg = engine_c_padic::EngineCConfig {
+                wave_name: "waveC".to_string(),
+                prime: 5,
+                d16_path: "runs/20261202T2253Z-octonion-r24-2groups-and-grassmannian/results/grass_d16_m2.txt".to_string(),
+                time_limit_sec: 30.0,
+                seed_base: 230000,
+                out_dir: "runs/20261216-octonion-r24-m89-deep-campaign".to_string(),
+                waves_jsonl: "runs/20261216-octonion-r24-m89-deep-campaign/waves.jsonl".to_string(),
+            };
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--wave" => { cfg.wave_name = args[i + 1].clone(); i += 2; }
+                    "--prime" => { cfg.prime = args[i + 1].parse().unwrap(); i += 2; }
+                    "--d16" => { cfg.d16_path = args[i + 1].clone(); i += 2; }
+                    "--secs" => { cfg.time_limit_sec = args[i + 1].parse().unwrap(); i += 2; }
+                    "--seed" => { cfg.seed_base = args[i + 1].parse().unwrap(); i += 2; }
+                    "--no-log" => { cfg.waves_jsonl.clear(); i += 1; }
+                    other => { eprintln!("Unknown arg: {}", other); std::process::exit(2); }
+                }
+            }
+            let ctx = OctCtx::new();
+            engine_c_padic::run_engine_c_wave(&ctx, &cfg);
+        }
         _ => {
             usage();
             std::process::exit(2);

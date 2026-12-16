@@ -1,4 +1,7 @@
 pub mod d8_complete;
+pub mod engine_a_sieve;
+pub mod engine_b_manifold;
+pub mod engine_c_padic;
 pub mod grass_conic;
 pub mod grass_crack;
 pub mod lean_gen;
