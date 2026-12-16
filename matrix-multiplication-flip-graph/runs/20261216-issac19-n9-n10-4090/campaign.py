@@ -21,6 +21,7 @@ STORE = TOPIC / "runs/20261129T1003Z-structured-formats-n6/results"
 STATUS = TOPIC / "collab/STATUS_ISSAC_4090.md"
 CONFIG = json.loads((RUN / "protocol.json").read_text())
 FAMILIES = CONFIG["families"]
+TELEMETRY_CASES = (("ul", 9), ("ul", 10))
 WIDTH_CASES = (("ug", 9), ("ug", 10), ("ss", 9), ("sg", 10), ("ww", 10))
 sys.path.insert(0, str(TOPIC / "catalog"))
 from verify import verify_scheme  # noqa: E402
@@ -166,7 +167,7 @@ class LineReader:
 
 
 def search(fmm, publisher, family, n, ring, start, exact, directory, seed, seconds,
-           *, smoke=False, cap=None, terminal=False, allow_timeout=False):
+           *, smoke=False, cap=None, allow_timeout=False):
     started = time.monotonic()
     directory.mkdir()
     source = search_input(fmm, family, n, start[0], ring, directory)
@@ -198,9 +199,24 @@ def search(fmm, publisher, family, n, ring, start, exact, directory, seed, secon
     reader = LineReader(trace)
     lifts = LineReader(output / "lift.jsonl")
     metrics = dict(format=f"{family}{n}", ring=ring, start_rank=start[1]["rank"],
-                   best_rank=start[1]["rank"], rank=exact, launches=None, flips=None,
-                   lift_tested=0 if ring == "F3" else None)
+                   best_rank=start[1]["rank"], rank=exact, **publisher.totals,
+                   phase=("rational_screen" if ring == "F3" else "zt_fallback"),
+                   flips_per_s=None, since_improve_s=0.0)
     publisher.sample("running", metrics)
+    worker_start = time.monotonic()
+    last_improvement = worker_start
+
+    def observe():
+        nonlocal last_improvement
+        for row in reader.rows():
+            if row["k"] == "d" and row["r"] < metrics["best_rank"]:
+                metrics["best_rank"] = row["r"]
+                last_improvement = worker_start + row["t"]
+        if ring == "F3":
+            for row in lifts.rows():
+                metrics["lift_tested"] += 1
+                metrics["lift_ok"] += int(row["lifted"])
+        metrics["since_improve_s"] = round(max(0.0, time.monotonic() - last_improvement), 3)
     cadence = 5 if smoke else CONFIG["telemetry_seconds"]
     next_sample = started + cadence
     watchdog = started + seconds + (8 if smoke else (-20 if allow_timeout else -1))
@@ -220,12 +236,7 @@ def search(fmm, publisher, family, n, ring, start, exact, directory, seed, secon
                         proc.wait()
                     break
                 if now >= next_sample:
-                    for row in reader.rows():
-                        if row["k"] == "d":
-                            metrics["best_rank"] = min(metrics["best_rank"], row["r"])
-                            metrics["launches"] = row["l"]
-                    if ring == "F3":
-                        metrics["lift_tested"] += sum(1 for _ in lifts.rows())
+                    observe()
                     publisher.sample("running", metrics)
                     next_sample += cadence
                 try:
@@ -241,6 +252,7 @@ def search(fmm, publisher, family, n, ring, start, exact, directory, seed, secon
                     proc.kill()
                     proc.wait()
             raise
+    observe()
     if timed_out and not allow_timeout:
         raise TimeoutError(f"{family}{n} {ring} exceeded {seconds}s slot: {log}")
     if proc.returncode and not timed_out:
@@ -251,8 +263,14 @@ def search(fmm, publisher, family, n, ring, start, exact, directory, seed, secon
     if timed_out:
         print(f"{family}{n} {ring}: time limit reached. Checking complete output files.", flush=True)
     else:
-        metrics.update({key: gpu[key] for key in ("best_rank", "launches", "flips")})
-        metrics["lift_tested"] = gpu.get("lift_tested")
+        if gpu["best_rank"] < metrics["best_rank"]:
+            metrics["since_improve_s"] = 0.0
+        metrics["best_rank"] = gpu["best_rank"]
+        metrics["flips"] = (publisher.totals["flips"] or 0) + gpu["flips"]
+        metrics["flips_per_s"] = gpu["flips_per_s"]
+        if ring == "F3":
+            metrics["lift_tested"] = publisher.totals["lift_tested"] + gpu["lift_tested"]
+            metrics["lift_ok"] = publisher.totals["lift_ok"] + gpu["lifted"]
     candidates = sorted(output.glob("*.scheme.txt")) if ring == "ZT" else sorted(
         (output / "lifted").glob("*.txt"))
     verified = []
@@ -278,19 +296,23 @@ def search(fmm, publisher, family, n, ring, start, exact, directory, seed, secon
         if ring == "ZT" and not any(path == final[0] for path, _ in verified):
             raise RuntimeError(f"CUDA final scheme lacks independent exact verification: {final[0]}")
     metrics["rank"] = min([exact] + [info["rank"] for _, info in verified])
-    publisher.sample("completed" if terminal else "running", metrics)
+    publisher.totals = {field: metrics[field] for field in publisher.totals}
+    publisher.sample("running", metrics)
     return gpu, verified
 
 
-def smoke_run(fmm, publisher, work, wide):
-    pairs = WIDTH_CASES if wide else (("ug", 6),)
+def smoke_run(fmm, publisher, work, mode):
+    wide = mode == "width-smoke"
+    quick = mode == "telemetry-smoke"
+    pairs = WIDTH_CASES if wide else (TELEMETRY_CASES if quick else (("ug", 6),))
     evidence = []
     for family, n in pairs:
+        publisher.begin_target()
         directory = work / f"{family}{n}"
         directory.mkdir()
-        start = seed_from(fmm, family, 8 if wide else n, directory, None) if wide else existing(
-            fmm, family, n)[1]
-        if wide:
+        start = (seed_from(fmm, family, 8, directory, None) if wide or quick
+                 else existing(fmm, family, n)[1])
+        if wide or quick:
             for size in range(9, n + 1):
                 start = seed_from(fmm, family, size, directory, start)
         # Exercise the rational lift on a controlled valid F3 seed, in addition
@@ -306,14 +328,21 @@ def smoke_run(fmm, publisher, work, wide):
             raise RuntimeError(f"No rational output from lift-f3 for {family}{n}")
         verified = [checked(fmm, family, n, path) for path in lifts]
         atomic_json(seed_dir / "verification.json", {"lift": lifted, "verified": verified})
-        for ring in ("F3", "ZT"):
-            gpu, _ = search(fmm, publisher, family, n, ring, start, start[1]["rank"],
-                            directory / ring, CONFIG["seed"] + n, (11 if family == "ug" else 4) if wide else 15,
-                            smoke=True,
-                            cap=start[1]["rank"], terminal=(family, n) == pairs[-1] and ring == "ZT")
-            if ring == "F3" and not gpu.get("lift_tested"):
-                raise RuntimeError(f"GPU harvester did not test a candidate for {family}{n}")
+        for ring in (("F3",) if quick else ("F3", "ZT")):
+            seconds = 5 if quick else ((11 if family == "ug" else 4) if wide else 15)
+            gpu, hits = search(fmm, publisher, family, n, ring, start, start[1]["rank"],
+                               directory / ring, CONFIG["seed"] + n, seconds,
+                               smoke=True, cap=start[1]["rank"])
+            if ring == "F3":
+                if not gpu.get("lift_tested"):
+                    raise RuntimeError(f"GPU harvester did not test a candidate for {family}{n}")
+                publisher.screen_outcome = (
+                    "improved" if any(hit["rank"] < start[1]["rank"] for _, hit in hits)
+                    else "timeout_fallback"
+                )
+                publisher.sample("running", publisher.last_metrics)
             evidence.append(gpu)
+        publisher.finish_target(terminal=(family, n) == pairs[-1])
     return evidence
 
 
@@ -384,6 +413,7 @@ def campaign(fmm, publisher, work):
     for ns, minutes in CONFIG["phase_minutes"].items():
         n = int(ns)
         for index, (family, size) in enumerate(zip(FAMILIES, minutes, strict=True)):
+            publisher.begin_target()
             offset += size * 60
             deadline = origin + offset
             directory = work / f"{family}{n}"
@@ -393,6 +423,7 @@ def campaign(fmm, publisher, work):
             old_best, _ = existing(fmm, family, n)
             best = min(filter(None, (best_zt, old_best)), key=lambda item: quality(item[1]))
             base_rank = best_zt[1]["rank"]
+            screen_baseline = min(base_rank, best[1]["rank"])
             seed = CONFIG["seed"] + n * 1000 + index * 100
             screen_seconds = CONFIG["rational_seconds"]
             if deadline - time.monotonic() < screen_seconds + 60:
@@ -422,6 +453,9 @@ def campaign(fmm, publisher, work):
                 best = min([best, *lifts], key=lambda item: quality(item[1]))
                 best_zt = min([best_zt, *(x for x in lifts if zt(x[1]))],
                               key=lambda item: quality(item[1]))
+            publisher.screen_outcome = ("improved" if best[1]["rank"] < screen_baseline
+                                        else "timeout_fallback")
+            publisher.sample("running", publisher.last_metrics | {"rank": best[1]["rank"]})
             batch = 0
             remaining = int(deadline - time.monotonic()) - 45
             while remaining >= 20:
@@ -434,10 +468,7 @@ def campaign(fmm, publisher, work):
                 remaining = int(deadline - time.monotonic()) - 45
             publish_wave(fmm, family, n, best, best_zt, directory)
             previous[family] = best_zt
-    publisher.sample("completed", dict(format=f"{family}{n}", ring="ZT",
-                                       start_rank=base_rank, best_rank=best_zt[1]["rank"],
-                                       rank=best[1]["rank"], launches=None, flips=None,
-                                       lift_tested=None))
+            publisher.finish_target(terminal=publisher.targets_done + 1 == publisher.targets_total)
 
 
 def terminate(_signal, _frame):
@@ -446,7 +477,7 @@ def terminate(_signal, _frame):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["plan", "probe", "smoke", "width-smoke", "campaign"])
+    parser.add_argument("mode", choices=["plan", "probe", "smoke", "telemetry-smoke", "width-smoke", "campaign"])
     parser.add_argument("--fmm", type=Path)
     parser.add_argument("--validator", type=Path)
     parser.add_argument("--spool", type=Path, default=os.environ.get("MV_SPOOL"))
@@ -483,13 +514,16 @@ def main():
     # registering an experiment with the live collector.
     existing(fmm, "ug", 6)
     signal.signal(signal.SIGTERM, terminate)
-    publisher = Publisher(args.spool, validator, work / "telemetry", args.mode)
+    total = {"campaign": len(FAMILIES) * len(CONFIG["phase_minutes"]),
+             "width-smoke": len(WIDTH_CASES),
+             "telemetry-smoke": len(TELEMETRY_CASES)}.get(args.mode, 1)
+    publisher = Publisher(args.spool, validator, work / "telemetry", args.mode, total)
     print(f"Evidence: {work.relative_to(TOPIC)}", flush=True)
     try:
         if args.mode == "campaign":
             campaign(fmm, publisher, work)
         else:
-            evidence = smoke_run(fmm, publisher, work, args.mode == "width-smoke")
+            evidence = smoke_run(fmm, publisher, work, args.mode)
             atomic_json(work / "gpu-results.json", evidence)
             if args.mode == "width-smoke" and not gate.exists():
                 atomic_json(gate, {"sha256": digest, "formats": [f"{family}{n}" for family, n in WIDTH_CASES]})

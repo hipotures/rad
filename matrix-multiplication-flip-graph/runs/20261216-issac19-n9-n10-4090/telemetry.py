@@ -9,17 +9,9 @@ import tempfile
 import uuid
 
 
-FIELDS = (
-    ("time", "time", "temporal", "Observation time"),
-    ("format", "string", "categorical", "Tensor format"),
-    ("ring", "string", "categorical", "Search ring"),
-    ("start_rank", "integer", "discrete", "Starting search rank"),
-    ("best_rank", "integer", "discrete", "Best search rank in the search ring"),
-    ("rank", "integer", "discrete", "Best verified characteristic-zero rank"),
-    ("launches", "integer", "discrete", "CUDA launches this batch"),
-    ("flips", "integer", "discrete", "CUDA flips this batch (final summary)"),
-    ("lift_tested", "integer", "discrete", "Candidates lift-tested this batch"),
-)
+DEFINITION = Path(__file__).with_name("definitions") / "00000001.json"
+PHASES = {"rational_screen", "zt_fallback"}
+SCREEN_OUTCOMES = {"running", "improved", "timeout_fallback", "done"}
 RENAME_NOREPLACE = 1
 AT_FDCWD = -100
 renameat2 = ctypes.CDLL(None, use_errno=True).renameat2
@@ -54,39 +46,21 @@ def atomic_json(path, value):
 
 
 class Publisher:
-    def __init__(self, spool, validator, receipts, label):
+    def __init__(self, spool, validator, receipts, label, targets_total):
         if not spool.is_absolute() or not spool.is_dir():
             raise ValueError("MV_SPOOL must name an existing absolute spool directory")
         self.last_metrics = None
+        self.targets_total = targets_total
+        self.targets_done = 0
         self.validator = validator
         self.id = f"issac19-{label}-{uuid.uuid4()}"
         self.receipts = receipts
         self.receipts.mkdir()
         self.path = spool / self.id
         self.definition = self.receipts / "definition.json"
-        dims = [
-            {"id": field, "type": kind, "domain": domain, "label": title}
-            | ({"min": 0, "nullable": True} if kind == "integer" else {})
-            for field, kind, domain, title in FIELDS
-        ]
-        definition = {
-            "protocol_version": 1, "experiment_id": self.id, "version": 1,
-            "title": f"ISSAC structured matrix multiplication · {label}",
-            "description": (
-                "GPU counters use fmm GPU output. The search rank can be over F3. "
-                "The characteristic-zero rank requires independent exact verification. "
-                "GPU counters restart at each batch."
-            ),
-            "datasets": [{"id": "progress", "mode": "append", "dimensions": dims}],
-            "widgets": [
-                {"id": "progress", "title": "Wave observations", "kind": "table",
-                 "datasets": ["progress"]},
-            ],
-            "layout": [{"title": "Progress", "panels": [
-                {"title": "Search and exact verification", "columns": 1,
-                 "widgets": ["progress"]},
-            ]}],
-        }
+        definition = json.loads(DEFINITION.read_text())
+        definition["experiment_id"] = self.id
+        definition["title"] += f" · 4090 {label}"
         atomic_json(self.definition, definition)
         self.validate(self.definition)
         (self.path / "definitions").mkdir(parents=True, mode=0o700)
@@ -95,18 +69,35 @@ class Publisher:
         sync_dir(spool)
         atomic_json(self.path / "definitions/00000001.json", definition)
 
+    def begin_target(self):
+        self.wave = self.targets_done + 1
+        self.screen_outcome = "running"
+        self.totals = {"flips": None, "lift_tested": 0, "lift_ok": 0}
+
+    def finish_target(self, *, terminal):
+        self.targets_done += 1
+        self.screen_outcome = "done"
+        self.sample("completed" if terminal else "running", self.last_metrics)
+
     def validate(self, *paths):
         result = subprocess.run([self.validator, *paths], capture_output=True, text=True, timeout=10)
         if result.returncode:
             raise RuntimeError(result.stderr or result.stdout)
 
     def sample(self, status, metrics):
+        if metrics["phase"] not in PHASES or self.screen_outcome not in SCREEN_OUTCOMES:
+            raise ValueError("Invalid ISSAC progress phase or screen outcome")
         now = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
         measurement = {
             "protocol_version": 1, "experiment_id": self.id,
             "measurement_id": str(uuid.uuid4()), "definition_version": 1,
             "observed_at": now, "status": status,
-            "datasets": {"progress": [{"time": now, **metrics}]},
+            "datasets": {"progress": [{
+                "time": now, **metrics, "screen_outcome": self.screen_outcome,
+                "saved": metrics["start_rank"] - metrics["best_rank"],
+                "wave": self.wave, "waves_done": self.targets_done,
+                "targets_done": self.targets_done, "targets_total": self.targets_total,
+            }]},
         }
         name = f"{measurement['measurement_id']}.json"
         receipt = self.receipts / name

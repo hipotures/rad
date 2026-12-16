@@ -1,0 +1,179 @@
+{
+  "protocol_version": 1,
+  "experiment_id": "issac19-4090",
+  "version": 1,
+  "title": "ISSAC structured matrix multiplication",
+  "description": "F3 and ZT search with independent characteristic-zero verification. Flip totals include completed batches only. The flip rate uses the last completed batch's kernel time. The improvement clock is relative to the current batch.",
+  "datasets": [
+    {
+      "id": "progress",
+      "mode": "append",
+      "dimensions": [
+        {
+          "id": "time",
+          "type": "time",
+          "domain": "temporal",
+          "label": "Observation time"
+        },
+        {
+          "id": "format",
+          "type": "string",
+          "domain": "categorical",
+          "label": "Tensor format",
+          "nullable": true
+        },
+        {
+          "id": "ring",
+          "type": "string",
+          "domain": "categorical",
+          "label": "Search ring",
+          "nullable": true
+        },
+        {
+          "id": "phase",
+          "type": "string",
+          "domain": "categorical",
+          "label": "Search phase",
+          "nullable": false
+        },
+        {
+          "id": "screen_outcome",
+          "type": "string",
+          "domain": "categorical",
+          "label": "Rational screen outcome",
+          "nullable": false
+        },
+        {
+          "id": "start_rank",
+          "type": "integer",
+          "domain": "discrete",
+          "label": "Starting search rank",
+          "min": 0,
+          "nullable": true
+        },
+        {
+          "id": "best_rank",
+          "type": "integer",
+          "domain": "discrete",
+          "label": "Best rank in the search ring",
+          "min": 0,
+          "nullable": true
+        },
+        {
+          "id": "rank",
+          "type": "integer",
+          "domain": "discrete",
+          "label": "Best verified characteristic-zero rank",
+          "min": 0,
+          "nullable": true
+        },
+        {
+          "id": "saved",
+          "type": "integer",
+          "domain": "discrete",
+          "label": "Rank saved in the current search",
+          "min": 0,
+          "nullable": true
+        },
+        {
+          "id": "flips",
+          "type": "integer",
+          "domain": "discrete",
+          "label": "Flips across completed batches in this target",
+          "min": 0,
+          "nullable": true
+        },
+        {
+          "id": "lift_tested",
+          "type": "integer",
+          "domain": "discrete",
+          "label": "Completed lift tests in this target",
+          "min": 0,
+          "nullable": true
+        },
+        {
+          "id": "lift_ok",
+          "type": "integer",
+          "domain": "discrete",
+          "label": "Successful exact lifts in this target",
+          "min": 0,
+          "nullable": true
+        },
+        {
+          "id": "wave",
+          "type": "integer",
+          "domain": "discrete",
+          "label": "Wave",
+          "min": 0,
+          "nullable": false
+        },
+        {
+          "id": "waves_done",
+          "type": "integer",
+          "domain": "discrete",
+          "label": "Completed waves",
+          "min": 0,
+          "nullable": false
+        },
+        {
+          "id": "targets_done",
+          "type": "integer",
+          "domain": "discrete",
+          "label": "Completed targets",
+          "min": 0,
+          "nullable": false
+        },
+        {
+          "id": "targets_total",
+          "type": "integer",
+          "domain": "discrete",
+          "label": "Total targets",
+          "min": 0,
+          "nullable": false
+        },
+        {
+          "id": "flips_per_s",
+          "type": "number",
+          "domain": "continuous",
+          "label": "Completed GPU batch flip rate",
+          "unit": "flips/s",
+          "min": 0,
+          "nullable": true
+        },
+        {
+          "id": "since_improve_s",
+          "type": "number",
+          "domain": "continuous",
+          "label": "Time since search rank last decreased",
+          "unit": "s",
+          "min": 0,
+          "nullable": true
+        }
+      ]
+    }
+  ],
+  "widgets": [
+    {
+      "id": "observations",
+      "title": "Wave observations",
+      "kind": "table",
+      "datasets": [
+        "progress"
+      ]
+    }
+  ],
+  "layout": [
+    {
+      "title": "Campaign",
+      "panels": [
+        {
+          "title": "Search and exact verification",
+          "columns": 1,
+          "widgets": [
+            "observations"
+          ]
+        }
+      ]
+    }
+  ]
+}

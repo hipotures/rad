@@ -96,14 +96,33 @@ native trace and lift logs under work, and the producer retains exact outbound
 documents as local receipts.
 
 The wire envelope uses `protocol_version`, `experiment_id`, `measurement_id`,
-`definition_version`, `observed_at`, `status`, and `datasets`. The declared
-`progress` dimensions reuse existing `fmm gpu` summary names (`format`, `ring`,
-`start_rank`, `best_rank`, `launches`, `flips`, `lift_tested`), the exact
-verifier's `rank`, and the protocol's `time` dimension. `best_rank` belongs
-to the search ring. Exact `rank` always refers to characteristic zero.
-Unknown counters use null. Samples are emitted at batch transitions and
-every 30 seconds during the worker subprocess. The 30-second control uses
-five-second sampling to exercise periodic publication.
+`definition_version`, `observed_at`, `status`, and `datasets`. The
+[versioned definition](definitions/00000001.json) declares the search ring,
+start and best search ranks, exact characteristic-zero rank, phase, screen
+outcome, rank saved and completed targets. `wave` and `waves_done` preserve
+the existing CPU progress fields. `flips` counts completed GPU batches
+in the current target. `flips_per_s` is the latest completed batch's rate
+per kernel second. `since_improve_s` measures time since the best search
+rank decreased in the current batch, or time since that batch started.
+`lift_tested` and `lift_ok` count completed lift tests and successful
+reconstructions across the target. An accepted characteristic-zero `rank`
+still requires both exact checks. Rank savings measure the active search
+ring, so F3 savings do not represent characteristic-zero improvements.
+
+The rational screen emits `running`, followed by `improved` for a verified
+rank drop or `timeout_fallback` when its allotted window ends without one.
+ZT batches carry that verdict. A published target emits `done` and advances
+the completed-target count. Observations appear at batch boundaries and
+every 30 seconds during the worker subprocess. Host CPU, RAM, GPU and
+VRAM readings come from `mv-source`.
+
+The telemetry-only control uses one five-second F3 batch each for `ul9`
+and `ul10`, without catalog publication. This control does not change the
+4090 campaign's family assignments or width receipt.
+
+```bash
+python3 "$run/campaign.py" telemetry-smoke --fmm "$fmm" --validator "$validator" --spool "$MV_SPOOL"
+```
 
 After each approved campaign wave the runner checks clean tracked state and
 rebases on `origin/main`, then stores verified improvements under
