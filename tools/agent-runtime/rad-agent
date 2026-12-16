@@ -27,6 +27,13 @@ herdr_call() {
     [[ -S "$socket" && -x "$bin" ]] || return 1
     HERDR_SOCKET_PATH="$socket" timeout 10 "$bin" "$@"
 }
+reusable_runtime() {
+    local pane=$1 terminal=$2 workspace=$3 response process
+    response=$(herdr_call pane get "$pane" 2>/dev/null) || return 1
+    jq -e --arg terminal "$terminal" --arg workspace "$workspace" '.result.pane | .terminal_id==$terminal and .workspace_id==$workspace and .focused==false and (.agent // "")==""' <<<"$response" >/dev/null || return 1
+    process=$(herdr_call pane process-info "$pane" 2>/dev/null) || return 1
+    jq -e '.result.process_info | .shell_pid as $shell | $shell!=null and .foreground_process_group_id==$shell and ([.foreground_processes[]?.pid] | all(.==$shell))' <<<"$process" >/dev/null
+}
 agent_info() {
     local response
     response=$(herdr_call agent get "$(get .agent)" 2>/dev/null) || return 1
@@ -168,11 +175,40 @@ close_inactivity() {
         if [[ -f "$f" ]]; then archive_event "$f"; fi
     done
 }
+close_campaign_advisories() {
+    local f id=$1
+    close_inactivity "$id"; close_telemetry "$id"
+    for f in "$state/events/$id-manager-"*.json "$state/events/$id-start-uncertain.json" "$state/events/$id-descendants.json"; do
+        if [[ -f "$f" ]]; then archive_event "$f"; fi
+    done
+}
 close_telemetry() {
     local f id=$1
     for f in "$state/events/$id-telemetry-"*.json; do
         if [[ -f "$f" ]]; then archive_event "$f"; fi
     done
+}
+# Return flags through Bash's dynamically scoped local variables. Pure policy:
+# independent of systemd, Herdr and sampling, so exact resource cases are testable.
+resource_flags() {
+    local profile=$1 cores=$2 gpu=$3 min_cpu=$4 min_gpu=$5
+    cpu_ok=unknown; gpu_ok=unknown
+    if [[ "$cores" != unknown ]]; then cpu_ok=$(awk -v c="$cores" -v m="$min_cpu" 'BEGIN{print c>=m?"true":"false"}'); fi
+    if [[ "$gpu" =~ ^[0-9]+$ ]]; then gpu_ok=$(awk -v g="$gpu" -v m="$min_gpu" 'BEGIN{print g>=m?"true":"false"}'); fi
+    ok=unknown
+    case "$profile" in
+        cpu-only) ok=$cpu_ok;;
+        gpu-only) ok=$gpu_ok;;
+        dual-lane) if [[ "$cpu_ok" == false || "$gpu_ok" == false ]]; then ok=false; elif [[ "$cpu_ok" == true && "$gpu_ok" == true ]]; then ok=true; fi;;
+        cpu-or-gpu) if [[ "$cpu_ok" == true || "$gpu_ok" == true ]]; then ok=true; elif [[ "$cpu_ok" == false && "$gpu_ok" == false ]]; then ok=false; fi;;
+    esac
+    missing=false
+    case "$profile" in
+        cpu-only) [[ "$cpu_ok" != unknown ]] || missing=true;;
+        gpu-only) [[ "$gpu_ok" != unknown ]] || missing=true;;
+        dual-lane) if [[ "$cpu_ok" == unknown || "$gpu_ok" == unknown ]]; then missing=true; fi;;
+        cpu-or-gpu) [[ "$ok" != unknown ]] || missing=true;;
+    esac
 }
 inspect_job() {
     active_job || return 0
@@ -209,6 +245,7 @@ inspect_job() {
                 return 0
             fi
             event "$id-failed" FAILED "Campaign $id never acknowledged launch within 120 seconds. Check runtime terminal."
+            close_campaign_advisories "$id"
             set_job '.state="finished"'
         fi
         return 0
@@ -234,14 +271,14 @@ inspect_job() {
         else
             event "$id-failed" FAILED "Campaign $id returned $rc (unit result: ${result:-unknown}). Inspect bounded diagnostics."
         fi
-        close_inactivity "$id"; close_telemetry "$id"
+        close_campaign_advisories "$id"
         set_job --argjson rc "$rc" '.state="finished" | .exit_code=$rc'
         # No stop: the scope is already drained; an exited empty service is harmless.
         return 0
     fi
     if [[ "$props" == *"LoadState=not-found"* || "$status" == failed || "$status" == inactive || "$substate" == exited ]]; then
         event "$id-failed" FAILED "Campaign $id stopped without a completion marker (systemd: ${result:-unknown})."
-        close_inactivity "$id"; close_telemetry "$id"
+        close_campaign_advisories "$id"
         set_job '.state="finished"'
         return 0
     fi
@@ -262,25 +299,9 @@ inspect_job() {
         if ! gpu=$(timeout 5 nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits 2>/dev/null | awk '/^[[:space:]]*[0-9]+[[:space:]]*$/ {if($1>m)m=$1;n++} END{if(n)print m+0;else print "unknown"}'); then gpu=unknown; fi
     fi
     min_cpu=$(jq -r '.min_cpu // 0.25' "$job"); min_gpu=$(jq -r '.min_gpu // 5' "$job")
-    cpu_ok=unknown; gpu_ok=unknown
-    if [[ "$cores" != unknown ]]; then cpu_ok=$(awk -v c="$cores" -v m="$min_cpu" 'BEGIN{print c>=m?"true":"false"}'); fi
-    if [[ "$gpu" =~ ^[0-9]+$ ]]; then gpu_ok=$(awk -v g="$gpu" -v m="$min_gpu" 'BEGIN{print g>=m?"true":"false"}'); fi
-    ok=unknown
-    case "$profile" in
-        cpu-only) ok=$cpu_ok;;
-        gpu-only) ok=$gpu_ok;;
-        dual-lane) if [[ "$cpu_ok" == false || "$gpu_ok" == false ]]; then ok=false; elif [[ "$cpu_ok" == true && "$gpu_ok" == true ]]; then ok=true; fi;;
-        cpu-or-gpu) if [[ "$cpu_ok" == true || "$gpu_ok" == true ]]; then ok=true; elif [[ "$cpu_ok" == false && "$gpu_ok" == false ]]; then ok=false; fi;;
-    esac
+    resource_flags "$profile" "$cores" "$gpu" "$min_cpu" "$min_gpu"
     last=$(jget .last_active); unknown_since=$(jq -r '.unknown_since // 0' "$job")
     below_since=$(jq -r '.below_since // 0' "$job")
-    missing=false
-    case "$profile" in
-        cpu-only) [[ "$cpu_ok" != unknown ]] || missing=true;;
-        gpu-only) [[ "$gpu_ok" != unknown ]] || missing=true;;
-        dual-lane) if [[ "$cpu_ok" == unknown || "$gpu_ok" == unknown ]]; then missing=true; fi;;
-        cpu-or-gpu) [[ "$ok" != unknown ]] || missing=true;;
-    esac
     if [[ "$ok" == true ]]; then last=$ts; fi
     if [[ "$missing" == true ]]; then
         if (( unknown_since==0 )); then unknown_since=$ts; fi
@@ -378,6 +399,7 @@ rebind)
 launch)
     lock -x
     [[ $(get .bound) == true && $(get .enabled) == true ]] || die "Bind and enable the agent first."
+    timeout 8 systemctl --user is-active --quiet rad-agent-watch.timer || die "Watchdog timer is inactive; enable it before launching unattended compute."
     active_job && die "An active campaign already exists."
     label=${2:?label}; seconds=${3:?seconds}; profile=${4:?resource profile}
     valid_id "$label" && [[ "$seconds" =~ ^[1-9][0-9]{0,7}$ && "$profile" =~ ^(cpu-only|gpu-only|cpu-or-gpu|dual-lane)$ ]] || die "Invalid launch arguments."
@@ -410,16 +432,22 @@ launch)
     dir="$state/jobs/$id"; mkdir "$dir"
     jq -n --arg id "$id" --arg label "$label" --arg unit "$unit" --arg resources "$profile" --arg cwd "$PWD" --arg backend "$backend" --argjson ts "$(now)" --argjson c "$min_cpu" --argjson g "$min_gpu" \
        '{id:$id,label:$label,unit:$unit,backend:$backend,resources:$resources,cwd:$cwd,state:"starting",last_active:$ts,sample_time:0,cpu_sample:0,min_cpu:$c,min_gpu:$g,unknown_since:0}' | atomic "$job"
-    args=(--user --expand-environment=no --unit="$unit" --property=RuntimeMaxSec="$seconds")
+    args=(--user --expand-environment=no --unit="$unit" --property=RuntimeMaxSec="$seconds" --property=CPUAccounting=yes --property=MemoryAccounting=yes)
     quota=$(get .cpu_quota); [[ "$quota" == 0 ]] || args+=(--property="CPUQuota=$quota%")
     memory=$(jq -r '.memory_max // ""' "$cfg"); [[ -z "$memory" ]] || args+=(--property="MemoryMax=$memory")
     if [[ "$backend" == herdr ]]; then
-        # A fresh pane prevents accidentally sending a command to a busy
-        # terminal. Never close or overwrite an existing user-owned tab.
+        # Reuse only a previously runtime-owned, unchanged, unfocused shell.
+        # Never inject into a user-owned pane discovered merely by its label.
         workspace=$(jq -er '.workspace_id' <<<"$info")
-        if ! created=$(herdr_call tab create --workspace "$workspace" --cwd "$PWD" --label runtime --no-focus) ||
-           ! runtime_pane=$(jq -er '.result.root_pane.pane_id' <<<"$created"); then
-            set_job '.state="finished"'; event "$id-failed" FAILED "Could not create runtime pane for campaign $id."; die "Runtime pane creation failed."
+        runtime_pane=$(jq -r '.runtime_pane // empty' "$cfg")
+        runtime_terminal=$(jq -r '.runtime_terminal // empty' "$cfg")
+        if [[ -z "$runtime_pane" || -z "$runtime_terminal" ]] || ! reusable_runtime "$runtime_pane" "$runtime_terminal" "$workspace"; then
+            if ! created=$(herdr_call tab create --workspace "$workspace" --cwd "$PWD" --label runtime --no-focus) ||
+               ! runtime_pane=$(jq -er '.result.root_pane.pane_id' <<<"$created"); then
+                set_job '.state="finished"'; event "$id-failed" FAILED "Could not create runtime pane for campaign $id."; die "Runtime pane creation failed."
+            fi
+            runtime_terminal=$(jq -r '.result.root_pane.terminal_id // empty' <<<"$created")
+            jq --arg pane "$runtime_pane" --arg terminal "$runtime_terminal" '.runtime_pane=$pane | .runtime_terminal=$terminal' "$cfg" | atomic "$cfg"
         fi
         set_job --arg pane "$runtime_pane" '.runtime_pane=$pane'
         # Bash %q safely preserves arbitrary argv in a private executable script.
@@ -481,9 +509,30 @@ status)
     lock -s
     if [[ -f "$job" ]]; then jq -c '{id,label,state,backend,resources,resource_health,min_cpu,min_gpu,cpu_cores,gpu_util,unit,runtime_pane,exit_code,cwd}' "$job"; else echo "No registered campaign."; fi
     ;;
+verify-start)
+    [[ -f "$job" ]] || die "No registered campaign."
+    id=$(jget .id); unit=$(jget .unit); limit=$(( $(now)+15 ))
+    while [[ ! -f "$state/jobs/$id/start.json" ]] && (( $(now)<limit )); do sleep 0.25; done
+    [[ -f "$state/jobs/$id/start.json" ]] || die "Start not acknowledged; watchdog will check. Do not submit a duplicate launch."
+    [[ $(jget .id) == "$id" ]] || die "Campaign identity changed."
+    if [[ ! -f "$state/jobs/$id/exit.json" ]]; then
+        timeout 8 systemctl --user is-active --quiet "$unit" || die "Start marker exists but unit is not confirmed active. Inspect once; do not relaunch."
+    fi
+    echo "Verified wrapper start: $id (unit $unit)."
+    ;;
+evaluate-resources)
+    [[ $# == 6 ]] || die "Usage: rad-agent evaluate-resources PROFILE CPU GPU MIN_CPU MIN_GPU"
+    [[ "$2" =~ ^(cpu-only|gpu-only|cpu-or-gpu|dual-lane)$ && "$3" =~ ^(unknown|[0-9]+(\.[0-9]+)?)$ && "$4" =~ ^(unknown|[0-9]+)$ && "$5" =~ ^[0-9]+(\.[0-9]+)?$ && "$6" =~ ^[0-9]+(\.[0-9]+)?$ ]] || die "Invalid resource evaluation arguments."
+    resource_flags "$2" "$3" "$4" "$5" "$6"
+    jq -n --arg health "$ok" --arg missing "$missing" --arg cpu "$cpu_ok" --arg gpu "$gpu_ok" '{health:$health,missing:($missing=="true"),cpu:$cpu,gpu:$gpu}'
+    ;;
 disable|enable)
     lock -x
-    v=false; [[ "$1" == disable ]] || v=true
+    v=false
+    if [[ "$1" == enable ]]; then
+        timeout 8 systemctl --user start rad-agent-watch.timer || die "Could not start watchdog timer."
+        v=true
+    fi
     jq --argjson v "$v" '.enabled=$v' "$cfg" | atomic "$cfg"
     echo "Notification and watchdog enabled: $v. Running compute is not stopped."
     ;;
@@ -491,7 +540,8 @@ help|--help)
     cat <<'HELP'
 rad-agent bind standalone|worker|hybrid|coordinator [branch] [inbox-path]
 rad-agent launch LABEL SECONDS cpu-only|gpu-only|cpu-or-gpu|dual-lane [--backend herdr|systemd] [--min-cpu CORES] [--min-gpu PERCENT] -- COMMAND [ARGS...]
-rad-agent rebind | status | next | task EVENT | ack EVENT | enable | disable
+rad-agent rebind | status | verify-start | next | task EVENT | ack EVENT | enable | disable
+rad-agent evaluate-resources PROFILE CPU GPU MIN_CPU MIN_GPU
 rad-agent tick   # systemd timer; not an LLM monitoring command
 HELP
     ;;

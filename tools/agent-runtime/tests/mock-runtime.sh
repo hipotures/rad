@@ -29,7 +29,12 @@ case "$1 $2" in
   'agent get')
     jq -n --arg status "$(cat "$MOCK_DIR/agent-status")" '{result:{agent:{name:"agent-4070",terminal_id:"terminal-1",pane_id:"w1:p1",workspace_id:"w1",agent_session:{value:"session-1"},agent_status:$status,interactive_ready:true}}}';;
   'tab create')
-    echo '{"result":{"root_pane":{"pane_id":"w1:p2"}}}';;
+    echo created >> "$MOCK_DIR/tabs"
+    echo '{"result":{"root_pane":{"pane_id":"w1:p2","terminal_id":"runtime-1"}}}';;
+  'pane get')
+    echo '{"result":{"pane":{"terminal_id":"runtime-1","workspace_id":"w1","focused":false,"agent":null}}}';;
+  'pane process-info')
+    echo '{"result":{"process_info":{"shell_pid":123,"foreground_process_group_id":123,"foreground_processes":[{"pid":123}]}}}';;
   'pane run')
     printf '%s' "$4" > "$MOCK_DIR/command";;
   'agent prompt')
@@ -112,6 +117,11 @@ unit failed failed signal
 "$runtime" tick
 "$runtime" ack sensor-failed
 test -z "$("$runtime" next)"
+# Exact audited failure: 98% GPU, only one CPU core of eleven required.
+"$runtime" evaluate-resources dual-lane 1.00 98 11 85 | jq -e '.health=="false" and .cpu=="false" and .gpu=="true" and .missing==false' >/dev/null
+"$runtime" evaluate-resources dual-lane 13.9 98 11 85 | jq -e '.health=="true"' >/dev/null
+"$runtime" evaluate-resources dual-lane 1.00 unknown 11 85 | jq -e '.health=="false" and .missing==true' >/dev/null
+"$runtime" evaluate-resources cpu-or-gpu 1.00 unknown 0.25 85 | jq -e '.health=="true" and .missing==false' >/dev/null
 # Host limits and explicit dual-lane gates.
 if "$runtime" launch forbidden 901 cpu-only -- /bin/true; then exit 1; fi
 if "$runtime" launch forbidden 60 gpu-only -- /bin/true; then exit 1; fi
@@ -122,6 +132,7 @@ if "$runtime" launch forbidden 60 cpu-only --min-cpu 5 -- /bin/true; then exit 1
 jq -e '.backend=="herdr" and .state=="starting" and .runtime_pane=="w1:p2"' "$state/current.json" >/dev/null
 id=$(jq -r .id "$state/current.json")
 bash -c "$(cat "$MOCK_DIR/command")"
+"$runtime" verify-start
 jq -e '.state=="running"' "$state/current.json" >/dev/null
 grep -qx -- '--scope' "$MOCK_DIR/systemd-args"
 grep -Fx 'literal $HOME ; "quote"' "$state/jobs/$id/worker.log"
@@ -129,6 +140,15 @@ unit inactive dead success
 "$runtime" tick
 "$runtime" next | jq -e --arg id "$id-completed" 'select(.id==$id and .kind=="COMPLETED")' >/dev/null
 "$runtime" ack "$id-completed"
+ # The next campaign may safely reuse the runtime-owned idle shell.
+"$runtime" launch visible2 60 cpu-only -- /bin/true
+test "$(wc -l < "$MOCK_DIR/tabs")" -eq 1
+id2=$(jq -r .id "$state/current.json")
+bash -c "$(cat "$MOCK_DIR/command")"
+"$runtime" verify-start
+unit inactive dead success
+"$runtime" tick
+"$runtime" ack "$id2-completed"
 # Git baseline ignores historical tasks; new immutable tasks are delivered once.
 git init -q -b main "$tmp/repo"
 cd "$tmp/repo"
