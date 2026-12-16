@@ -2,11 +2,11 @@ use crate::*;
 use std::fs;
 
 const LEAN_HEADER: &str = r#"/-!
-# Exact Rank-24 Octonion Multiplication over Z[1/30] (Category-A Core Lean 4)
+# Exact Rank-24 Octonion Multiplication (Category-A Core Lean 4)
 
 Self-contained formal proof that the 8x8x8 Cayley-Dickson octonion multiplication
-tensor T_O has bilinear rank <= 24 over Z[1/30] (and over every commutative ring
-in which D = 216000 = 2^6 * 3^3 * 5^3 is invertible, including Q, R, and C).
+tensor T_O has bilinear rank <= 24 over every commutative ring in which D (defined
+below) is invertible, including Q, R, and C.
 
 Category-A compliance:
   - Zero Mathlib dependencies (core Lean 4 Init only).

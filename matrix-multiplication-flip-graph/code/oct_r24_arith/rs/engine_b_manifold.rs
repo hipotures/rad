@@ -443,7 +443,26 @@ fn try_exact_snap(ctx: &OctCtx, x: &[f64; NV]) -> Option<(Scheme, SchemeStats)> 
 fn build_seed_pool(ctx: &OctCtx, ec: &EquivCtx, seed_base: u64) -> Vec<[f64; NV]> {
     let mut seeds = Vec::new();
 
-    // Seed 0: baseline octonion_r24_z30 (primitive U, V)
+    // Seed 0: our Wave-3 record octonion_r24_d8_Z1_6_D48 (Z[1/6], D=48, max_abs=8, nnz=354)
+    if let Ok(txt) = fs::read_to_string(
+        "runs/20261216-octonion-r24-m89-deep-campaign/results/octonion_r24_d8_Z1_6_D48.txt",
+    ) {
+        if let Ok(sc) = Scheme::parse_text(&txt) {
+            let mut x = [0.0f64; NV];
+            for k in 0..12 {
+                for i in 0..8 {
+                    x[8 * k + i] = (sc.u[k][i].n as f64) / (sc.u[k][i].d as f64);
+                    x[96 + 8 * k + i] = (sc.v[k][i].n as f64) / (sc.v[k][i].d as f64);
+                    x[192 + 8 * k + i] = (sc.w[k][i].n as f64) / (sc.w[k][i].d as f64);
+                }
+            }
+            for _ in 0..24 {
+                seeds.push(x);
+            }
+        }
+    }
+
+    // Seed 1: baseline octonion_r24_z30 (primitive U, V)
     if let Some(b) = construct_m89(
         ctx,
         Q::from_i(3),
@@ -593,8 +612,8 @@ pub fn run_engine_b_wave(ctx: &OctCtx, cfg: &EngineBConfig) {
     let best_snap_tot = AtomicUsize::new(0);
     let best_winner: Mutex<Option<(Scheme, SchemeStats)>> = Mutex::new(None);
 
-    // Current baseline benchmark: Z[1/30], D=216000, max_abs=150, nnz=456
-    let base_key = ((5usize, 30i128), 216000i128, 150i128, 456usize);
+    // Current record to beat: Z[1/6], D=48, max_abs=8, nnz=354
+    let base_key = ((3usize, 6i128), 48i128, 8i128, 354usize);
 
     pool.install(|| {
         (0..cfg.num_trajs).into_par_iter().for_each(|tid| {

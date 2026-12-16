@@ -355,3 +355,152 @@ fn chol100(a: &[f64], b: &[f64], n: usize) -> Option<Vec<f64>> {
     }
     Some(x)
 }
+
+/// Exact rank of an integer 64x8 matrix modulo a prime p.
+pub fn rank_mod_p_64x8(mp_q: &[Vec<Q>], p: i128) -> usize {
+    let mut mat = [[0i128; 8]; 64];
+    for r in 0..64 {
+        for c in 0..8 {
+            // mp_q entries are integers (d == 1); handle general d coprime to p just in case
+            let n = mp_q[r][c].n.rem_euclid(p);
+            let d = mp_q[r][c].d.rem_euclid(p);
+            let inv_d = if d == 1 {
+                1
+            } else {
+                // Fermat inverse mod p
+                let mut res = 1i128;
+                let mut base = d;
+                let mut exp = p - 2;
+                while exp > 0 {
+                    if exp & 1 == 1 {
+                        res = (res * base) % p;
+                    }
+                    base = (base * base) % p;
+                    exp >>= 1;
+                }
+                res
+            };
+            mat[r][c] = (n * inv_d) % p;
+        }
+    }
+    let mut row = 0usize;
+    for col in 0..8 {
+        let mut piv = None;
+        for r in row..64 {
+            if mat[r][col] != 0 {
+                piv = Some(r);
+                break;
+            }
+        }
+        let pr = match piv {
+            Some(r) => r,
+            None => continue,
+        };
+        mat.swap(row, pr);
+        let pv = mat[row][col];
+        let mut inv_p = 1i128;
+        let mut base = pv;
+        let mut exp = p - 2;
+        while exp > 0 {
+            if exp & 1 == 1 {
+                inv_p = (inv_p * base) % p;
+            }
+            base = (base * base) % p;
+            exp >>= 1;
+        }
+        for c in col..8 {
+            mat[row][c] = (mat[row][c] * inv_p) % p;
+        }
+        for r in 0..64 {
+            if r != row && mat[r][col] != 0 {
+                let fac = mat[r][col];
+                for c in col..8 {
+                    mat[r][c] = (mat[r][c] - fac * mat[row][c]).rem_euclid(p);
+                }
+            }
+        }
+        row += 1;
+        if row == 8 {
+            break;
+        }
+    }
+    row
+}
+
+pub fn run_audit_d16_f3(ctx: &OctCtx, jsonl_path: &str) {
+    let content = fs::read_to_string(jsonl_path).expect("read harvested jsonl");
+    let mut bases: Vec<(String, i128, Vec<(i128, [i128; 8])>)> = Vec::new();
+    for line in content.lines() {
+        let l = line.trim();
+        if l.is_empty() {
+            continue;
+        }
+        let v: serde_json::Value = match serde_json::from_str(l) {
+            Ok(val) => val,
+            Err(_) => continue,
+        };
+        let ring = v["ring"].as_str().unwrap_or("?").to_string();
+        let lcm04 = v["lcm04"].as_i64().unwrap_or(0) as i128;
+        let mut orbits = Vec::with_capacity(8);
+        if let Some(arr) = v["orbits"].as_array() {
+            for item in arr {
+                let sg = item[0].as_i64().unwrap() as i128;
+                let mut u = [0i128; 8];
+                for i in 0..8 {
+                    u[i] = item[1][i].as_i64().unwrap() as i128;
+                }
+                orbits.push((sg, u));
+            }
+        }
+        if orbits.len() == 8 {
+            bases.push((ring, lcm04, orbits));
+        }
+    }
+    bases.push((
+        "Z[1/2](m2)".to_string(),
+        16,
+        crate::phase0_geom::parse_d16_file(
+            "runs/20261202T2253Z-octonion-r24-2groups-and-grassmannian/results/grass_d16_m2.txt",
+        ),
+    ));
+    bases.push((
+        "Z[1/6](m1)".to_string(),
+        12,
+        crate::phase0_geom::parse_d16_file(
+            "runs/20261202T2253Z-octonion-r24-2groups-and-grassmannian/results/grass_d16_m1.txt",
+        ),
+    ));
+
+    let mut f3_hist = [0usize; 9];
+    let mut f3_z2_hist = [0usize; 9];
+    let mut f5_hist = [0usize; 9];
+    let mut f3_full_z2: Vec<(usize, i128)> = Vec::new();
+    for (idx, (ring, lcm04, orbits)) in bases.iter().enumerate() {
+        let (_, mp_q) = crate::phase0_geom::build_d16_m_mats(ctx, orbits);
+        let r3 = rank_mod_p_64x8(&mp_q, 3);
+        let r5 = rank_mod_p_64x8(&mp_q, 5);
+        f3_hist[r3] += 1;
+        f5_hist[r5] += 1;
+        if ring.starts_with("Z[1/2]") {
+            f3_z2_hist[r3] += 1;
+            if r3 == 8 {
+                f3_full_z2.push((idx, *lcm04));
+            }
+        }
+        if idx == 98 || idx >= bases.len() - 2 {
+            println!(
+                "  base #{:3} ({:10}, lcm04={:3}): rank_F3(M_0..7) = {}, rank_F5(M_0..7) = {}",
+                idx, ring, lcm04, r3, r5
+            );
+        }
+    }
+    println!("=== AUDIT-D16-F3 ({} total bases) ===", bases.len());
+    println!("  All bases rank_F3 histogram [0..8]: {:?}", f3_hist);
+    println!("  Z[1/2]    rank_F3 histogram [0..8]: {:?}", f3_z2_hist);
+    println!("  All bases rank_F5 histogram [0..8]: {:?}", f5_hist);
+    println!(
+        "  Z[1/2] bases with FULL rank_F3 == 8 (3-unimodular!): {} -> first 20: {:?}",
+        f3_full_z2.len(),
+        &f3_full_z2[..f3_full_z2.len().min(20)]
+    );
+}

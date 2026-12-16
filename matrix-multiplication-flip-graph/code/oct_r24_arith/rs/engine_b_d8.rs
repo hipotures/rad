@@ -350,11 +350,13 @@ pub fn run_engine_b_d8_wave(
     target_ring: u32,
     time_limit_sec: f64,
     seed_base: u64,
+    only_z2_bases: bool,
+    only_f3_full: bool,
     out_dir: &str,
     waves_jsonl: &str,
 ) {
     let content = fs::read_to_string(jsonl_path).expect("read harvested jsonl");
-    let mut bases: Vec<(String, i128, Vec<(i128, [i128; 8])>)> = Vec::new();
+    let mut raw_bases: Vec<(usize, String, i128, Vec<(i128, [i128; 8])>)> = Vec::new();
     for line in content.lines() {
         let l = line.trim();
         if l.is_empty() {
@@ -378,18 +380,23 @@ pub fn run_engine_b_d8_wave(
             }
         }
         if orbits.len() == 8 {
-            bases.push((ring, lcm04, orbits));
+            let orig_id = raw_bases.len();
+            raw_bases.push((orig_id, ring, lcm04, orbits));
         }
     }
     // Also add grass_d16_m2 and grass_d16_m1
-    bases.push((
+    let id_m2 = raw_bases.len();
+    raw_bases.push((
+        id_m2,
         "Z[1/2]".to_string(),
         16,
         crate::phase0_geom::parse_d16_file(
             "runs/20261202T2253Z-octonion-r24-2groups-and-grassmannian/results/grass_d16_m2.txt",
         ),
     ));
-    bases.push((
+    let id_m1 = raw_bases.len();
+    raw_bases.push((
+        id_m1,
         "Z[1/6]".to_string(),
         12,
         crate::phase0_geom::parse_d16_file(
@@ -397,18 +404,35 @@ pub fn run_engine_b_d8_wave(
         ),
     ));
 
+    let mut bases: Vec<(usize, String, i128, Vec<(i128, [i128; 8])>)> = Vec::new();
+    for (orig_id, ring, lcm04, orbits) in raw_bases {
+        if only_z2_bases && !ring.starts_with("Z[1/2]") {
+            continue;
+        }
+        if only_f3_full {
+            let (_, mp_q) = crate::phase0_geom::build_d16_m_mats(ctx, &orbits);
+            if crate::screen_harvested::rank_mod_p_64x8(&mp_q, 3) < 8 {
+                continue;
+            }
+        }
+        bases.push((orig_id, ring, lcm04, orbits));
+    }
+    assert!(!bases.is_empty(), "No D16 bases left after filtering!");
+
     let scales: Vec<f64> = match target_ring {
-        2 => vec![4.0, 8.0, 16.0, 32.0],
+        2 => vec![4.0, 8.0, 16.0, 32.0, 64.0],
         6 => vec![12.0, 24.0, 48.0, 72.0],
         10 => vec![20.0, 40.0, 80.0],
         _ => vec![16.0, 32.0],
     };
 
     println!(
-        "=== ENGINE B-D8 ({}): target=Z[1/{}], {} clean D16 bases, 100-var 5D D8-manifold snapper, time={:.0}s ===",
+        "=== ENGINE B-D8 ({}): target=Z[1/{}], {} clean D16 bases (only_z2={}, only_f3_full={}), 100-var 5D D8-manifold snapper, time={:.0}s ===",
         wave_name,
         target_ring,
         bases.len(),
+        only_z2_bases,
+        only_f3_full,
         time_limit_sec
     );
 
@@ -440,7 +464,7 @@ pub fn run_engine_b_d8_wave(
     // Prebuild D8Ctx for all bases
     let d8_ctxs: Vec<D8Ctx> = bases
         .iter()
-        .map(|(_, _, orbits)| {
+        .map(|(_, _, _, orbits)| {
             let (_, mp_q) = crate::phase0_geom::build_d16_m_mats(ctx, orbits);
             let mut mp = [[0.0f64; 64]; 8];
             for k in 0..8 {
@@ -472,7 +496,8 @@ pub fn run_engine_b_d8_wave(
     let exact_snaps = AtomicUsize::new(0);
     let better_hits = AtomicUsize::new(0);
     let cpu_acc = Mutex::new(0.0f64);
-    let base_key = ((5usize, 30i128), 216000i128, 150i128, 456usize);
+    // Current record to beat: Z[1/6], D=48, max_abs=8, nnz=354
+    let best_key = Mutex::new(((3usize, 6i128), 48i128, 8i128, 354usize));
 
     pool.install(|| {
         (0..16usize).into_par_iter().for_each(|tid| {
@@ -584,14 +609,22 @@ pub fn run_engine_b_d8_wave(
                             cur_phi = eval_d8_potential(&x, scale_w, amp, &mut grad);
                         }
                         if uv_s >= 58 {
-                            if let Some((sc, st)) = try_exact_d8_snap(ctx, &bases[bidx].2, &x) {
+                            if let Some((sc, st)) = try_exact_d8_snap(ctx, &bases[bidx].3, &x) {
                                 exact_snaps.fetch_add(1, Ordering::Relaxed);
                                 let key = (st.rr, st.lcm_den, st.max_abs, st.nnz);
-                                if key < base_key {
+                                if st.lcm_den <= 4096 {
+                                    println!(
+                                        "  [EXACT_SNAP] base #{} ({}): ring={}, D={} ({}), max_abs={}, nnz={}",
+                                        bases[bidx].0, bases[bidx].1, st.ring_name, st.lcm_den, format_factors(st.lcm_den), st.max_abs, st.nnz
+                                    );
+                                }
+                                let mut bk = best_key.lock().unwrap();
+                                if key < *bk {
+                                    *bk = key;
                                     better_hits.fetch_add(1, Ordering::Relaxed);
                                     println!(
                                         "  *** NEW RECORD (Engine B-D8, base #{} {}): ring={}, D={} ({}), max_abs={}, nnz={} ***",
-                                        bidx, bases[bidx].0, st.ring_name, st.lcm_den, format_factors(st.lcm_den), st.max_abs, st.nnz
+                                        bases[bidx].0, bases[bidx].1, st.ring_name, st.lcm_den, format_factors(st.lcm_den), st.max_abs, st.nnz
                                     );
                                     let out_file = format!(
                                         "{}/results/octonion_r24_d8_{}_D{}.txt",
@@ -601,7 +634,7 @@ pub fn run_engine_b_d8_wave(
                                     );
                                     let txt = sc.format_text(
                                         "octonion_r24_d8_record",
-                                        &format!("Engine B-D8 5D manifold snap on base #{} (wave={})", bidx, wave_name),
+                                        &format!("Engine B-D8 5D manifold snap on base #{} (wave={})", bases[bidx].0, wave_name),
                                         "<M_e1> (order 2, 12 orbits)",
                                     );
                                     let _ = fs::write(&out_file, txt);

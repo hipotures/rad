@@ -717,6 +717,8 @@ fn main() {
             let mut target: u32 = 2;
             let mut secs: f64 = 60.0;
             let mut seed: u64 = 217000;
+            let mut only_z2 = false;
+            let mut only_f3_full = false;
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
@@ -725,6 +727,8 @@ fn main() {
                     "--target" => { target = args[i + 1].parse().unwrap(); i += 2; }
                     "--secs" => { secs = args[i + 1].parse().unwrap(); i += 2; }
                     "--seed" => { seed = args[i + 1].parse().unwrap(); i += 2; }
+                    "--only-z2" => { only_z2 = true; i += 1; }
+                    "--only-f3-full" => { only_f3_full = true; i += 1; }
                     other => { eprintln!("Unknown arg: {}", other); std::process::exit(2); }
                 }
             }
@@ -736,9 +740,20 @@ fn main() {
                 target,
                 secs,
                 seed,
+                only_z2,
+                only_f3_full,
                 "runs/20261216-octonion-r24-m89-deep-campaign",
                 "runs/20261216-octonion-r24-m89-deep-campaign/waves.jsonl",
             );
+        }
+        "audit-d16-f3" => {
+            let jsonl = if args.len() > 2 {
+                args[2].as_str()
+            } else {
+                "work/oct-cpu/deep-m89/harvested_d16_wave01b_A_a1.jsonl"
+            };
+            let ctx = OctCtx::new();
+            screen_harvested::run_audit_d16_f3(&ctx, jsonl);
         }
         "screen-d16" => {
             let jsonl = &args[2];
