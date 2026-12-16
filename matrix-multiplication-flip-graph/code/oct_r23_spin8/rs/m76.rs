@@ -237,12 +237,10 @@ pub struct PolishedSolution {
 }
 
 /// Polish an f64 hit on `ans` to ~150 decimal digits using exact Fp Newton-Raphson.
-/// Pins the `n_vars - reduced_rank` gauge variables to exact dyadic rationals `round(x * 2^12) / 2^12`
+/// Pins the `n_vars - reduced_rank` gauge variables to exact dyadic rationals `round(x * 2^10) / 2^10`
 /// so the fixed coordinates are exact dyadic rationals (enabling 100% exact Krawczyk certification!).
 pub fn polish_150_digits(ans: &Ansatz, x_f64: &[f64], oct: &OctTables) -> PolishedSolution {
     let (piv_rows, piv_cols, fixed_cols) = select_square_pivots(ans, x_f64);
-    let r_rk = piv_rows.len();
-
     let mut x_fp: Vec<Fp> = x_f64.iter().map(|&v| Fp::from_f64(v)).collect();
     // Snap fixed gauge variables to clean exact dyadic rationals (multiple of 2^-10)
     // that are within ~5e-4 of x_f64 so Newton stays comfortably in the quadratic basin!
@@ -251,6 +249,18 @@ pub fn polish_150_digits(ans: &Ansatz, x_f64: &[f64], oct: &OctTables) -> Polish
         x_fp[c] = Fp::from_i64(q).shl(-10);
     }
 
+    polish_square(ans, x_fp, piv_rows, piv_cols, fixed_cols, oct)
+}
+
+pub fn perturb_gauge(ans: &Ansatz, sol: &PolishedSolution, col: usize, bits: i32, oct: &OctTables) -> PolishedSolution {
+    assert!(sol.fixed_cols.contains(&col));
+    let mut x = sol.x_fp.clone();
+    x[col] += Fp::ONE.shl(-bits);
+    polish_square(ans, x, sol.piv_rows.clone(), sol.piv_cols.clone(), sol.fixed_cols.clone(), oct)
+}
+
+fn polish_square(ans: &Ansatz, mut x_fp: Vec<Fp>, piv_rows: Vec<usize>, piv_cols: Vec<usize>, fixed_cols: Vec<usize>, oct: &OctTables) -> PolishedSolution {
+    let r_rk = piv_rows.len();
     for iter in 0..10 {
         let (f, j_full) = eval_reduced_f_and_j_fp(ans, &x_fp);
         let mut max_f = Fp::ZERO;
@@ -352,7 +362,7 @@ pub fn compute_fingerprint_fp(fac: &[[[Fp; 8]; 3]]) -> InvariantFingerprint {
     }
 }
 
-fn max_diff_log10(a: &[Fp], b: &[Fp]) -> f64 {
+pub fn max_diff_log10(a: &[Fp], b: &[Fp]) -> f64 {
     let mut md = Fp::ZERO;
     for (x, y) in a.iter().zip(b.iter()) {
         let d = (*x - *y).abs();
@@ -377,6 +387,9 @@ pub struct KrawczykCertResult {
     pub rho_f64: f64,
     pub k_bound_f64: f64,
     pub cert_path: String,
+    pub root_center: Vec<i128>,
+    pub root_center_bits: u32,
+    pub root_radius_56: u128,
 }
 
 fn invert_f64_matrix(mut a: Vec<Vec<f64>>) -> Option<Vec<Vec<f64>>> {
@@ -446,6 +459,15 @@ pub fn build_and_verify_krawczyk_cert(
     sol: &PolishedSolution,
     cert_path: &str,
 ) -> KrawczykCertResult {
+    build_krawczyk_witness(ans, sol, cert_path, false)
+}
+
+pub fn build_krawczyk_witness(
+    ans: &Ansatz,
+    sol: &PolishedSolution,
+    cert_path: &str,
+    full_witness: bool,
+) -> KrawczykCertResult {
     let r_dim = sol.reduced_rank;
     assert_eq!(
         r_dim,
@@ -471,8 +493,6 @@ pub fn build_and_verify_krawczyk_cert(
     let y_bits: u32 = 28;
     let s_val: i128 = 1i128 << s_bits;
     let y_val: i128 = 1i128 << y_bits;
-    let _s2_val: i128 = 1i128 << (2 * s_bits);
-    let s3_val: i128 = 1i128 << (3 * s_bits);
 
     // Quantize x0 to exact integers in units of 2^-28 (fixed gauge vars are already exact multiples of 2^-10)
     let x0_int: Vec<i128> = sol.x_fp.iter().map(|v| v.shl(s_bits as i32).round_i128()).collect();
@@ -514,9 +534,99 @@ pub fn build_and_verify_krawczyk_cert(
         .map(|row| row.iter().map(|&v| (v * (y_val as f64)).round() as i128).collect())
         .collect();
 
-    // =========================================================================
-    // INDEPENDENT 100% EXACT checked_i128 VERIFICATION (ZERO FLOATING POINT!)
-    // =========================================================================
+    let bounds = verify_krawczyk_witness(ans, &sol.piv_rows, &sol.piv_cols, &x0_int, &y_int);
+    let KrawczykBounds { verified, eta_56, alpha_28, l_28, rho_56, k_56 } = bounds;
+    let one_56 = 1u128 << 56;
+    let refined: Vec<_> = sol.x_fp.iter().map(|x| x.shl(36).round_i128()).collect();
+    let (root_center, root_center_bits, root_radius_56) = if full_witness && verified {
+        let radius = refine_krawczyk_box(ans, &sol.piv_rows, &sol.piv_cols, &x0_int, &y_int, &refined, &bounds);
+        (refined, 36, radius)
+    } else {
+        (x0_int.clone(), 28, rho_56)
+    };
+
+    let eta_f64 = (eta_56 as f64) * 2.0f64.powi(-56);
+    let alpha_f64 = (alpha_28 as f64) * 2.0f64.powi(-28);
+    let lip_f64 = (l_28 as f64) * 2.0f64.powi(-28);
+    let rho_f64 = (rho_56 as f64) * 2.0f64.powi(-56);
+    let k_bound_f64 = (k_56 as f64) * 2.0f64.powi(-56);
+
+    if let Some(parent) = Path::new(cert_path).parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let mut cert = String::new();
+    cert.push_str("# Exact checked_i128 Krawczyk Contraction Certificate (Zero Floating-Point Trust)\n");
+    cert.push_str(&format!("ansatz: {}\n", ans.name));
+    cert.push_str(&format!("group: {} (order {})\n", ans.group_name, ans.group_order));
+    cert.push_str(&format!("rank: {}\n", ans.rank));
+    cert.push_str(&format!("reduced_square_dim: {} (all {} active eqs => 512/512 by exact {}-equivariance)\n", r_dim, ans.active_eqs.len(), ans.group_name));
+    cert.push_str(&format!("scale_bits: {}\n", s_bits));
+    cert.push_str(&format!("y_scale_bits: {}\n", y_bits));
+    cert.push_str(&format!("eta_56_int: {}\n", eta_56));
+    cert.push_str(&format!("alpha_28_int: {}\n", alpha_28));
+    cert.push_str(&format!("lip_28_int: {}\n", l_28));
+    cert.push_str(&format!("rho_56_int: {}\n", rho_56));
+    cert.push_str(&format!("k_56_int: {} (1.0 = {})\n", k_56, one_56));
+    cert.push_str(&format!("eta_upper: {:.6e}\n", eta_f64));
+    cert.push_str(&format!("alpha_upper: {:.6e}\n", alpha_f64));
+    cert.push_str(&format!("lip_upper: {:.6e}\n", lip_f64));
+    cert.push_str(&format!("rho: {:.6e}\n", rho_f64));
+    cert.push_str(&format!("K_upper: {:.6e}\n", k_bound_f64));
+    cert.push_str(&format!("VERIFIED_EXACT_I128: {}\n", verified));
+    cert.push_str(&format!("piv_cols: {:?}\n", sol.piv_cols));
+    cert.push_str(&format!("fixed_cols: {:?}\n", sol.fixed_cols));
+    cert.push_str(&format!("x0_int_scale_2p{}: {:?}\n", s_bits, x0_int));
+    if full_witness {
+        cert.push_str(&format!("root_center_36: {root_center:?}\nroot_radius_56: {root_radius_56}\n"));
+        cert.push_str(&format!("piv_rows: {:?}\n", sol.piv_rows));
+        for row in &y_int {
+            cert.push_str(&format!("y_int_row: {row:?}\n"));
+        }
+    }
+    fs::write(cert_path, cert).expect("failed to write Krawczyk cert");
+
+    KrawczykCertResult {
+        verified,
+        r_dim,
+        scale_bits: s_bits,
+        y_scale_bits: y_bits,
+        eta_f64,
+        alpha_f64,
+        lip_f64,
+        rho_f64,
+        k_bound_f64,
+        cert_path: cert_path.to_string(),
+        root_center, root_center_bits, root_radius_56,
+    }
+
+}
+
+pub struct KrawczykBounds {
+    pub verified: bool,
+    pub eta_56: u128,
+    pub alpha_28: u128,
+    pub l_28: u128,
+    pub rho_56: u128,
+    pub k_56: u128,
+}
+
+pub fn verify_krawczyk_witness(
+    ans: &Ansatz, rows: &[usize], cols: &[usize], x0_int: &[i128], y_int: &[Vec<i128>],
+) -> KrawczykBounds {
+    let r_dim = ans.active_eqs.len();
+    assert_eq!(rows.len(), r_dim);
+    assert_eq!(cols.len(), r_dim);
+    assert_eq!(x0_int.len(), ans.n_vars);
+    assert_eq!(y_int.len(), r_dim);
+    assert!(y_int.iter().all(|row| row.len() == r_dim));
+    assert_eq!(rows.iter().copied().collect::<std::collections::BTreeSet<_>>(), (0..r_dim).collect());
+    let mut var_to_piv = vec![None; ans.n_vars];
+    for (j, &col) in cols.iter().enumerate() {
+        assert!(var_to_piv[col].replace(j).is_none());
+    }
+    let s_bits = 28;
+    let y_bits = 28;
+    let s3_val = 1i128 << (3 * s_bits);
 
     // 1. Evaluate factors at x0_int (exact in units of 2^-28)
     let r = ans.rank;
@@ -536,7 +646,7 @@ pub fn build_and_verify_krawczyk_cert(
     // 2. Exact F_sub(x0) in units of S^-3 = 2^-84, and exact DF_sub(x0) in units of S^-2 = 2^-56
     let mut f0_int = vec![0i128; r_dim];
     let mut df0_int = vec![vec![0i128; r_dim]; r_dim];
-    for (i, &ri) in sol.piv_rows.iter().enumerate() {
+    for (i, &ri) in rows.iter().enumerate() {
         let eq = &ans.active_eqs[ri];
         let mut fval = cmul(-(eq.rhs as i128), s3_val);
         for (ti, t) in ans.terms.iter().enumerate() {
@@ -592,7 +702,7 @@ pub fn build_and_verify_krawczyk_cert(
             for i in 0..r_dim {
                 dot = cadd(dot, cmul(y_int[k][i], df0_int[i][j]));
             }
-            let diff = if k == j { csub(id_84, dot) } else { -dot };
+            let diff = if k == j { csub(id_84, dot) } else { csub(0, dot) };
             row_sum = row_sum.checked_add(diff.unsigned_abs()).expect("alpha overflow");
         }
         if row_sum > alpha_num {
@@ -605,7 +715,7 @@ pub fn build_and_verify_krawczyk_cert(
     // Choose rho = max(16 * eta_56, 2^28) in units of 2^-56 (i.e. rho ~ 2^-24..2^-20).
     // Even simpler: choose rho_28 = max(ceil(16 * eta_56 / 2^28), 16) in units of 2^-28 (so rho >= 2^-24).
     // Wait: eta ~ 2^-28..2^-24, so let's pick rho_56 = max(eta_56 * 16, 1u128 << 32) (so rho >= 2^-24).
-    let rho_56: u128 = (eta_56 * 16).max(1u128 << 32); // rho = rho_56 * 2^-56
+    let rho_56: u128 = eta_56.checked_mul(16).unwrap().max(1u128 << 32); // rho = rho_56 * 2^-56
     let rho_28: u128 = ceil_div_u128(rho_56, 1u128 << 28); // upper bound on rho in units of 2^-28
 
     // For any z with ||z - x0||_inf <= rho:
@@ -635,7 +745,7 @@ pub fn build_and_verify_krawczyk_cert(
 
     // M_i in units of 2^-28
     let mut m_row_28 = vec![0u128; r_dim];
-    for (i, &ri) in sol.piv_rows.iter().enumerate() {
+    for (i, &ri) in rows.iter().enumerate() {
         let eq = &ans.active_eqs[ri];
         let mut mi = 0u128;
         for ti in 0..r {
@@ -678,7 +788,7 @@ pub fn build_and_verify_krawczyk_cert(
     let l_28 = ceil_div_u128(l_56, 1u128 << 28);
 
     // K_56 = alpha_28 * 2^28 + L_28 * rho_28 (in units of 2^-56)
-    let k_56 = (alpha_28 << 28)
+    let k_56 = alpha_28.checked_mul(1 << 28).unwrap()
         .checked_add(l_28.checked_mul(rho_28).expect("K mul overflow"))
         .expect("K add overflow");
     let one_56: u128 = 1u128 << 56;
@@ -696,52 +806,10 @@ pub fn build_and_verify_krawczyk_cert(
     );
     let verified = k_56 < one_56 && eta_56.checked_add(k_times_rho_56).map_or(false, |lhs| lhs <= rho_56);
 
-    let eta_f64 = (eta_56 as f64) * 2.0f64.powi(-56);
-    let alpha_f64 = (alpha_28 as f64) * 2.0f64.powi(-28);
-    let lip_f64 = (l_28 as f64) * 2.0f64.powi(-28);
-    let rho_f64 = (rho_56 as f64) * 2.0f64.powi(-56);
-    let k_bound_f64 = (k_56 as f64) * 2.0f64.powi(-56);
-
-    if let Some(parent) = Path::new(cert_path).parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let mut cert = String::new();
-    cert.push_str("# Exact checked_i128 Krawczyk Contraction Certificate (Zero Floating-Point Trust)\n");
-    cert.push_str(&format!("ansatz: {}\n", ans.name));
-    cert.push_str(&format!("group: {} (order {})\n", ans.group_name, ans.group_order));
-    cert.push_str(&format!("rank: {}\n", ans.rank));
-    cert.push_str(&format!("reduced_square_dim: {} (all {} active eqs => 512/512 by exact {}-equivariance)\n", r_dim, ans.active_eqs.len(), ans.group_name));
-    cert.push_str(&format!("scale_bits: {}\n", s_bits));
-    cert.push_str(&format!("y_scale_bits: {}\n", y_bits));
-    cert.push_str(&format!("eta_56_int: {}\n", eta_56));
-    cert.push_str(&format!("alpha_28_int: {}\n", alpha_28));
-    cert.push_str(&format!("lip_28_int: {}\n", l_28));
-    cert.push_str(&format!("rho_56_int: {}\n", rho_56));
-    cert.push_str(&format!("k_56_int: {} (1.0 = {})\n", k_56, one_56));
-    cert.push_str(&format!("eta_upper: {:.6e}\n", eta_f64));
-    cert.push_str(&format!("alpha_upper: {:.6e}\n", alpha_f64));
-    cert.push_str(&format!("lip_upper: {:.6e}\n", lip_f64));
-    cert.push_str(&format!("rho: {:.6e}\n", rho_f64));
-    cert.push_str(&format!("K_upper: {:.6e}\n", k_bound_f64));
-    cert.push_str(&format!("VERIFIED_EXACT_I128: {}\n", verified));
-    cert.push_str(&format!("piv_cols: {:?}\n", sol.piv_cols));
-    cert.push_str(&format!("fixed_cols: {:?}\n", sol.fixed_cols));
-    cert.push_str(&format!("x0_int_scale_2p{}: {:?}\n", s_bits, x0_int));
-    fs::write(cert_path, cert).expect("failed to write Krawczyk cert");
-
-    KrawczykCertResult {
-        verified,
-        r_dim,
-        scale_bits: s_bits,
-        y_scale_bits: y_bits,
-        eta_f64,
-        alpha_f64,
-        lip_f64,
-        rho_f64,
-        k_bound_f64,
-        cert_path: cert_path.to_string(),
-    }
+    KrawczykBounds { verified, eta_56, alpha_28, l_28, rho_56, k_56 }
 }
+
+
 
 /// Run the full Track 1 pipeline on both M_76 hits (`V4_N1_S123` and `V4_N1_P2`).
 pub fn run_track1_m76(
@@ -956,4 +1024,37 @@ pub fn run_track1_m76(
     )
     .expect("failed to write m76_track1_summary.json");
     println!("\nTrack 1 finished in {:.2}s. Summary written to runs/20261216-octonion-m76-census-border/results/m76_track1_summary.json", t0.elapsed().as_secs_f64());
+}
+
+/// Bound the distance from a finer center to the same fixed point using the
+/// original contraction and an exact residual at the finer dyadic center.
+pub fn refine_krawczyk_box(
+    ans: &Ansatz, rows: &[usize], cols: &[usize], center: &[i128], inverse: &[Vec<i128>],
+    refined: &[i128], bounds: &KrawczykBounds,
+) -> u128 {
+    assert!(bounds.verified);
+    assert_eq!(center.len(), refined.len());
+    for (i, (&x, &y)) in center.iter().zip(refined).enumerate() {
+        let delta_36 = csub(cmul(x, 1 << 8), y).unsigned_abs();
+        assert!(delta_36 == 0 || cols.contains(&i));
+        assert!(delta_36.checked_mul(1 << 20).unwrap() <= bounds.rho_56);
+    }
+    let factors: Vec<[[i128; 8]; 3]> = ans.terms.iter().map(|t| {
+        std::array::from_fn(|m| std::array::from_fn(|i| {
+            t.m[m][i].iter().fold(0, |sum, &(v, c)| cadd(sum, cmul(c as i128, refined[v])))
+        }))
+    }).collect();
+    let residual: Vec<_> = rows.iter().map(|&row| {
+        let eq = &ans.active_eqs[row];
+        factors.iter().fold(cmul(-i128::from(eq.rhs), 1 << 108), |s, f| {
+            cadd(s, cmul(cmul(f[0][eq.a], f[1][eq.b]), f[2][eq.c]))
+        })
+    }).collect();
+    let correction = inverse.iter().map(|row| {
+        row.iter().zip(&residual).fold(0, |s, (&y, &f)| cadd(s, cmul(y, f))).unsigned_abs()
+    }).max().unwrap();
+    // correction is in 2^-(28 + 3*36) units. Round it up to 2^-56,
+    // then divide by the exact lower bound on 1 - K and round up again.
+    let eta_56 = correction.div_ceil(1 << 80);
+    eta_56.checked_mul(1 << 56).unwrap().div_ceil((1 << 56) - bounds.k_56)
 }

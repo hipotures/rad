@@ -1,0 +1,52 @@
+{
+  "base_commit": "6669d7313a011cae753d6c970a65670690f57919",
+  "host": {
+    "cpu": "AMD Ryzen 9 7950X3D, 16 logical CPUs",
+    "gpu": "NVIDIA GeForce RTX 4090, driver 615.71.09",
+    "rustc": "1.100.1 (20ddd0171 2026-11-25), x86_64-unknown-linux-gnu",
+    "execution": "Linux CPU-only Rust release build, no external crates, 16 scoped workers"
+  },
+  "inputs": {
+    "census": {
+      "path": "runs/20261216-octonion-m76-census-border/results/census_r24_wave08_deep_r24.json",
+      "sha256": "922003b8fd4ad8f8cd15753c349a82618dbe10a6b85904e9c97af50af01ad64c"
+    },
+    "local_hit_cache": {
+      "path": "work/oct-4090/oct-geometry-campaign/census_hits_wave08_deep_r24.jsonl",
+      "sha256": "9fc1bf8ca9213b9da4e5af0368b075d2ec1096d1fa5f3a6e119d1d0e9e51ae2c"
+    },
+    "controls": {
+      "V4_N1_S123_R24_6xfree_o4_hit.json": "2c0c76be979f37d092bd2328745430a751fb33c14047b89f88339554af2ea11e",
+      "V4_N1_P2_R24_6xfree_o4_hit.json": "9a965c96e438d59ff4c2be01498b3f6ba75addb4a0781ee6d15a06b3b06c8148"
+    },
+    "merged_representatives": {
+      "records": 41,
+      "bytes": 127333,
+      "archive": "evidence/20261216-all41/representatives.jsonl.gz",
+      "sha256_uncompressed": "b33c4004290c759e577e916f93e36792c5bdc2f5b6b79fa0f6560f07d97a891e"
+    }
+  },
+  "polish": {
+    "fraction_bits": 512,
+    "initial_gauge_denominator": 1024,
+    "gauge_step_bits": [8, 12, 16, 20],
+    "max_newton_iterations": 10,
+    "required_full_res_linf": 1e-145,
+    "full_rank_relative_threshold": 1e-7,
+    "fingerprint_absolute_tolerance": 1e-120
+  },
+  "pslq": {
+    "max_degree": 12,
+    "max_coefficient_height": 1000000000,
+    "normalized_residual_threshold": 1e-137,
+    "relative_residual_threshold": 1e-130,
+    "within_orbit_value_cache_tolerance": 1e-143,
+    "max_iterations_per_call": 4096
+  },
+  "certificate": {
+    "center_bits": 28,
+    "inverse_bits": 28,
+    "refined_center_bits": 36,
+    "root_radius_bits": 56
+  }
+}

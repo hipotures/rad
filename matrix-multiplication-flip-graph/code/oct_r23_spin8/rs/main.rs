@@ -6,6 +6,7 @@ mod border;
 mod border_joint;
 mod census;
 mod m76;
+mod m76_all;
 mod mp;
 mod nonmonomial;
 mod oct;
@@ -1185,7 +1186,7 @@ fn cmd_m76_analyze(oct: &OctTables) {
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
-        eprintln!("Usage: oct_r23_spin8 <enumerate-subgroups|calibrate|sweep-r23 [starts]|scan-r24 [starts]|m76-analyze>");
+        eprintln!("Usage: oct_r23_spin8 <enumerate-subgroups|calibrate|sweep-r23 [starts]|scan-r24 [starts]|m76-analyze|m76-harvest-all41 [replay]|m76-sweep-all41 [orbit_id]|m76-verify-witness <paths...>>");
         std::process::exit(2);
     }
     let oct = build_oct_tables();
@@ -1215,6 +1216,10 @@ fn main() {
             border_joint::cmd_border_joint(&oct, mode, starts, seed, wave);
         }
         "m76-analyze" => cmd_m76_analyze(&oct),
+        #[cfg(feature = "gpu")]
+        "m76-harvest-all41" => m76_all::harvest(&oct, args.get(2).map(String::as_str) == Some("replay")),
+        "m76-sweep-all41" => m76_all::sweep(&oct, args.get(2).map(String::as_str)),
+        "m76-verify-witness" => m76_all::verify_witnesses(&oct, &args[2..]),
         #[cfg(feature = "gpu")]
         "census-r24" => {
             let mode = args.get(2).map(|s| s.as_str()).unwrap_or("weak");

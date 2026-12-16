@@ -808,3 +808,158 @@ pub fn find_minpoly_lll(alpha: Fp, max_deg: usize, max_coeff: i128) -> Option<(u
     }
     None
 }
+
+/// Bounded Ferguson–Bailey PSLQ. The returned height bound is numerical.
+/// Powers share one normalization, so the coefficient bound applies to the
+/// original variable. Coefficients are kept in an exact integral B matrix.
+pub enum Pslq {
+    Relation(Vec<i128>, f64),
+    AboveHeight,
+    Unresolved,
+}
+
+pub const PSLQ_HEIGHT: i128 = 1_000_000_000;
+pub const PSLQ_LOG_RES: f64 = -137.0;
+
+pub fn pslq_power(alpha: Fp, degree: usize) -> Pslq {
+    let n = degree + 1;
+    if alpha.log10_abs() < PSLQ_LOG_RES {
+        return Pslq::Relation(vec![0, 1], alpha.log10_abs());
+    }
+    let reverse = alpha.abs() > Fp::ONE;
+    let base = if reverse { Fp::ONE / alpha } else { alpha };
+    // Smallest magnitude first ensures stable initial tail norms.
+    let mut x = vec![Fp::ONE; n];
+    for i in (0..degree).rev() {
+        x[i] = x[i + 1] * base;
+    }
+
+    // Test rationality first, including entries structurally equal to 0 or ±1.
+    if degree > 1 {
+        if let relation @ Pslq::Relation(..) = pslq_power(alpha, 1) {
+            return relation;
+        }
+    }
+
+    let mut s = vec![Fp::ZERO; n];
+    let mut square = Fp::ZERO;
+    for i in (0..n).rev() {
+        square += x[i] * x[i];
+        s[i] = square.sqrt();
+    }
+    let norm = s[0];
+    let mut y: Vec<_> = x.iter().map(|&v| v / norm).collect();
+    let mut h = vec![vec![Fp::ZERO; degree]; n];
+    let mut b = vec![vec![0i128; n]; n];
+    for i in 0..n {
+        b[i][i] = 1;
+        for j in 0..i.min(degree) {
+            h[i][j] = -(x[i] * x[j]) / (s[j] * s[j + 1]);
+        }
+        if i < degree {
+            h[i][i] = s[i + 1] / s[i];
+        }
+    }
+
+    let min_diagonal = 1.0 / (PSLQ_HEIGHT as f64 * (n as f64).sqrt());
+    let mut pivot = None;
+    for _ in 0..4096 {
+        if pivot.is_some() && (0..degree).all(|j| h[j][j].abs().to_f64() < min_diagonal) {
+            return Pslq::AboveHeight;
+        }
+        // After a swap only the lower-right affected portion needs reduction.
+        let first = pivot.map_or(1, |m: usize| m + 1);
+        for i in first..n {
+            let last = pivot.map_or(i - 1, |m| (i - 1).min(m + 1));
+            for j in (0..=last).rev() {
+                if h[j][j].is_zero() {
+                    return Pslq::Unresolved;
+                }
+                let quotient = h[i][j].to_f64() / h[j][j].to_f64();
+                if quotient.abs() >= (1u128 << 45) as f64 {
+                    return Pslq::Unresolved;
+                }
+                let t = quotient.round() as i128;
+                if t == 0 {
+                    continue;
+                }
+                let t_fp = Fp::from_i128(t);
+                let scale = |v: Fp| match t { 1 => v, -1 => -v, _ => t_fp * v };
+                let delta = scale(y[i]);
+                y[j] += delta;
+                for k in 0..=j {
+                    let delta = scale(h[j][k]);
+                    h[i][k] -= delta;
+                }
+                for row in &mut b {
+                    let Some(v) = row[i].checked_mul(t).and_then(|v| row[j].checked_add(v)) else {
+                        return Pslq::Unresolved;
+                    };
+                    row[j] = v;
+                }
+            }
+        }
+
+        for j in 0..n {
+            if y[j].log10_abs() > -110.0 {
+                continue;
+            }
+            let mut c: Vec<_> = b.iter().map(|row| row[j]).collect();
+            if c.iter().any(|v| v.unsigned_abs() > PSLQ_HEIGHT as u128) {
+                continue;
+            }
+            if c.iter().filter(|&&a| a != 0).count() < 2 {
+                continue;
+            }
+            let (total, magnitude) = x.iter().zip(&c).fold((Fp::ZERO, Fp::ZERO), |(sum, abs), (&v, &a)| {
+                let term = v * Fp::from_i128(a);
+                (sum + term, abs + term.abs())
+            });
+            let residual = total.log10_abs();
+            if !magnitude.is_zero() && residual < PSLQ_LOG_RES && residual - magnitude.log10_abs() < -130.0 {
+                if !reverse {
+                    c.reverse();
+                }
+                while c.last() == Some(&0) {
+                    c.pop();
+                }
+                if c.last().is_some_and(|&v| v < 0) {
+                    c.iter_mut().for_each(|v| *v = -*v);
+                }
+                return Pslq::Relation(c, residual);
+            }
+        }
+
+        if (0..degree).all(|j| h[j][j].abs().to_f64() < min_diagonal) {
+            return Pslq::AboveHeight;
+        }
+        let m = (0..degree).max_by(|&a, &b| {
+            let score = |j: usize| h[j][j].abs().to_f64() * 1.1547005383792517f64.powi(j as i32);
+            score(a).total_cmp(&score(b))
+        }).unwrap();
+        y.swap(m, m + 1);
+        h.swap(m, m + 1);
+        for row in &mut b {
+            row.swap(m, m + 1);
+        }
+        if m + 1 < degree {
+            let a = h[m][m];
+            let b = h[m][m + 1];
+            let length = (a * a + b * b).sqrt();
+            if length.is_zero() {
+                return Pslq::Unresolved;
+            }
+            let inverse = Fp::ONE / length;
+            let cos = a * inverse;
+            let sin = b * inverse;
+            for row in h.iter_mut().skip(m) {
+                let (u, v) = (row[m], row[m + 1]);
+                row[m] = cos * u + sin * v;
+                row[m + 1] = -sin * u + cos * v;
+            }
+            h[m][m + 1] = Fp::ZERO;
+        }
+        pivot = Some(m);
+    }
+    Pslq::Unresolved
+}
