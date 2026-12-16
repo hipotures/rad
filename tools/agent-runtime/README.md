@@ -20,20 +20,22 @@ Defaults:
 
 The desktop is deliberately conservative; change profile.json only with operator authorization. CPUQuota controls time, not exclusive core affinity. Use --desktop-gpu at initial installation to opt in to short GPU jobs. The desktop also defaults to a 32 GiB systemd memory cap. GPU allowance is a policy gate for declared resource profiles, not an isolation boundary. Do not launch GPU commands under cpu-only.
 
-## Bind and launch
+## Initialize and launch
 
-From the named live Herdr pane in the authorized project:
+From the live Herdr agent pane at the authorized research project root:
 
-    rad-agent bind standalone
+    rad-agent init
     rad-agent launch smoke 120 cpu-only -- /usr/bin/sleep 15
     rad-agent verify-start
     rad-agent status
 
 For a project-specific Git inbox:
 
-    rad-agent bind hybrid main matrix-multiplication-flip-graph/collab/tasks
+    rad-agent init hybrid main
 
-The default inbox is collab/tasks at the Git root. Worker mode waits for assigned work; hybrid mode continues the authorized standing goal when the queue is empty; coordinator mode does not fetch assignments; standalone has no Git polling. Bind pins the Herdr terminal, pane and session if present. Use rad-agent rebind after a changed session; it preserves the active campaign and inbox. One bound agent and one active job per host is the initial supported configuration. Multiple machines use independent local state; they are not required to be online simultaneously.
+When invoked in a topic directory, init hybrid derives its inbox from the current Git-relative path (for example matrix-multiplication-flip-graph/collab/tasks). An explicit inbox path remains supported.
+
+Initialization checks the calling pane, assigns the configured host-profile name to that agent if needed, verifies the watchdog timer, binds the project and prepares a verified idle runtime tab when appropriate. It does not rename other agents, take over arbitrary user tabs, or create a second runtime tab on a normal repeat invocation. No-argument init defaults to standalone for a new project and preserves the existing mode for the same project. An active campaign or outstanding events prevent automatic scope changes. Explicitly disabled monitoring is not silently re-enabled. Coordinators and explicitly configured service backends do not require a runtime tab. Use init at the research root rather than a random subdirectory. The explicit bind command remains available; its default inbox is collab/tasks at the Git root. Worker mode waits for assigned work; hybrid mode continues the authorized standing goal when the queue is empty; coordinator mode does not fetch assignments; standalone has no Git polling. Bind pins the Herdr terminal, pane and session if present. Use rad-agent rebind explicitly after a changed session with unresolved work; it preserves the active campaign and inbox. One bound agent and one active job per host is the initial supported configuration. Multiple machines use independent local state; they are not required to be online simultaneously.
 
 The default backend opens a visible Herdr tab named runtime in the bound agent's workspace, reusing a previously runtime-owned unfocused shell only if its identity and foreground process state are confirmed. It never selects an unrelated tab by label. The command runs in the foreground inside a synchronous systemd user scope (not a detached service); CPU and memory limits and cgroup measurements still apply. The operator can inspect the terminal and interrupt it. Use --backend systemd for an explicitly detached service. Never detach again inside the supervisor. The watchdog timer must be active before launch. Run rad-agent verify-start once after submission; this performs a bounded local startup check, not repeated LLM polling. Launch submission is not proof of start: the worker records a start marker, and the watchdog rejects late starts after a confirmed launch failure. A returned wrapper is not sufficient for completion if the scope still contains processes. No watchdog path automatically stops a live scope. The explicitly selected systemd RuntimeMaxSec remains a hard job deadline. A normal wrapper exit schedules an immediate shared watchdog pass; the foreground scope launcher also schedules one after returning. An already-running pass may defer delivery to the next timer tick. The timer checks approximately every 30 seconds; Git fetch is at most hourly. Completion writes an atomic marker and triggers the timer service; an independent timer handles missed callbacks. Only events wake an input-ready bound agent. The timer never writes raw terminal keys. It checks the campaign's cgroup CPU usage and advisory host-wide GPU utilization. Five minutes below the declared threshold creates an advisory event; five minutes of unavailable required telemetry creates a separate event without resetting the last-known-active timestamp. Specify --min-cpu and --min-gpu for dual-lane jobs; for example --min-cpu 11 --min-gpu 85. Unacknowledged events retry after 10 minutes, 30 minutes, 2 hours and then every 6 hours; transport submission is recorded separately from acknowledgement. Acknowledged events are moved to events/archive/ and excluded from active scans. A successful Herdr submission is not an acknowledgement; explicit rad-agent ack EVENT is required. A failed delivery is retained. The daemon does not execute remote task text.
 

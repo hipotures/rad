@@ -34,6 +34,41 @@ reusable_runtime() {
     process=$(herdr_call pane process-info "$pane" 2>/dev/null) || return 1
     jq -e '.result.process_info | .shell_pid as $shell | $shell!=null and .foreground_process_group_id==$shell and ([.foreground_processes[]?.pid] | all(.==$shell))' <<<"$process" >/dev/null
 }
+ensure_runtime() {
+    local workspace=$1 cwd=$2 pane terminal created deadline
+    pane=$(jq -r '.runtime_pane // empty' "$cfg")
+    terminal=$(jq -r '.runtime_terminal // empty' "$cfg")
+    if [[ -n "$pane" && -n "$terminal" ]] && reusable_runtime "$pane" "$terminal" "$workspace"; then return 0; fi
+    # Create an owned tab rather than taking over a similarly named user tab.
+    created=$(herdr_call tab create --workspace "$workspace" --cwd "$cwd" --label runtime --no-focus) || return 1
+    pane=$(jq -er '.result.root_pane.pane_id' <<<"$created") || return 1
+    terminal=$(jq -er '.result.root_pane.terminal_id | select(length>0)' <<<"$created") || return 1
+    jq --arg pane "$pane" --arg terminal "$terminal" '.runtime_pane=$pane | .runtime_terminal=$terminal' "$cfg" | atomic "$cfg"
+    # Bound shell-readiness check is local software, not an LLM polling loop.
+    deadline=$(( $(now)+8 ))
+    until reusable_runtime "$pane" "$terminal" "$workspace"; do
+        (( $(now)<deadline )) || return 1
+        sleep 0.25
+    done
+}
+caller_info() {
+    [[ "${HERDR_ENV:-}" == 1 && -S "${HERDR_SOCKET_PATH:-}" && -n "${HERDR_PANE_ID:-}" ]] || die "Initialize from the intended Herdr agent pane."
+    bin=$(command -v herdr) || die "Herdr missing."
+    info=$(timeout 10 "$bin" agent get "$HERDR_PANE_ID" | jq -ce '.result.agent | select(type=="object")') || die "Herdr cannot identify this agent."
+    jq -e --arg pane "$HERDR_PANE_ID" '.pane_id==$pane and (.terminal_id|type=="string" and length>0) and (.workspace_id|type=="string" and length>0)' <<<"$info" >/dev/null || die "Caller identity could not be verified."
+}
+name_caller() {
+    local terminal session actual
+    actual=$(jq -r '.name // ""' <<<"$info")
+    [[ "$actual" == "$name" ]] && return 0
+    terminal=$(jq -er .terminal_id <<<"$info")
+    session=$(jq -r '.agent_session.value // ""' <<<"$info")
+    # Target only the calling pane, never another agent with this name.
+    # Herdr rejects names already owned by another live agent.
+    timeout 10 "$bin" agent rename "$HERDR_PANE_ID" "$name" >/dev/null || die "Cannot assign profile name $name to this pane; check for a live name conflict."
+    caller_info
+    jq -e --arg name "$name" --arg terminal "$terminal" --arg session "$session" '.name==$name and .terminal_id==$terminal and ($session=="" or .agent_session.value==$session)' <<<"$info" >/dev/null || die "Agent identity changed while naming."
+}
 agent_info() {
     local response
     response=$(herdr_call agent get "$(get .agent)" 2>/dev/null) || return 1
@@ -362,30 +397,88 @@ deliver() {
         return 0
     done
 }
-case "${1:-help}" in
-bind)
-    lock -x
-    mode="${2:-standalone}"; [[ "$mode" =~ ^(standalone|worker|hybrid|coordinator)$ ]] || die "Invalid mode."
-    [[ "${HERDR_ENV:-}" == 1 && -S "${HERDR_SOCKET_PATH:-}" && -n "${HERDR_PANE_ID:-}" ]] || die "Bind from the intended Herdr pane."
-    bin=$(command -v herdr) || die "Herdr missing."
-    info=$("$bin" agent get "$HERDR_PANE_ID" | jq -ce '.result.agent')
-    [[ $(jq -r .name <<<"$info") == "$name" ]] || die "Name this live Herdr agent $name first."
-    if active_job; then die "Cannot change binding during an active campaign. Use rebind to refresh the same identity."; fi
-    archive_acked
-    [[ -z $(pending) ]] || die "Acknowledge outstanding events before changing project/mode; use rebind to preserve scope."
-    root=""; remote=""; branch=""; inbox=""
+# Bind and initialize share one locked path; no recursive lock acquisition.
+bind_project() {
+    local mode=$1 branch=$2 inbox=$3 project=$4 root="" remote=""
     if [[ "$mode" == worker || "$mode" == hybrid ]]; then
         root=$(git rev-parse --show-toplevel); remote=$(git -C "$root" remote get-url origin)
-        branch="${3:-main}"; git check-ref-format "refs/heads/$branch"
-        inbox="${4:-collab/tasks}"; [[ "$inbox" =~ ^[a-zA-Z0-9_/-]+$ && "$inbox" != /* && "$inbox" != */ && "$inbox" != *//* ]] || die "Invalid inbox path."
+        git check-ref-format "refs/heads/$branch"
+        [[ "$inbox" =~ ^[a-zA-Z0-9_/-]+$ && "$inbox" != /* && "$inbox" != */ && "$inbox" != *//* ]] || die "Invalid inbox path."
         prepare_baseline "$root" "$remote" "$branch" "$inbox"
+    else
+        branch=""; inbox=""
     fi
     jq --arg mode "$mode" --arg socket "$HERDR_SOCKET_PATH" --arg bin "$bin" \
-       --argjson info "$info" --arg root "$root" --arg remote "$remote" --arg branch "$branch" --arg inbox "$inbox" \
-       '.mode=$mode | .socket=$socket | .herdr=$bin | .terminal=$info.terminal_id | .pane=$info.pane_id | .session=($info.agent_session.value // "") | .repo=$root | .remote=$remote | .branch=$branch | .inbox=$inbox | .bound=true | .enabled=true' "$cfg" | atomic "$cfg"
+       --argjson info "$info" --arg root "$root" --arg remote "$remote" --arg branch "$branch" --arg inbox "$inbox" --arg project "$project" \
+       '.mode=$mode | .socket=$socket | .herdr=$bin | .terminal=$info.terminal_id | .pane=$info.pane_id | .session=($info.agent_session.value // "") | .repo=$root | .remote=$remote | .branch=$branch | .inbox=$inbox | .project=$project | .bound=true | .enabled=true' "$cfg" | atomic "$cfg"
     rm -f "$state/last-fetch"
     echo "Bound $name in $mode mode."
+}
+default_inbox() {
+    local root relative
+    root=$(git rev-parse --show-toplevel) || return 1
+    relative=$(git rev-parse --show-prefix)
+    printf '%scollab/tasks\n' "$relative"
+}
+ensure_timer() {
+    if ! timeout 8 systemctl --user is-active --quiet rad-agent-watch.timer; then
+        timeout 8 systemctl --user start rad-agent-watch.timer || die "Cannot start the installed user watchdog timer. Check installation; no compute was launched."
+        timeout 8 systemctl --user is-active --quiet rad-agent-watch.timer || die "Watchdog timer is not confirmed active."
+    fi
+}
+case "${1:-help}" in
+init|bind)
+    lock -x
+    operation=$1
+    [[ $# -le 4 ]] || die "Usage: rad-agent init|bind [MODE] [BRANCH] [INBOX]"
+    caller_info
+    project=$(pwd -P)
+    old_project=$(jq -r '.project // ""' "$cfg")
+    old_mode=$(jq -r '.mode // "standalone"' "$cfg")
+    same=false
+    if [[ $(jq -r '.bound // false' "$cfg") == true && "$old_project" == "$project" && "$(jq -r '.socket // ""' "$cfg")" == "$HERDR_SOCKET_PATH" ]] && identity_ok "$info"; then same=true; fi
+    mode="${2:-standalone}"
+    # A no-argument init in the same project preserves explicit collaboration.
+    if [[ "$operation" == init && $# == 1 && "$old_project" == "$project" ]]; then mode=$old_mode; fi
+    [[ "$mode" =~ ^(standalone|worker|hybrid|coordinator)$ ]] || die "Invalid mode."
+    branch=""; inbox=""
+    if [[ "$mode" == worker || "$mode" == hybrid ]]; then
+        if [[ "$old_project" == "$project" && "$old_mode" == "$mode" ]]; then
+            branch="${3:-$(jq -r '.branch // "main"' "$cfg")}"; inbox="${4:-$(jq -r '.inbox // ""' "$cfg")}"
+        else
+            branch="${3:-main}"; inbox="${4:-}"
+        fi
+        if [[ -z "$inbox" ]]; then
+            if [[ "$operation" == init ]]; then inbox=$(default_inbox) || die "Collaborative mode requires a Git project."; else inbox="collab/tasks"; fi
+        fi
+    elif (( $#>2 )); then die "Branch and inbox are only valid in worker/hybrid mode."; fi
+    archive_acked
+    unchanged=false
+    if [[ "$same" == true && "$mode" == "$old_mode" && "$branch" == "$(jq -r '.branch // ""' "$cfg")" && "$inbox" == "$(jq -r '.inbox // ""' "$cfg")" ]]; then unchanged=true; fi
+    if [[ "$operation" == bind || "$unchanged" != true ]]; then
+        active_job && die "Cannot change binding during an active campaign. Use rebind to recover the same session."
+        [[ -z $(pending) ]] || die "Pending events belong to the previous binding. Resolve them before changing project/mode; use rebind only to recover that binding."
+    fi
+    if [[ "$operation" == init ]]; then
+        # An explicitly disabled binding is not automatically re-enabled.
+        if [[ $(jq -r '.bound // false' "$cfg") == true && $(jq -r '.enabled // false' "$cfg") != true ]]; then die "Runtime was disabled by the operator. Explicitly enable it before initialization."; fi
+        name_caller
+        ensure_timer
+    else
+        [[ $(jq -r .name <<<"$info") == "$name" ]] || die "Name this live Herdr agent $name first, or run rad-agent init."
+    fi
+    if [[ "$operation" == bind || "$unchanged" != true ]]; then
+        bind_project "$mode" "$branch" "$inbox" "$project"
+    fi
+    if [[ "$operation" == init ]]; then
+        # On resume, never alter the layout of an active campaign.
+        if ! active_job && [[ "$mode" != coordinator && $(jq -r '.backend // "herdr"' "$cfg") == herdr ]]; then
+            ensure_runtime "$(jq -er .workspace_id <<<"$info")" "$project" || die "Runtime tab is not confirmed ready; no compute was launched."
+        fi
+        jq -c '{agent,mode,project,bound,enabled,backend:(.backend // "herdr"),runtime_pane,cpu_quota,memory_max,max_runtime_sec,allow_gpu}' "$cfg"
+    fi
     ;;
+
 rebind)
     lock -x
     [[ $(get .bound) == true ]] || die "Bind a project first."
@@ -398,7 +491,9 @@ rebind)
     ;;
 launch)
     lock -x
-    [[ $(get .bound) == true && $(get .enabled) == true ]] || die "Bind and enable the agent first."
+    [[ $(get .bound) == true && $(get .enabled) == true ]] || die "Initialize and enable the agent first."
+    project=$(jq -r '.project // ""' "$cfg"); cwd=$(pwd -P)
+    if [[ -n "$project" && "$cwd" != "$project" && "$cwd" != "$project/"* ]]; then die "Current directory is outside the bound research project; run init from the intended project root."; fi
     timeout 8 systemctl --user is-active --quiet rad-agent-watch.timer || die "Watchdog timer is inactive; enable it before launching unattended compute."
     active_job && die "An active campaign already exists."
     label=${2:?label}; seconds=${3:?seconds}; profile=${4:?resource profile}
@@ -436,19 +531,11 @@ launch)
     quota=$(get .cpu_quota); [[ "$quota" == 0 ]] || args+=(--property="CPUQuota=$quota%")
     memory=$(jq -r '.memory_max // ""' "$cfg"); [[ -z "$memory" ]] || args+=(--property="MemoryMax=$memory")
     if [[ "$backend" == herdr ]]; then
-        # Reuse only a previously runtime-owned, unchanged, unfocused shell.
-        # Never inject into a user-owned pane discovered merely by its label.
         workspace=$(jq -er '.workspace_id' <<<"$info")
-        runtime_pane=$(jq -r '.runtime_pane // empty' "$cfg")
-        runtime_terminal=$(jq -r '.runtime_terminal // empty' "$cfg")
-        if [[ -z "$runtime_pane" || -z "$runtime_terminal" ]] || ! reusable_runtime "$runtime_pane" "$runtime_terminal" "$workspace"; then
-            if ! created=$(herdr_call tab create --workspace "$workspace" --cwd "$PWD" --label runtime --no-focus) ||
-               ! runtime_pane=$(jq -er '.result.root_pane.pane_id' <<<"$created"); then
-                set_job '.state="finished"'; event "$id-failed" FAILED "Could not create runtime pane for campaign $id."; die "Runtime pane creation failed."
-            fi
-            runtime_terminal=$(jq -r '.result.root_pane.terminal_id // empty' <<<"$created")
-            jq --arg pane "$runtime_pane" --arg terminal "$runtime_terminal" '.runtime_pane=$pane | .runtime_terminal=$terminal' "$cfg" | atomic "$cfg"
+        if ! ensure_runtime "$workspace" "$PWD"; then
+            set_job '.state="finished"'; event "$id-failed" FAILED "Could not prepare a safe runtime pane for campaign $id."; die "Runtime pane preparation failed."
         fi
+        runtime_pane=$(get .runtime_pane)
         set_job --arg pane "$runtime_pane" '.runtime_pane=$pane'
         # Bash %q safely preserves arbitrary argv in a private executable script.
         # The outer shell sees only one POSIX-quoted absolute script path.
@@ -538,6 +625,7 @@ disable|enable)
     ;;
 help|--help)
     cat <<'HELP'
+rad-agent init [standalone|worker|hybrid|coordinator] [branch] [inbox-path]
 rad-agent bind standalone|worker|hybrid|coordinator [branch] [inbox-path]
 rad-agent launch LABEL SECONDS cpu-only|gpu-only|cpu-or-gpu|dual-lane [--backend herdr|systemd] [--min-cpu CORES] [--min-gpu PERCENT] -- COMMAND [ARGS...]
 rad-agent rebind | status | verify-start | next | task EVENT | ack EVENT | enable | disable

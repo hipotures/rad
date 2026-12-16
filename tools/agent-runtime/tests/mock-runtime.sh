@@ -27,7 +27,11 @@ cat > "$tmp/bin/herdr" <<'MOCK'
 #!/usr/bin/env bash
 case "$1 $2" in
   'agent get')
-    jq -n --arg status "$(cat "$MOCK_DIR/agent-status")" '{result:{agent:{name:"agent-4070",terminal_id:"terminal-1",pane_id:"w1:p1",workspace_id:"w1",agent_session:{value:"session-1"},agent_status:$status,interactive_ready:true}}}';;
+    jq -n --arg status "$(cat "$MOCK_DIR/agent-status")" --arg name "$(cat "$MOCK_DIR/agent-name" 2>/dev/null || true)" '{result:{agent:{name:$name,terminal_id:"terminal-1",pane_id:"w1:p1",workspace_id:"w1",agent_session:{value:"session-1"},agent_status:$status,interactive_ready:true}}}';;
+  'agent rename')
+    [[ "$3" == w1:p1 && "$4" == agent-4070 ]] || exit 1
+    [[ ! -e "$MOCK_DIR/name-conflict" ]] || exit 1
+    printf '%s\n' "$4" > "$MOCK_DIR/agent-name";;
   'tab create')
     echo created >> "$MOCK_DIR/tabs"
     echo '{"result":{"root_pane":{"pane_id":"w1:p2","terminal_id":"runtime-1"}}}';;
@@ -64,13 +68,27 @@ cfg="$XDG_CONFIG_HOME/rad-agent/profile.json"
 state="$XDG_STATE_HOME/rad-agent"
 jq -n '{agent:"agent-4070",cpu_quota:400,max_runtime_sec:900,allow_gpu:false,mode:"standalone",bound:false,enabled:false}' > "$cfg"
 echo working > "$MOCK_DIR/agent-status"
-"$runtime" bind standalone
+# Init owns only the calling agent and its own runtime tab.
+touch "$MOCK_DIR/name-conflict"
+if "$runtime" init; then exit 1; fi
+test ! -e "$MOCK_DIR/tabs"
+rm "$MOCK_DIR/name-conflict"
+"$runtime" init | tail -n 1 | jq -e '.agent=="agent-4070" and .mode=="standalone" and .runtime_pane=="w1:p2" and .bound==true' >/dev/null
+test "$(cat "$MOCK_DIR/agent-name")" == agent-4070
+"$runtime" init
+test "$(wc -l < "$MOCK_DIR/tabs")" -eq 1
+"$runtime" disable
+if "$runtime" init; then exit 1; fi
+"$runtime" enable
 unit() { printf 'LoadState=loaded\nActiveState=%s\nSubState=%s\nResult=%s\nControlGroup=\n' "$1" "$2" "$3" > "$MOCK_DIR/unit"; }
 current() {
     jq -n --arg id "$1" --arg cwd "$PWD" --arg profile "$2" --argjson last "$(date +%s)" '{id:$id,label:$id,unit:"mock.scope",backend:"herdr",resources:$profile,cwd:$cwd,state:"running",last_active:$last,sample_time:0,cpu_sample:0,min_cpu:11,min_gpu:85}' > "$state/current.json"
 }
 unit active running success
 current smoke cpu-only
+"$runtime" init
+if (cd "$tmp" && "$runtime" init); then exit 1; fi
+test "$(wc -l < "$MOCK_DIR/tabs")" -eq 1
 "$runtime" worker smoke /bin/true
 "$runtime" tick
 test -z "$("$runtime" next)"
@@ -159,7 +177,8 @@ echo historical > collab/tasks/agent-4070/old.md
 git add . && git commit -qm historical
 git clone -q --bare . "$tmp/origin.git"
 git remote add origin "$tmp/origin.git"
-"$runtime" bind hybrid main collab/tasks
+"$runtime" init hybrid main collab/tasks
+"$runtime" init | tail -n 1 | jq -e '.mode=="hybrid"' >/dev/null
 "$runtime" tick
 test -z "$("$runtime" next)"
 echo new > collab/tasks/agent-4070/new.md
