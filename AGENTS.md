@@ -314,6 +314,8 @@ If authentication, network access, permissions or another actual blocker prevent
 
 ## Completion Standard
 
+For an authorized autonomous campaign, a verified foreground-supervisor handoff ends the active LLM turn without ending the scientific task. Resume on an actionable event; never interpret the completion criteria as permission to poll or hold the model turn open.
+
 Continue working until one of these is true:
 
 - the goal is achieved and verified

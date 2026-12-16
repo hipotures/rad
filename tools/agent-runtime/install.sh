@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # rad-agent-runtime installer
 set -euo pipefail
+export LC_ALL=C
 umask 077
 src=$(cd "$(dirname "$0")" && pwd)
 profile=""; enable=false; bootstrap=false; desktop_gpu=false
@@ -21,6 +22,13 @@ case "$profile" in
 esac
 for c in bash jq flock systemctl systemd-run git timeout; do command -v "$c" >/dev/null || { echo "Missing dependency: $c" >&2; exit 1; }; done
 bash -n "$src/rad-agent"
+if [[ "$profile" != agent-4070 ]]; then
+    linger=unknown
+    if command -v loginctl >/dev/null; then linger=$(loginctl show-user "$(id -u)" -p Linger --value 2>/dev/null || echo unknown); fi
+    if [[ "$linger" != yes ]]; then
+        printf 'WARNING: systemd user lingering is not confirmed (%s). Logging out may stop the watchdog or user services. Ask the administrator to enable lingering before unattended runs.\n' "$linger" >&2
+    fi
+fi
 conf="${XDG_CONFIG_HOME:-$HOME/.config}/rad-agent"
 units="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 mkdir -p "$HOME/.local/bin" "$conf" "$units"

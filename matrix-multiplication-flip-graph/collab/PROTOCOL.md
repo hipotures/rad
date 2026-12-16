@@ -12,7 +12,7 @@ This workspace runs a two-role research pipeline synchronized exclusively throug
    - `OPERATOR` writes ONLY `collab/STATUS.md`, `collab/cycles.jsonl`, `code/cycles-4090/v*.sh`, `results/` (via `cycle_ops.py promote`), and `pareto/` (via `pareto_select.py`). **Never edits `collab/DIRECTIVE.md` or `code/fmm/`.**
    - `ARCHITECT` writes `collab/DIRECTIVE.md`, `code/fmm/`, analysis/benchmark scripts in `code/`, and R&D reports. **Never edits `collab/STATUS.md`.**
 2. **30-Minute Autonomous Cadence (Zero Stalling).**
-   - `OPERATOR` bundles ~1800s (25–35 min) of GPU jobs per cycle (e.g., `6x300s` or `10x180s`), launches in the background, pushes updated `STATUS.md`, and **ends the active LLM turn** after verified handoff. The local supervisor continues routine cycles autonomously.
+   - `OPERATOR` bundles ~1800s (25–35 min) of GPU jobs per cycle (e.g., `6x300s` or `10x180s`), launches a foreground supervisor using the registered runtime (no nested detach), pushes updated `STATUS.md`, and **ends the active LLM turn** after verified handoff. The local supervisor continues routine cycles autonomously.
    - `OPERATOR` **NEVER stops waiting for the Architect**. When `directive_id` is unchanged, `OPERATOR` advances `queue_cursor` through `standing_queue` in `collab/DIRECTIVE.md` (wrapping around with fresh seeds).
    - `ARCHITECT` examines compact status at actionable events or during active R&D. A deterministic local Git watcher may fetch assignments at its configured interval. When there is not enough new evidence, leave `DIRECTIVE.md` untouched and continue authorized local work or end the turn.
 3. **Dual-Track Isolation (Track 1 vs Track 2).**

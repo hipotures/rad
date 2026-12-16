@@ -49,8 +49,8 @@ Roles are **NOT** hardcoded by model name in the repository. At session start an
    - Update `cycles_since_rank_drop`: reset to `0` on any strict Track 1 rank/ring drop; increment on Track 1 cycles with 0 drops. If `>= escalation_threshold`, set `escalation: open` and update `Top Walls` (max 3 terse lines) in `collab/STATUS.md`, then **keep running `standing_queue`**.
 4. **Launch Next ~30-Min Cycle:**
    - Execute recipe `standing_queue[queue_cursor]` from `collab/DIRECTIVE.md` using `python3 code/cycle_ops.py launch ...` (fresh seed every cycle) and advance `queue_cursor` (`Q0 -> ... -> Qk -> Q0`).
-   - Start the generated `code/cycles-4090/v<V>.sh` script in the background (`> work/raw/.../run.log 2>&1`).
-5. **Publish & Sleep (~30 min):**
+   - Execute the generated `code/cycles-4090/v<V>.sh` script as a foreground child of the registered supervisor, using `rad-agent launch` for the campaign. Do not detach again inside the supervisor; wait for every required child.
+5. **Publish & Handoff:**
    - Overwrite `collab/STATUS.md` in place (`<= 35` lines) with `active_run`, `active_eta_utc`, `queue_cursor`, and latest wins/walls.
    - Audit staged task-owned paths: `(cd "$(git rev-parse --show-toplevel)" && python3 tools/archive_workspace.py audit --staged-only)`, commit, and `git push origin main`.
    - **End the active model turn after the verified handoff.** The supervisor continues routine cycles; a verified completion notification or external watchdog resumes the agent only for an actionable decision.

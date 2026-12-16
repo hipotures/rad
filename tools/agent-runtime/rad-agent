@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # rad-agent-runtime managed v1
 set -euo pipefail
+export LC_ALL=C
 umask 077
 cfg="${XDG_CONFIG_HOME:-$HOME/.config}/rad-agent/profile.json"
 state="${XDG_STATE_HOME:-$HOME/.local/state}/rad-agent"
 self="$(readlink -f "$0")"
-mkdir -p "$state/events" "$state/jobs"
+mkdir -p "$state/events/archive" "$state/jobs"
 die() { printf '%s\n' "$*" >&2; exit 1; }
 now() { date +%s; }
 valid_id() { [[ "$1" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$ ]]; }
@@ -15,7 +16,7 @@ jget() { jq -er "$1" "$job"; }
 lock() { exec 9>"$state/lock"; flock "$@" 9; }
 event() {
     local id=$1 kind=$2 message=$3 path="$state/events/$1.json"
-    [[ -e "$path" ]] && return 0
+    [[ -e "$path" || -e "$state/events/archive/$id.json" ]] && return 0
     jq -n --arg id "$id" --arg kind "$kind" --arg message "$message" \
        --argjson ts "$(now)" '{id:$id,kind:$kind,message:$message,created:$ts,attempts:0,last_sent:0,acked:false}' | atomic "$path"
 }
@@ -65,8 +66,21 @@ job="$state/current.json"
 active_job() { [[ -f "$job" ]] && jq -e '.state=="running"' "$job" >/dev/null; }
 set_job() { jq "$@" "$job" | atomic "$job"; }
 update_event() { local f=$1; shift; jq "$@" "$f" | atomic "$f"; }
+archive_event() {
+    local f=$1
+    update_event "$f" --argjson ts "$(now)" '.acked=true | .ack_time=$ts'
+    mv -f -- "$f" "$state/events/archive/${f##*/}"
+}
+archive_acked() {
+    local f
+    for f in "$state/events/"*.json; do
+        [[ -f "$f" ]] || continue
+        if jq -e '.acked==true' "$f" >/dev/null; then mv -f -- "$f" "$state/events/archive/${f##*/}"; fi
+    done
+}
+retry_delay() { case "$1" in 0|1) echo 600;; 2) echo 1800;; 3) echo 7200;; *) echo 21600;; esac; }
 poll_tasks() {
-    local mode root remote branch topic ref last ts commit path id size f key
+    local mode root remote branch topic ref last ts commit path id size f key baseline baseline_file
     mode=$(get .mode)
     [[ "$mode" == worker || "$mode" == hybrid ]] || return 0
     root=$(get .repo); remote=$(get .remote); branch=$(get .branch); topic=$(get .inbox)
@@ -79,27 +93,42 @@ poll_tasks() {
     GIT_TERMINAL_PROMPT=0 timeout 45 git -C "$root" fetch --quiet --no-tags --no-write-fetch-head origin \
         "refs/heads/$branch:$ref" 2>/dev/null || return 0
     commit=$(git -C "$root" rev-parse "$ref") || return 0
+    key=$(printf '%s\n' "$remote" "$branch" "$topic" "$name" | sha256sum | cut -c1-32)
+    mkdir -p "$state/baselines"
+    baseline_file="$state/baselines/$key"
+    if [[ ! -f "$baseline_file" ]]; then
+        # First successful fetch defines the baseline, not a backlog to execute.
+        printf '%s\n' "$commit" | atomic "$baseline_file"
+        return 0
+    fi
+    baseline=$(cat "$baseline_file")
+    if ! git -C "$root" cat-file -e "$baseline^{commit}" 2>/dev/null; then
+        event "baseline-$key" CONFIGURATION "Git task baseline missing locally. Review the inbox and explicitly reset the baseline; no historical tasks were queued."
+        return 0
+    fi
     while IFS= read -r path; do
         [[ "$path" == "$topic/$name/"*.md ]] || continue
         id="${path##*/}"; id="${id%.md}"; valid_id "$id" || continue
         key=$(printf '%s\n' "$remote" "$branch" "$path" | sha256sum | cut -c1-32)
-        f="$state/events/task-$key.json"; [[ ! -e "$f" ]] || continue
+        f="$state/events/task-$key.json"; [[ ! -e "$f" && ! -e "$state/events/archive/task-$key.json" ]] || continue
+        # Existing baseline files are historical, even if subsequently modified.
+        if git -C "$root" cat-file -e "$baseline:$path" 2>/dev/null; then continue; fi
         size=$(git -C "$root" cat-file -s "$commit:$path") || continue
         (( size <= 4096 )) || continue
         jq -n --arg id "task-$key" --arg path "$path" --arg commit "$commit" \
             --arg root "$root" --argjson ts "$ts" \
-            '{id:$id,kind:"TASK",message:("New assigned Git task "+$path+". Inspect it with rad-agent task."),path:$path,commit:$commit,repo:$root,created:$ts,attempts:0,last_sent:0,acked:false}' | atomic "$f"
+            '{id:$id,kind:"TASK",message:("New assigned Git task "+$path+". Inspect it with rad-agent task "+$id+"."),path:$path,commit:$commit,repo:$root,created:$ts,attempts:0,last_sent:0,acked:false}' | atomic "$f"
     done < <(git -C "$root" ls-tree -r --name-only "$commit" -- "$topic/$name/")
 }
 close_inactivity() {
     local f id=$1
     for f in "$state/events/$id-idle-"*.json; do
-        if [[ -f "$f" ]]; then update_event "$f" '.acked=true'; fi
+        if [[ -f "$f" ]]; then archive_event "$f"; fi
     done
 }
 inspect_job() {
     active_job || return 0
-    local id dir unit props status result rc ts cg cpu previous delta elapsed cores gpu profile ok last
+    local id dir unit props status result rc ts cg cpu previous delta elapsed cores gpu profile ok last min_cpu min_gpu cpu_ok gpu_ok unknown_since
     id=$(jget .id); unit=$(jget .unit); dir="$state/jobs/$id"; ts=$(now)
     if [[ -f "$dir/exit.json" ]]; then
         rc=$(jq -er .exit_code "$dir/exit.json")
@@ -144,23 +173,34 @@ inspect_job() {
         # GPU utilization is host-wide, advisory, and not attribution to this campaign.
         if ! gpu=$(timeout 5 nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits 2>/dev/null | awk '/^[[:space:]]*[0-9]+[[:space:]]*$/ {if($1>m)m=$1;n++} END{if(n)print m+0;else print "unknown"}'); then gpu=unknown; fi
     fi
-    # Missing readings are unknown, not zero. Avoid declaring inactivity from unavailable sensors.
-    if [[ "$profile" == cpu-only && "$cores" != unknown ]]; then
-        ok=$(awk -v c="$cores" 'BEGIN{print c>=0.25?"true":"false"}')
-    elif [[ "$profile" == gpu-only && "$gpu" =~ ^[0-9]+$ ]]; then
-        ok=$([[ "$gpu" -ge 5 ]] && echo true || echo false)
-    elif [[ "$cores" != unknown && "$gpu" =~ ^[0-9]+$ ]]; then
-        ok=$(jq -n --argjson c "$cores" --argjson g "$gpu" --arg p "$profile" 'if $p=="dual-lane" then ($c>=0.25 and $g>=5) else ($c>=0.25 or $g>=5) end')
-    else ok=unknown; fi
-    last=$(jget .last_active)
-    if [[ "$ok" != false ]]; then last=$ts; fi
-    set_job --argjson cpu "$cpu" --argjson ts "$ts" --argjson last "$last" --arg cores "$cores" --arg gpu "$gpu" '.cpu_sample=$cpu | .sample_time=$ts | .last_active=$last | .cpu_cores=$cores | .gpu_util=$gpu'
-    if (( ts-last >= 300 )); then
-        event "$id-idle-$last" INACTIVITY "Campaign $id: expected resources inactive for five minutes (CPU $cores cores, GPU $gpu%). Check progress; ignore if expected."
+    min_cpu=$(jq -r '.min_cpu // 0.25' "$job"); min_gpu=$(jq -r '.min_gpu // 5' "$job")
+    cpu_ok=unknown; gpu_ok=unknown
+    if [[ "$cores" != unknown ]]; then cpu_ok=$(awk -v c="$cores" -v m="$min_cpu" 'BEGIN{print c>=m?"true":"false"}'); fi
+    if [[ "$gpu" =~ ^[0-9]+$ ]]; then gpu_ok=$(awk -v g="$gpu" -v m="$min_gpu" 'BEGIN{print g>=m?"true":"false"}'); fi
+    ok=unknown
+    case "$profile" in
+        cpu-only) ok=$cpu_ok;;
+        gpu-only) ok=$gpu_ok;;
+        dual-lane) if [[ "$cpu_ok" == false || "$gpu_ok" == false ]]; then ok=false; elif [[ "$cpu_ok" == true && "$gpu_ok" == true ]]; then ok=true; fi;;
+        cpu-or-gpu) if [[ "$cpu_ok" == true || "$gpu_ok" == true ]]; then ok=true; elif [[ "$cpu_ok" == false && "$gpu_ok" == false ]]; then ok=false; fi;;
+    esac
+    last=$(jget .last_active); unknown_since=$(jq -r '.unknown_since // 0' "$job")
+    if [[ "$ok" == true ]]; then last=$ts; fi
+    if [[ "$ok" == unknown ]]; then
+        if (( unknown_since==0 )); then unknown_since=$ts; fi
+    else unknown_since=0; fi
+    set_job --argjson cpu "$cpu" --argjson ts "$ts" --argjson last "$last" --argjson unknown "$unknown_since" --arg cores "$cores" --arg gpu "$gpu" --arg ok "$ok" '.cpu_sample=$cpu | .sample_time=$ts | .last_active=$last | .unknown_since=$unknown | .cpu_cores=$cores | .gpu_util=$gpu | .resource_health=$ok'
+    if [[ "$ok" == false ]] && (( ts-last >= 300 )); then
+        event "$id-idle-$last" INACTIVITY "Campaign $id: expected resources below threshold (CPU $cores/$min_cpu cores, GPU $gpu/$min_gpu%). Inspect bounded progress evidence."
+    elif [[ "$ok" == unknown ]] && (( ts-unknown_since >= 300 )); then
+        event "$id-telemetry-$unknown_since" TELEMETRY_UNAVAILABLE "Campaign $id: required CPU/GPU telemetry unavailable for five minutes. Check sensors or driver; do not assume completion."
     fi
-    # Close obsolete inactivity events when progress resumes.
-    if [[ "$ok" == true ]]; then
-        close_inactivity "$id"
+    if [[ "$ok" == true ]]; then close_inactivity "$id"; fi
+    if [[ "$ok" != unknown ]]; then
+        local f
+        for f in "$state/events/$id-telemetry-"*.json; do
+            if [[ -f "$f" ]]; then archive_event "$f"; fi
+        done
     fi
 }
 report_metadata() {
@@ -177,7 +217,7 @@ report_metadata() {
     fi
 }
 deliver() {
-    local info f ts sent attempts id kind msg
+    local info f ts sent attempts id kind msg delay transport
     [[ $(jq -r '.bound // false' "$cfg") == true ]] || return 0
     [[ $(jq -r '.enabled // false' "$cfg") == true ]] || return 0
     info=$(agent_info) || return 0
@@ -192,14 +232,17 @@ deliver() {
     done
     for f in "$state/events/"*.json; do
         [[ -f "$f" ]] || continue
-        jq -e '.acked==false and .attempts<3' "$f" >/dev/null || continue
+        jq -e '.acked==false' "$f" >/dev/null || continue
         kind=$(jq -r .kind "$f")
         if active_job && [[ "$kind" == TASK ]]; then continue; fi
-        sent=$(jq -r .last_sent "$f"); (( ts-sent >= 600 )) || continue
+        sent=$(jq -r .last_sent "$f"); attempts=$(jq -r .attempts "$f"); delay=$(retry_delay "$attempts")
+        (( ts-sent >= delay )) || continue
         id=$(jq -r .id "$f"); msg=$(jq -r .message "$f")
         # Record before sending: ambiguous delivery must not cause immediate retries.
         update_event "$f" --argjson ts "$ts" '.attempts+=1 | .last_sent=$ts'
-        herdr_call agent prompt "$name" "[RaD event $id] $msg Run rad-agent next, acknowledge the event with rad-agent ack $id after recording a safe decision. Do not poll running jobs." >/dev/null 2>&1 || true
+        transport=uncertain
+        if herdr_call agent prompt "$name" "[RaD event $id] $msg Run rad-agent next, acknowledge the event with rad-agent ack $id after recording a safe decision. Do not poll running jobs." >/dev/null 2>&1; then transport=submitted; fi
+        update_event "$f" --arg transport "$transport" '.transport=$transport'
         return 0
     done
 }
@@ -240,8 +283,20 @@ launch)
     [[ $(get .bound) == true && $(get .enabled) == true ]] || die "Bind and enable the agent first."
     active_job && die "An active campaign already exists."
     label=${2:?label}; seconds=${3:?seconds}; profile=${4:?resource profile}
-    valid_id "$label" && [[ "$seconds" =~ ^[1-9][0-9]{0,7}$ && "$profile" =~ ^(cpu-only|gpu-only|cpu-or-gpu|dual-lane)$ && "${5:-}" == -- ]] || die "Invalid launch arguments."
-    shift 5; [[ $# -gt 0 ]] || die "Missing command."
+    valid_id "$label" && [[ "$seconds" =~ ^[1-9][0-9]{0,7}$ && "$profile" =~ ^(cpu-only|gpu-only|cpu-or-gpu|dual-lane)$ ]] || die "Invalid launch arguments."
+    shift 4; min_cpu=""; min_gpu=""
+    while [[ $# -gt 0 && "$1" != -- ]]; do
+        case "$1" in
+            --min-cpu) min_cpu=${2:?minimum CPU cores}; shift 2;;
+            --min-gpu) min_gpu=${2:?minimum GPU percent}; shift 2;;
+            *) die "Unknown launch option: $1";;
+        esac
+    done
+    [[ "${1:-}" == -- ]] || die "Missing -- separator."; shift; [[ $# -gt 0 ]] || die "Missing command."
+    if [[ "$profile" == dual-lane && ( -z "$min_cpu" || -z "$min_gpu" ) ]]; then die "dual-lane requires explicit --min-cpu and --min-gpu thresholds."; fi
+    min_cpu=${min_cpu:-0.25}; min_gpu=${min_gpu:-5}
+    [[ "$min_cpu" =~ ^(0|[1-9][0-9]*)(\.[0-9]+)?$ && "$min_gpu" =~ ^(0|[1-9][0-9]*)(\.[0-9]+)?$ ]] || die "Invalid thresholds."
+    jq -en --argjson c "$min_cpu" --argjson g "$min_gpu" '$c>0 and $g>0 and $g<=100' >/dev/null || die "Thresholds must be positive; GPU <= 100."
     max=$(get .max_runtime_sec); (( max==0 || seconds<=max )) || die "Runtime exceeds host profile."
     [[ $(get .allow_gpu) == true || "$profile" == cpu-only ]] || die "GPU use is disabled for this profile."
     [[ "${HERDR_ENV:-}" == 1 && "${HERDR_PANE_ID:-}" == "$(get .pane)" && "${HERDR_SOCKET_PATH:-}" == "$(get .socket)" ]] || die "Launch from the bound Herdr pane."
@@ -249,8 +304,8 @@ launch)
     identity_ok "$info" || die "Agent identity changed; rebind explicitly."
     id="$(date -u +%Y%m%dT%H%M%S)-$(cat /proc/sys/kernel/random/uuid | cut -c1-8)"
     unit="rad-agent-$id.service"; mkdir "$state/jobs/$id"
-    jq -n --arg id "$id" --arg label "$label" --arg unit "$unit" --arg resources "$profile" --arg cwd "$PWD" --argjson ts "$(now)" \
-       '{id:$id,label:$label,unit:$unit,resources:$resources,cwd:$cwd,state:"running",last_active:$ts,sample_time:0,cpu_sample:0}' | atomic "$job"
+    jq -n --arg id "$id" --arg label "$label" --arg unit "$unit" --arg resources "$profile" --arg cwd "$PWD" --argjson ts "$(now)" --argjson c "$min_cpu" --argjson g "$min_gpu" \
+       '{id:$id,label:$label,unit:$unit,resources:$resources,cwd:$cwd,state:"running",last_active:$ts,sample_time:0,cpu_sample:0,min_cpu:$c,min_gpu:$g,unknown_since:0}' | atomic "$job"
     args=(--user --unit="$unit" --property=RemainAfterExit=yes --property=RuntimeMaxSec="$seconds" --working-directory="$PWD" --setenv="PATH=$PATH" --setenv="XDG_STATE_HOME=${XDG_STATE_HOME:-$HOME/.local/state}")
     quota=$(get .cpu_quota); [[ "$quota" == 0 ]] || args+=(--property="CPUQuota=$quota%")
     memory=$(jq -r '.memory_max // ""' "$cfg"); [[ -z "$memory" ]] || args+=(--property="MemoryMax=$memory")
@@ -262,6 +317,7 @@ launch)
 tick)
     lock -n -x || exit 0
     [[ $(jq -r '.enabled // false' "$cfg") == true ]] || exit 0
+    archive_acked
     inspect_job
     poll_tasks
     deliver
@@ -279,8 +335,10 @@ task)
 ack)
     lock -x
     id=${2:?event ID}; valid_id "$id" || die "Invalid event."
-    f="$state/events/$id.json"; [[ -f "$f" ]] || die "No event."
-    update_event "$f" '.acked=true'
+    f="$state/events/$id.json"
+    if [[ ! -f "$f" && -f "$state/events/archive/$id.json" ]]; then echo "Already acknowledged $id."; exit 0; fi
+    [[ -f "$f" ]] || die "No event."
+    archive_event "$f"
     echo "Acknowledged $id."
     ;;
 status)
@@ -296,7 +354,7 @@ disable|enable)
 help|--help)
     cat <<'HELP'
 rad-agent bind standalone|worker|hybrid|coordinator [branch] [inbox-path]
-rad-agent launch LABEL SECONDS cpu-only|gpu-only|cpu-or-gpu|dual-lane -- COMMAND [ARGS...]
+rad-agent launch LABEL SECONDS cpu-only|gpu-only|cpu-or-gpu|dual-lane [--min-cpu CORES] [--min-gpu PERCENT] -- COMMAND [ARGS...]
 rad-agent rebind | status | next | task EVENT | ack EVENT | enable | disable
 rad-agent tick   # systemd timer; not an LLM monitoring command
 HELP
