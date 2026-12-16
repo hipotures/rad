@@ -711,6 +711,35 @@ fn main() {
             let ctx = OctCtx::new();
             engine_c_padic::run_engine_c_wave(&ctx, &cfg);
         }
+        "engine-b-d8" => {
+            let mut jsonl = "work/oct-cpu/deep-m89/harvested_d16_wave01b_A_a1.jsonl".to_string();
+            let mut wave = "waveBd8".to_string();
+            let mut target: u32 = 2;
+            let mut secs: f64 = 60.0;
+            let mut seed: u64 = 217000;
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--jsonl" => { jsonl = args[i + 1].clone(); i += 2; }
+                    "--wave" => { wave = args[i + 1].clone(); i += 2; }
+                    "--target" => { target = args[i + 1].parse().unwrap(); i += 2; }
+                    "--secs" => { secs = args[i + 1].parse().unwrap(); i += 2; }
+                    "--seed" => { seed = args[i + 1].parse().unwrap(); i += 2; }
+                    other => { eprintln!("Unknown arg: {}", other); std::process::exit(2); }
+                }
+            }
+            let ctx = OctCtx::new();
+            engine_b_d8::run_engine_b_d8_wave(
+                &ctx,
+                &jsonl,
+                &wave,
+                target,
+                secs,
+                seed,
+                "runs/20261216-octonion-r24-m89-deep-campaign",
+                "runs/20261216-octonion-r24-m89-deep-campaign/waves.jsonl",
+            );
+        }
         "screen-d16" => {
             let jsonl = &args[2];
             let wave = if args.len() > 3 { args[3].as_str() } else { "screen" };
