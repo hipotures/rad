@@ -115,42 +115,46 @@ if "$runtime" launch forbidden 60 cpu-only --min-cpu 5 -- /bin/true; then exit 1
 if "$runtime" launch blocked 60 cpu-only -- /bin/true; then exit 1; fi
 "$runtime" enable
 
-# init: 0 agents -> error; 1 agent -> auto-rename; >1 agents -> numbered prompt / --pane selection.
+# init: 0 agents -> error; 1 agent -> auto-rename to <host_profile>-1; >1 agents -> numbered prompt / --pane selection.
 echo '[]' > "$MOCK_DIR/agents.json"
 if "$runtime" init; then exit 1; fi
 jq -n '[{pane_id:"w1:p1",agent:"agy",cwd:"/repo1"}]' > "$MOCK_DIR/agents.json"
-"$runtime" init | grep -q 'Named pane w1:p1 as agent-4070.'
-jq -e 'map(select(.pane_id=="w1:p1"))[0].label=="agent-4070"' "$MOCK_DIR/panes.json" >/dev/null
+"$runtime" init | grep -q 'Named pane w1:p1 as agent-4070-1.'
+jq -e 'map(select(.pane_id=="w1:p1"))[0].label=="agent-4070-1"' "$MOCK_DIR/panes.json" >/dev/null
 jq -n '[{pane_id:"w1:p1",agent:"agy",cwd:"/repo1"},{pane_id:"w1:p9",agent:"codex",cwd:"/repo2"}]' > "$MOCK_DIR/agents.json"
-init_out=$("$runtime" init worker-2 </dev/null 2>&1 || true)
+init_out=$("$runtime" init </dev/null 2>&1 || true)
+grep -q 'Choose which pane to name agent-4070-2:' <<<"$init_out"
 grep -q '\[1\] w1:p1' <<<"$init_out"
 grep -q '\[2\] w1:p9' <<<"$init_out"
-"$runtime" init worker-2 --pane w1:p9 | grep -q 'Named pane w1:p9 as worker-2.'
-jq -e 'map(select(.pane_id=="w1:p9"))[0].label=="worker-2"' "$MOCK_DIR/panes.json" >/dev/null
-# Reset pane labels to test auto-naming on launch too.
+"$runtime" init --pane w1:p9 | grep -q 'Named pane w1:p9 as agent-4070-2.'
+jq -e 'map(select(.pane_id=="w1:p9"))[0].label=="agent-4070-2"' "$MOCK_DIR/panes.json" >/dev/null
+# Reset pane labels to test auto-naming and short launch too.
 jq 'map(del(.label))' "$MOCK_DIR/panes.json" > "$MOCK_DIR/panes.tmp"
 mv -f "$MOCK_DIR/panes.tmp" "$MOCK_DIR/panes.json"
 
-# Launch from unnamed pane auto-names it to host_profile (agent-4070).
+# Ultra-short launch from unnamed pane auto-names it agent-4070-1 and derives label from command.
 unit active running success
-out1=$("$runtime" launch job-one 60 cpu-only -- /bin/printf '%s\n' 'literal $HOME ; "quote"')
+out1=$("$runtime" launch -- /bin/printf '%s\n' 'literal $HOME ; "quote"')
 id1=$(awk '{print $2}' <<<"$out1")
 pane1=$(jq -er .runtime_pane "$state/jobs/$id1/job.json")
-jq -e '.backend=="herdr" and .state=="starting" and .caller_label=="agent-4070"' "$state/jobs/$id1/job.json" >/dev/null
-jq -e 'map(select(.pane_id=="w1:p1"))[0].label=="agent-4070"' "$MOCK_DIR/panes.json" >/dev/null
+jq -e '.backend=="herdr" and .state=="starting" and .label=="printf" and .caller_label=="agent-4070-1"' "$state/jobs/$id1/job.json" >/dev/null
+jq -e 'map(select(.pane_id=="w1:p1"))[0].label=="agent-4070-1"' "$MOCK_DIR/panes.json" >/dev/null
 grep -Fq 'export XDG_CONFIG_HOME=' "$state/jobs/$id1/launch.sh"
 
-# Duplicate label from another pane is rejected cleanly.
-if HERDR_PANE_ID=w1:p9 "$runtime" launch dup 60 cpu-only -- /bin/true; then exit 1; fi
+# Launch from unnamed second pane when exactly one named agent exists routes to that agent without error.
+out_shell=$(HERDR_PANE_ID=w1:p9 "$runtime" launch shell-job -- /bin/true)
+id_shell=$(awk '{print $2}' <<<"$out_shell")
+jq -e '.caller_label=="agent-4070-1" and .label=="shell-job"' "$state/jobs/$id_shell/job.json" >/dev/null
+jq -e 'map(select(.pane_id=="w1:p9"))[0] | has("label") | not' "$MOCK_DIR/panes.json" >/dev/null
+rm -rf "$state/jobs/$id_shell"
 
-# Second pane with unique --pane-name succeeds and gets renamed.
-out2=$(HERDR_PANE_ID=w1:p9 "$runtime" launch job-two 60 cpu-only --pane-name worker-2 -- /bin/true)
+# Second pane with unique --notify names that pane and routes to it.
+out2=$(HERDR_PANE_ID=w1:p9 "$runtime" launch job-two 60 cpu-only --notify worker-2 -- /bin/true)
 id2=$(awk '{print $2}' <<<"$out2")
 pane2=$(jq -er .runtime_pane "$state/jobs/$id2/job.json")
 jq -e '.backend=="herdr" and .state=="starting" and .caller_label=="worker-2"' "$state/jobs/$id2/job.json" >/dev/null
 jq -e 'map(select(.pane_id=="w1:p9"))[0].label=="worker-2"' "$MOCK_DIR/panes.json" >/dev/null
 test "$pane1" != "$pane2"
-test "$(wc -l < "$MOCK_DIR/tabs")" -eq 2
 test "$("$runtime" status | wc -l)" -eq 2
 
 # Execute both launch scripts and verify stdbuf, tee, and verify-start.
@@ -169,8 +173,8 @@ bash -c "$(cat "$MOCK_DIR/cmd-$pane2")"
 test -z "$("$runtime" next)"
 test ! -e "$MOCK_DIR/stops"
 
-# Simulate closing w1:p1 and reopening a brand-new pane w1:p99 with the same label agent-4070.
-jq 'map(if .pane_id=="w1:p1" then {pane_id:"w1:p99",terminal_id:"term-new",workspace_id:"w1",label:"agent-4070",focused:true} else . end)' "$MOCK_DIR/panes.json" > "$MOCK_DIR/panes.tmp"
+# Simulate closing w1:p1 and reopening a brand-new pane w1:p99 with the same label agent-4070-1.
+jq 'map(if .pane_id=="w1:p1" then {pane_id:"w1:p99",terminal_id:"term-new",workspace_id:"w1",label:"agent-4070-1",focused:true} else . end)' "$MOCK_DIR/panes.json" > "$MOCK_DIR/panes.tmp"
 mv -f "$MOCK_DIR/panes.tmp" "$MOCK_DIR/panes.json"
 
 # Once inactive, both jobs emit COMPLETED and deliver by unique pane label (including reopened w1:p99).
@@ -193,9 +197,9 @@ test -z "$("$runtime" next)"
 # Ambiguous (duplicate) pane labels must NOT receive delivery; once unique, backoff retry succeeds past 3 attempts.
 mkdir -p "$state/jobs/ambig"
 jq -n --arg cwd "$PWD" --arg sock "$HERDR_SOCKET_PATH" --arg bin "$tmp/bin/herdr" --argjson last "$(date +%s)" \
-    '{id:"ambig",label:"ambig",unit:"mock-a.scope",backend:"herdr",resources:"cpu-only",cwd:$cwd,state:"running",last_active:$last,sample_time:0,cpu_sample:0,min_cpu:0.25,min_gpu:5,caller_label:"agent-4070",socket:$sock,herdr:$bin}' \
+    '{id:"ambig",label:"ambig",unit:"mock-a.scope",backend:"herdr",resources:"cpu-only",cwd:$cwd,state:"running",last_active:$last,sample_time:0,cpu_sample:0,min_cpu:0.25,min_gpu:5,caller_label:"agent-4070-1",socket:$sock,herdr:$bin}' \
     > "$state/jobs/ambig/job.json"
-jq '. + [{pane_id:"w1:p100",terminal_id:"term-dup",workspace_id:"w1",label:"agent-4070",focused:false}]' "$MOCK_DIR/panes.json" > "$MOCK_DIR/panes.tmp"
+jq '. + [{pane_id:"w1:p100",terminal_id:"term-dup",workspace_id:"w1",label:"agent-4070-1",focused:false}]' "$MOCK_DIR/panes.json" > "$MOCK_DIR/panes.tmp"
 mv -f "$MOCK_DIR/panes.tmp" "$MOCK_DIR/panes.json"
 unit failed failed signal
 "$runtime" tick

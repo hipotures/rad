@@ -22,7 +22,7 @@ Use `agent-4090` on the GPU compute server and `agent-4070` on the desktop. The 
 
 ## Name an agent pane (`init`) and launch
 
-To assign a unique pane label (`host_profile` by default, e.g., `agent-cpu`, or a custom name):
+To assign a unique pane label (automatically picks the first free `<host_profile>-1`, `<host_profile>-2`, ... when `NAME` is omitted):
 
 ```bash
 rad-agent init [NAME] [--pane PANE_ID]
@@ -33,13 +33,16 @@ rad-agent init [NAME] [--pane PANE_ID]
 - **1 live agent:** automatically names that agent's pane (`herdr pane rename`).
 - **>1 live agents:** displays a numbered list (`[1] ...`, `[2] ...`) and prompts you to choose which pane to name (or accepts `--pane <PANE_ID>` non-interactively).
 
-From any repository or working directory inside any Herdr pane:
+From any repository or working directory inside any Herdr pane (agent or shell):
 
 ```bash
-rad-agent launch smoke 120 cpu-only -- /usr/bin/sleep 10
-rad-agent verify-start <JOB_ID>
+rad-agent launch -- /usr/bin/sleep 10
+rad-agent launch m87 -- bash code/oct_r24_arith/campaign-m87.sh
+rad-agent verify-start [JOB_ID]
 rad-agent status [JOB_ID]
 ```
+
+Optional overrides when needed: `--timeout SEC` (defaults to `max_runtime_sec` from `profile.json`, `0` = unlimited on servers), `--resources cpu-only|gpu-only|cpu-or-gpu|dual-lane` (defaults to `cpu-only` on CPU hosts), `--min-cpu CORES`, `--min-gpu PCT`, `--notify LABEL`, `--backend herdr|systemd`. The legacy explicit 3-argument form (`rad-agent launch LABEL SECONDS PROFILE -- COMMAND`) remains supported.
 
 What `rad-agent launch` does:
 1. Validates resource profile (`cpu-only`, `gpu-only`, `cpu-or-gpu`, `dual-lane`), thresholds (`--min-cpu`, `--min-gpu`), and static host limits from `profile.json`.

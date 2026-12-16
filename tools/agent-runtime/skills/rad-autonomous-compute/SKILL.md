@@ -19,9 +19,10 @@ Use for authorized long-running scientific or engineering experiments, not ordin
 
 - Build and verify with a bounded smoke test appropriate to the workload. Use a foreground supervisor script to run sequential waves, resource gates, exact verification, checkpointing, and bounded recovery without LLM calls.
 - Launch the supervisor directly from the research directory:
-  `rad-agent launch LABEL SECONDS RESOURCE_PROFILE [--backend herdr|systemd] [--min-cpu CORES] [--min-gpu PERCENT] [--pane-name NAME] -- COMMAND ARGS`
-  - `RESOURCE_PROFILE` is `cpu-only`, `gpu-only`, `cpu-or-gpu`, or `dual-lane`.
-  - For `dual-lane`, supply explicit `--min-cpu` and `--min-gpu` thresholds justified by the workload (e.g., `--min-cpu 11 --min-gpu 85`).
+  `rad-agent launch [LABEL] [--timeout SEC] [--resources PROFILE] [--min-cpu CORES] [--min-gpu PCT] [--notify LABEL] [--backend herdr|systemd] -- COMMAND ARGS`
+  - Minimal form: `rad-agent launch -- COMMAND ARGS` (auto-derives `LABEL`, uses host `max_runtime_sec` where `0` is unlimited on servers, defaults to `cpu-only` on CPU hosts, and routes wakeups to the pane's label or the single named agent pane).
+  - `PROFILE` is `cpu-only`, `gpu-only`, `cpu-or-gpu`, or `dual-lane`.
+  - For `dual-lane`, supply explicit `--min-cpu` and `--min-gpu` thresholds justified by the workload (e.g., `--resources dual-lane --min-cpu 11 --min-gpu 85`).
   - The default `herdr` backend opens a dedicated `run-LABEL` Herdr tab and runs the command synchronously inside `systemd-run --user --scope` with line-buffered output (`stdbuf -oL -eL`) and `tee` logging. Use `--backend systemd` only when an explicitly detached service is needed.
   - `COMMAND` must stay in the foreground and wait for every required child. Never nest `setsid`, `nohup`, `&`, or another detached launcher inside `rad-agent launch`.
   - Set a realistic deadline (`SECONDS`); systemd's `RuntimeMaxSec` includes startup and finalization. Do not forward API credentials.
