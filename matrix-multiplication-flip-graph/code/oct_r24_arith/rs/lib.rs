@@ -8,6 +8,7 @@ pub mod lean_gen;
 pub mod moduli;
 pub mod phase0_conics;
 pub mod phase0_geom;
+pub mod screen_harvested;
 
 use num_bigint::BigInt;
 use num_integer::Integer;

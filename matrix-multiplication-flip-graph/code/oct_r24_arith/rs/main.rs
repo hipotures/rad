@@ -711,6 +711,17 @@ fn main() {
             let ctx = OctCtx::new();
             engine_c_padic::run_engine_c_wave(&ctx, &cfg);
         }
+        "screen-d16" => {
+            let jsonl = &args[2];
+            let wave = if args.len() > 3 { args[3].as_str() } else { "screen" };
+            let ctx = OctCtx::new();
+            screen_harvested::run_screen_d16(
+                &ctx,
+                jsonl,
+                wave,
+                "runs/20261216-octonion-r24-m89-deep-campaign/waves.jsonl",
+            );
+        }
         _ => {
             usage();
             std::process::exit(2);

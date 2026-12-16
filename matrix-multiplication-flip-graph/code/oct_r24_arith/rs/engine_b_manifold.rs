@@ -283,19 +283,19 @@ fn newton_correct(
 }
 
 /// Compute smooth arithmetic-attraction potential Phi(x) and its gradient g(x).
-/// Attracts U, V toward integers (period 1) and W toward 1/scale_w multiples (e.g. 2^k, 2^k*3^m, 2^k*5^m),
-/// plus mild L1 sparsity and box bound keeping |x_i| <= bound.
-fn eval_potential(x: &[f64; NV], scale_w: f64, bound: f64, grad: &mut [f64; NV]) -> f64 {
+/// When `amplify_unsnapped` is true, boosts weight 4x on coordinates still > 0.08 from lattice!
+fn eval_potential(x: &[f64; NV], scale_w: f64, bound: f64, amplify_unsnapped: bool, grad: &mut [f64; NV]) -> f64 {
     let pi = std::f64::consts::PI;
     let mut phi = 0.0f64;
     // U and V: attract to integers (scale = 1.0)
     for i in 0..192 {
         let xi = x[i];
+        let err = (xi - xi.round()).abs();
+        let wt = if amplify_unsnapped && err > 0.08 { 4.0 } else { 1.0 };
         let s = (pi * xi).sin();
         let c = (pi * xi).cos();
-        phi += s * s;
-        grad[i] = 2.0 * pi * s * c;
-        // Mild sparsity + box penalty
+        phi += wt * s * s;
+        grad[i] = wt * 2.0 * pi * s * c;
         let ax = xi.abs();
         if ax > bound {
             let d = ax - bound;
@@ -637,7 +637,8 @@ pub fn run_engine_b_wave(ctx: &OctCtx, cfg: &EngineBConfig) {
             let mut lr = 0.04f64;
             let mut best_local_uv = 0usize;
             let mut best_local_tot = 0usize;
-            let mut cur_phi = eval_potential(&x, scale_w, 12.0, &mut g);
+            let mut amp = false;
+            let mut cur_phi = eval_potential(&x, scale_w, 12.0, amp, &mut g);
 
             for step in 0..cfg.steps_per_traj {
                 if step % 32 == 0 && t_wall0.elapsed().as_secs_f64() >= cfg.time_limit_sec {
@@ -665,7 +666,7 @@ pub fn run_engine_b_wave(ctx: &OctCtx, cfg: &EngineBConfig) {
                     let r = newton_correct(&ec, &mut x_try, &mut jmat, &mut l, 6);
                     if r < 1e-12 {
                         let mut g_try = [0.0f64; NV];
-                        let phi_try = eval_potential(&x_try, scale_w, 12.0, &mut g_try);
+                        let phi_try = eval_potential(&x_try, scale_w, 12.0, amp, &mut g_try);
                         if phi_try < cur_phi {
                             x = x_try;
                             g = g_try;
@@ -693,6 +694,26 @@ pub fn run_engine_b_wave(ctx: &OctCtx, cfg: &EngineBConfig) {
                     }
                     if tot > best_local_tot {
                         best_local_tot = tot;
+                    }
+                    if !amp && uv_s >= 162 {
+                        amp = true;
+                        cur_phi = eval_potential(&x, scale_w, 12.0, amp, &mut g);
+                        lr = 0.03;
+                    }
+                    if uv_s >= 178 {
+                        // Save compact near-snap checkpoint for offline algebraic inspection
+                        let ns_path = format!("work/oct-cpu/deep-m89/near_snaps_{}.jsonl", cfg.wave_name);
+                        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&ns_path) {
+                            let unsnapped: Vec<String> = (0..192)
+                                .filter(|&i| (x[i] - x[i].round()).abs() >= 0.08)
+                                .map(|i| format!("{}:{:.6}", i, x[i]))
+                                .collect();
+                            let _ = writeln!(
+                                f,
+                                "{{\"tid\":{},\"step\":{},\"scale_w\":{},\"uv_snap\":{},\"tot_snap\":{},\"max_uv_err\":{:.5},\"unsnapped\":{:?}}}",
+                                tid, step, scale_w, uv_s, tot, max_uv_e, unsnapped
+                            );
+                        }
                     }
                     if uv_s >= 186 || max_uv_e < 0.12 {
                         if let Some((sc, st)) = try_exact_snap(ctx, &x) {
