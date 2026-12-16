@@ -21,4 +21,5 @@
 - The supervisor owns the remaining wave gates and Git publication.
   Review the completed waves.jsonl in a fresh session.
 
-- Completed wave 1. See the run report for compute and arithmetic results.
+
+- Completed wave 2. See the run report for compute and arithmetic results.

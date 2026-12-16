@@ -201,3 +201,4 @@ ignored point pool for reproducible warm starts.
 | Wave | Wall s | CPU s | Effective parallelism / 16 | Field checks | Compatible | Tangent steps | Max snapped / 288 | Exact sieve hits |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | wave01 | 3601 | 56964 | 15.82 | 903475056 | 0 | 404558 | 76 | 0 |
+| wave02 | 3607 | 57527 | 15.95 | 817248208 | 0 | 337489 | 94 | 0 |
