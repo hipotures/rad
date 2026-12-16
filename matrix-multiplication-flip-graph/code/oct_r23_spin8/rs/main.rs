@@ -2,6 +2,8 @@
 //! sweep, calibration (M_89 / M_77), anti-swamp norm-capped continuation, and
 //! Branch-B Rank-24 stratum scan.
 
+mod m76;
+mod mp;
 mod oct;
 mod subgroups;
 
@@ -528,15 +530,29 @@ fn cmd_scan_r24(oct: &OctTables, n_starts: usize) {
     );
 }
 
+fn cmd_m76_analyze(oct: &OctTables) {
+    let (_groups, _cal, _r23, b24) = build_all_catalog(oct);
+    let ans_s123 = b24
+        .iter()
+        .find(|a| a.name == "V4_N1_S123_R24_6xfree_o4")
+        .expect("missing V4_N1_S123_R24_6xfree_o4");
+    let ans_p2 = b24
+        .iter()
+        .find(|a| a.name == "V4_N1_P2_R24_6xfree_o4")
+        .expect("missing V4_N1_P2_R24_6xfree_o4");
+    m76::run_track1_m76(ans_s123, ans_p2, oct);
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
-        eprintln!("Usage: oct_r23_spin8 <enumerate-subgroups|calibrate|sweep-r23 [starts]|scan-r24 [starts]>");
+        eprintln!("Usage: oct_r23_spin8 <enumerate-subgroups|calibrate|sweep-r23 [starts]|scan-r24 [starts]|m76-analyze>");
         std::process::exit(2);
     }
     let oct = build_oct_tables();
     match args[1].as_str() {
         "enumerate-subgroups" => cmd_enumerate(&oct),
+        "m76-analyze" => cmd_m76_analyze(&oct),
         #[cfg(feature = "gpu")]
         "calibrate" => cmd_calibrate(&oct),
         #[cfg(feature = "gpu")]
