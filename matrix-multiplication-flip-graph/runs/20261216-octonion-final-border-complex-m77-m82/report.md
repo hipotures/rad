@@ -10,8 +10,9 @@
 | 2 | 1.0201 | 99.92% | 1.0193 | 13.993 | 87.52% | 411264 |
 | 3 | 1.0015 | 99.91% | 1.0006 | 13.994 | 87.53% | 538688 |
 | 4 | 1.0048 | 99.92% | 1.0040 | 13.995 | 87.54% | 518144 |
+| 5 | 1.0623 | 99.94% | 1.0617 | 13.997 | 87.52% | 78864 |
 
-Completed **4 waves**, with **4.129 h wall**, **4.126 busy GPU h**, and **57.779 summed CPU side-lane h**. Colab use was zero.
+Completed **5 waves**, with **5.191 h wall**, **5.187 busy GPU h**, and **72.649 summed CPU side-lane h**. Colab use was zero.
 
 ## GPU search
 
@@ -25,6 +26,16 @@ Completed **4 waves**, with **4.129 h wall**, **4.126 busy GPU h**, and **57.779
 | 3 | real-laurent | 23 | 3 | 82 | 267328 | 2.414361e-1 | 0 |
 | 4 | real-laurent | 23 | 2 | 79 | 259072 | 1.814657e-1 | 0 |
 | 4 | real-laurent | 23 | 3 | 79 | 259072 | 2.374733e-1 | 0 |
+| 5 | complex-rank | 20 | 0 | 7 | 16528 | 6.248819e-3 | 0 |
+| 5 | split-laurent | 18 | 1 | 2 | 8192 | 4.231608e-1 | 0 |
+| 5 | split-laurent | 18 | 2 | 1 | 4096 | 9.391840e-1 | 0 |
+| 5 | split-laurent | 19 | 1 | 1 | 4096 | 4.719229e-1 | 0 |
+| 5 | split-laurent | 19 | 2 | 1 | 4096 | 2.608201e-1 | 0 |
+| 5 | split-laurent | 20 | 1 | 1 | 4096 | 4.908681e-1 | 0 |
+| 5 | split-laurent | 20 | 2 | 1 | 4096 | 2.014182e-1 | 0 |
+| 5 | split-rank | 20 | 0 | 7 | 28672 | 1.403403e-3 | 0 |
+| 5 | split-rank | 21 | 0 | 1 | 4096 | 7.039568e-1 | 0 |
+| 5 | split-zorn-descent | 20 | 0 | 7 | 896 | 4.079307e-3 | 0 |
 
 ## CPU continuation and arithmetic
 
@@ -38,6 +49,13 @@ Completed **4 waves**, with **4.129 h wall**, **4.126 busy GPU h**, and **57.779
 | 3 | V4_M1_S123 | 35090 | 20210 | 6674411 | 278301 | 1634310 | 6674411 | 14.51258 |
 | 4 | C4_M1_P2 | 4312 | 2370 | 826342 | 34447 | 183920 | 826342 | 12.27838 |
 | 4 | V4_M1_S123 | 38008 | 23512 | 7233276 | 301613 | 1783790 | 7233276 | 14.47177 |
+| 5 | S3_AUT | 108455 | 78497 | 20623302 | 860777 | 0 | 20623302 | 31.12440 |
+
+| Wave | Chart | Fewest mod-3 mismatches | Fewest mod-5 mismatches | Best 3-adic lift exponent | Best 5-adic lift exponent |
+|---:|---|---:|---:|---:|---:|
+| 5 | S3_AUT | 20 | 20 | 0 | 0 |
+
+The reductions and Hensel checks start from finite snapped seeds. They give no finite-field nonexistence certificate.
 
 ## Candidate verification
 
@@ -45,5 +63,6 @@ Completed **4 waves**, with **4.129 h wall**, **4.126 busy GPU h**, and **57.779
 - Wave 2 processed 0 bounded GPU candidates, with 0 full-system confirmations and 0 exact CPU reconstructions.
 - Wave 3 processed 0 bounded GPU candidates, with 0 full-system confirmations and 0 exact CPU reconstructions.
 - Wave 4 processed 0 bounded GPU candidates, with 0 full-system confirmations and 0 exact CPU reconstructions.
+- Wave 5 processed 0 bounded GPU candidates, with 0 full-system confirmations and 0 exact CPU reconstructions.
 
 The [results directory](results/) retains the compact GPU batch records and the eight largest term-norm trajectories per chart and wave. The full CPU trajectory logs remain in the local scratch directory. The M77 continuation checks selected implicit charts with overlapping restarts. A finite arc atlas does not provide global connectedness or genus. Follow-up claims require proof on the full polynomial system.
