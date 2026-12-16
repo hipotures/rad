@@ -20,3 +20,9 @@ The isolated smoke ran `fmm bench --format ul8` with 16 threads, for 30.002 seco
 ```
 
 The [evidence manifest](evidence/preflight-20261216/archive-manifest.jsonl.gz) records the copied telemetry, benchmark, and width probes.
+
+## Search telemetry smoke
+
+The enriched definition mirrors the tensor format, search ring, rank, flip and lift dimensions used in the RTX 4090 runner. The isolated `ul8` CPU smoke took 16.27 seconds including setup, validation and lifting. The 16-thread walk ran for 16.002 seconds, improved the F2 rank from 204 to 197, and recorded 2,835,248,331 flips. The lifter completed two candidate tests. Exact Rust and Python verification confirmed the existing characteristic-zero rank of 170. The running sample showed the live F2 rank of 198 and null flips before the terminal Rust walk counters arrived. `mv-protocol` accepted all four samples and their definition.
+
+[Evidence manifest](evidence/telemetry-smoke-20261216/archive-manifest.jsonl.gz). The archived terminal record is `4ed66ed4-a48e-4388-981c-b5c2f2a2caca.json.gz`. The control used the existing local CPU-only binary documented above.
