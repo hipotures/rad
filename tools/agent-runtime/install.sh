@@ -38,10 +38,24 @@ mkdir -p "$HOME/.local/bin" "$conf" "$units"
 if [[ -e "$HOME/.local/bin/rad-agent" ]] && ! grep -q '^# rad-agent-runtime managed v1$' "$HOME/.local/bin/rad-agent"; then echo "Refusing to overwrite an unrelated rad-agent." >&2; exit 1; fi
 install -m 755 "$src/rad-agent" "$HOME/.local/bin/rad-agent"
 if [[ ! -e "$conf/profile.json" ]]; then
-    jq -n --arg name "$profile" --argjson quota "$quota" --argjson max "$max" --argjson gpu "$gpu" --arg memory "$memory" \
-        '{agent:$name,cpu_quota:$quota,max_runtime_sec:$max,allow_gpu:$gpu,memory_max:$memory,herdr_metadata:true,backend:"herdr",mode:"standalone",bound:false,enabled:false}' > "$conf/profile.json"
-elif [[ $(jq -r .agent "$conf/profile.json") != "$profile" ]]; then
-    echo "Existing host profile differs; refusing to replace it." >&2; exit 1
+    jq -n --arg name "$profile" --argjson quota "$quota" --argjson max "$max" --argjson gpu "$gpu" --arg memory "$memory" --argjson enabled "$enable" \
+        '{host_profile:$name,cpu_quota:$quota,max_runtime_sec:$max,allow_gpu:$gpu,memory_max:$memory,backend:"herdr",enabled:$enabled}' > "$conf/profile.json"
+else
+    existing=$(jq -r '.host_profile // .agent // empty' "$conf/profile.json")
+    if [[ "$existing" != "$profile" ]]; then
+        echo "Existing host profile ($existing) differs from $profile; refusing to replace it." >&2; exit 1
+    fi
+    # Cleanly upgrade legacy schemas while preserving static host resource limits.
+    tmp_profile=$(mktemp "$conf/profile.json.tmp.XXXXXXXX")
+    jq --arg name "$profile" --argjson quota "$quota" --argjson max "$max" --argjson gpu "$gpu" --arg memory "$memory" --argjson enable "$enable" \
+        '{host_profile:$name,
+          cpu_quota:(.cpu_quota // $quota),
+          max_runtime_sec:(.max_runtime_sec // $max),
+          allow_gpu:(if has("allow_gpu") then .allow_gpu else $gpu end),
+          memory_max:(.memory_max // $memory),
+          backend:(.backend // "herdr"),
+          enabled:(if $enable then true else (.enabled // false) end)}' "$conf/profile.json" > "$tmp_profile"
+    mv -f -- "$tmp_profile" "$conf/profile.json"
 fi
 install_skill() {
     local target=$1 instruction=$2
@@ -79,4 +93,4 @@ for unit in rad-agent-watch.service rad-agent-watch.timer; do
     install -m 644 "$src/systemd/$unit" "$units/$unit"
 done
 if $enable; then systemctl --user daemon-reload; systemctl --user enable --now rad-agent-watch.timer; fi
-printf 'Installed profile %s. Bind from a named Herdr pane. Add ~/.local/bin to PATH if needed.\n' "$profile"
+printf 'Installed host profile %s. Add ~/.local/bin to PATH if needed.\n' "$profile"

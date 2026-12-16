@@ -12,102 +12,118 @@ now() { date +%s; }
 valid_id() { [[ "$1" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$ ]]; }
 atomic() { local dest=$1 tmp; tmp=$(mktemp "$dest.tmp.XXXXXXXX"); cat > "$tmp"; mv -f -- "$tmp" "$dest"; }
 get() { jq -er "$1" "$cfg"; }
-jget() { jq -er "$1" "$job"; }
 lock() { exec 9>"$state/lock"; flock "$@" 9; }
-event() {
-    local id=$1 kind=$2 message=$3 path="$state/events/$1.json"
-    [[ -e "$path" || -e "$state/events/archive/$id.json" ]] && return 0
-    jq -n --arg id "$id" --arg kind "$kind" --arg message "$message" \
-       --argjson ts "$(now)" '{id:$id,kind:$kind,message:$message,created:$ts,attempts:0,last_sent:0,acked:false}' | atomic "$path"
-}
+
 herdr_call() {
-    local socket bin
-    socket=$(jq -r '.socket // empty' "$cfg")
-    bin=$(jq -r '.herdr // empty' "$cfg")
+    local socket=$1 bin=$2
+    shift 2
     [[ -S "$socket" && -x "$bin" ]] || return 1
     HERDR_SOCKET_PATH="$socket" timeout 10 "$bin" "$@"
 }
-reusable_runtime() {
-    local pane=$1 terminal=$2 workspace=$3 response process
-    response=$(herdr_call pane get "$pane" 2>/dev/null) || return 1
-    jq -e --arg terminal "$terminal" --arg workspace "$workspace" '.result.pane | .terminal_id==$terminal and .workspace_id==$workspace and .focused==false and (.agent // "")==""' <<<"$response" >/dev/null || return 1
-    process=$(herdr_call pane process-info "$pane" 2>/dev/null) || return 1
+
+pane_ready() {
+    local socket=$1 bin=$2 pane=$3 terminal=$4 workspace=$5 response process
+    response=$(herdr_call "$socket" "$bin" pane get "$pane" 2>/dev/null) || return 1
+    jq -e --arg terminal "$terminal" --arg workspace "$workspace" \
+        '.result.pane | .terminal_id==$terminal and .workspace_id==$workspace' <<<"$response" >/dev/null || return 1
+    process=$(herdr_call "$socket" "$bin" pane process-info --pane "$pane" 2>/dev/null) || return 1
     jq -e '.result.process_info | .shell_pid as $shell | $shell!=null and .foreground_process_group_id==$shell and ([.foreground_processes[]?.pid] | all(.==$shell))' <<<"$process" >/dev/null
 }
-ensure_runtime() {
-    local workspace=$1 cwd=$2 pane terminal created deadline
-    pane=$(jq -r '.runtime_pane // empty' "$cfg")
-    terminal=$(jq -r '.runtime_terminal // empty' "$cfg")
-    if [[ -n "$pane" && -n "$terminal" ]] && reusable_runtime "$pane" "$terminal" "$workspace"; then return 0; fi
-    # Create an owned tab rather than taking over a similarly named user tab.
-    created=$(herdr_call tab create --workspace "$workspace" --cwd "$cwd" --label runtime --no-focus) || return 1
-    pane=$(jq -er '.result.root_pane.pane_id' <<<"$created") || return 1
-    terminal=$(jq -er '.result.root_pane.terminal_id | select(length>0)' <<<"$created") || return 1
-    jq --arg pane "$pane" --arg terminal "$terminal" '.runtime_pane=$pane | .runtime_terminal=$terminal' "$cfg" | atomic "$cfg"
-    # Bound shell-readiness check is local software, not an LLM polling loop.
-    deadline=$(( $(now)+8 ))
-    until reusable_runtime "$pane" "$terminal" "$workspace"; do
-        (( $(now)<deadline )) || return 1
-        sleep 0.25
+
+job_file() { printf '%s/jobs/%s/job.json' "$state" "$1"; }
+job_active() { [[ -f "$1" ]] && jq -e '(.state=="starting" or .state=="running")' "$1" >/dev/null; }
+set_job() { local jf=$1; shift; jq "$@" "$jf" | atomic "$jf"; }
+update_event() { local f=$1; shift; jq "$@" "$f" | atomic "$f"; }
+
+archive_event() {
+    local f=$1
+    update_event "$f" --argjson ts "$(now)" '.acked=true | .ack_time=$ts'
+    mv -f -- "$f" "$state/events/archive/${f##*/}"
+}
+
+archive_acked() {
+    local f
+    for f in "$state/events/"*.json; do
+        [[ -f "$f" ]] || continue
+        if jq -e '.acked==true' "$f" >/dev/null; then
+            mv -f -- "$f" "$state/events/archive/${f##*/}"
+        fi
     done
 }
-caller_info() {
-    [[ "${HERDR_ENV:-}" == 1 && -S "${HERDR_SOCKET_PATH:-}" && -n "${HERDR_PANE_ID:-}" ]] || die "Initialize from the intended Herdr agent pane."
-    bin=$(command -v herdr) || die "Herdr missing."
-    info=$(timeout 10 "$bin" agent get "$HERDR_PANE_ID" | jq -ce '.result.agent | select(type=="object")') || die "Herdr cannot identify this agent."
-    jq -e --arg pane "$HERDR_PANE_ID" '.pane_id==$pane and (.terminal_id|type=="string" and length>0) and (.workspace_id|type=="string" and length>0)' <<<"$info" >/dev/null || die "Caller identity could not be verified."
+
+event() {
+    local id=$1 job_id=$2 kind=$3 message=$4 jf=$5 path="$state/events/$1.json"
+    [[ -e "$path" || -e "$state/events/archive/$id.json" ]] && return 0
+    local caller_pane="" caller_terminal="" socket="" herdr_bin=""
+    if [[ -n "$jf" && -f "$jf" ]]; then
+        caller_pane=$(jq -r '.caller_pane // ""' "$jf")
+        caller_terminal=$(jq -r '.caller_terminal // ""' "$jf")
+        socket=$(jq -r '.socket // ""' "$jf")
+        herdr_bin=$(jq -r '.herdr // ""' "$jf")
+    fi
+    jq -n --arg id "$id" --arg job_id "$job_id" --arg kind "$kind" --arg message "$message" \
+       --arg pane "$caller_pane" --arg terminal "$caller_terminal" --arg socket "$socket" --arg herdr "$herdr_bin" \
+       --argjson ts "$(now)" \
+       '{id:$id,job_id:$job_id,kind:$kind,message:$message,caller_pane:$pane,caller_terminal:$terminal,socket:$socket,herdr:$herdr,created:$ts,attempts:0,last_sent:0,acked:false}' \
+       | atomic "$path"
 }
-name_caller() {
-    local terminal session actual
-    actual=$(jq -r '.name // ""' <<<"$info")
-    [[ "$actual" == "$name" ]] && return 0
-    terminal=$(jq -er .terminal_id <<<"$info")
-    session=$(jq -r '.agent_session.value // ""' <<<"$info")
-    # Target only the calling pane, never another agent with this name.
-    # Herdr rejects names already owned by another live agent.
-    timeout 10 "$bin" agent rename "$HERDR_PANE_ID" "$name" >/dev/null || die "Cannot assign profile name $name to this pane; check for a live name conflict."
-    caller_info
-    jq -e --arg name "$name" --arg terminal "$terminal" --arg session "$session" '.name==$name and .terminal_id==$terminal and ($session=="" or .agent_session.value==$session)' <<<"$info" >/dev/null || die "Agent identity changed while naming."
-}
-agent_info() {
-    local response
-    response=$(herdr_call agent get "$(get .agent)" 2>/dev/null) || return 1
-    jq -ce '.result.agent | select(type=="object")' <<<"$response"
-}
-identity_ok() {
-    jq -e --arg terminal "$(get .terminal)" --arg pane "$(get .pane)" \
-       --arg session "$(jq -r '.session // ""' "$cfg")" \
-       '.terminal_id==$terminal and .pane_id==$pane and
-        ($session=="" or .agent_session.value==$session)' <<<"$1" >/dev/null
-}
+
 pending() {
     local f count=0
     for f in "$state/events/"*.json; do
         [[ -f "$f" ]] || continue
         if jq -e '.acked==false' "$f" >/dev/null; then
-            jq -c '{id,kind,message,attempts}' "$f"
-            count=$((count+1)); if (( count>=5 )); then break; fi
+            jq -c '{id,job_id,kind,message,attempts}' "$f"
+            count=$((count+1))
+            if (( count>=10 )); then break; fi
         fi
     done
     return 0
 }
+
+retry_delay() { case "$1" in 0|1) echo 600;; 2) echo 1800;; 3) echo 7200;; *) echo 21600;; esac; }
+
+close_inactivity() {
+    local f id=$1
+    for f in "$state/events/$id-idle-"*.json; do
+        if [[ -f "$f" ]]; then archive_event "$f"; fi
+    done
+}
+
+close_telemetry() {
+    local f id=$1
+    for f in "$state/events/$id-telemetry-"*.json; do
+        if [[ -f "$f" ]]; then archive_event "$f"; fi
+    done
+}
+
+close_campaign_advisories() {
+    local f id=$1
+    close_inactivity "$id"
+    close_telemetry "$id"
+    for f in "$state/events/$id-manager-"*.json "$state/events/$id-start-uncertain.json" "$state/events/$id-descendants.json"; do
+        if [[ -f "$f" ]]; then archive_event "$f"; fi
+    done
+}
+
 worker() {
-    local id=$1 rc=0 dir="$state/jobs/$1" current="$state/current.json" backend
+    local id=$1 rc=0 dir="$state/jobs/$1" jf backend
     shift
     valid_id "$id" && [[ -d "$dir" && $# -gt 0 ]] || exit 2
+    jf="$dir/job.json"
     # Acquire the same lock as launch/tick before admitting a delayed command.
     (
         lock -x
-        [[ -f "$current" && ! -e "$dir/start.json" ]] || exit 1
-        jq -e --arg id "$id" '.id==$id and (.state=="starting" or .state=="running")' "$current" >/dev/null || exit 1
+        [[ -f "$jf" && ! -e "$dir/start.json" ]] || exit 1
+        jq -e --arg id "$id" '.id==$id and (.state=="starting" or .state=="running")' "$jf" >/dev/null || exit 1
         jq -n --argjson pid "$$" --argjson time "$(now)" '{pid:$pid,started:$time}' | atomic "$dir/start.json"
-        jq --argjson ts "$(now)" '.state="running" | .last_active=$ts' "$current" | atomic "$current"
+        jq --argjson ts "$(now)" '.state="running" | .last_active=$ts' "$jf" | atomic "$jf"
     ) || die "Campaign is no longer authorized to start."
-    backend=$(jq -r '.backend // "systemd"' "$current")
+    backend=$(jq -r '.backend // "systemd"' "$jf")
     printf '[RaD] Campaign %s started.\n' "$id"
     if [[ "$backend" == herdr ]]; then
         # The foreground wrapper and its child inherit the runtime terminal.
-        # tee keeps a durable copy without hiding progress from the operator.
+        # stdbuf avoids block-buffering C/CUDA stdout while tee keeps a durable log.
         local -a cmd=("$@")
         if command -v stdbuf >/dev/null; then cmd=(stdbuf -oL -eL "$@"); fi
         set +e
@@ -121,112 +137,14 @@ worker() {
     fi
     jq -n --argjson code "$rc" --argjson time "$(now)" '{exit_code:$code,finished:$time}' | atomic "$dir/exit.json"
     printf '[RaD] Campaign %s returned %s.\n' "$id" "$rc"
-    # Wake the shared dispatcher, never send a separate Herdr prompt here.
+    # Wake the shared dispatcher immediately.
     systemctl --user start --no-block rad-agent-watch.service >/dev/null 2>&1 || true
     exit "$rc"
 }
+
 [[ ${1:-} == worker ]] && { shift; worker "$@"; }
-[[ -f "$cfg" ]] || die "Run the installer first."
-name=$(get .agent)
-valid_id "$name" || die "Invalid agent name."
-job="$state/current.json"
-active_job() { [[ -f "$job" ]] && jq -e '(.state=="starting" or .state=="running")' "$job" >/dev/null; }
-set_job() { jq "$@" "$job" | atomic "$job"; }
-update_event() { local f=$1; shift; jq "$@" "$f" | atomic "$f"; }
-archive_event() {
-    local f=$1
-    update_event "$f" --argjson ts "$(now)" '.acked=true | .ack_time=$ts'
-    mv -f -- "$f" "$state/events/archive/${f##*/}"
-}
-archive_acked() {
-    local f
-    for f in "$state/events/"*.json; do
-        [[ -f "$f" ]] || continue
-        if jq -e '.acked==true' "$f" >/dev/null; then mv -f -- "$f" "$state/events/archive/${f##*/}"; fi
-    done
-}
-retry_delay() { case "$1" in 0|1) echo 600;; 2) echo 1800;; 3) echo 7200;; *) echo 21600;; esac; }
-inbox_key() { printf '%s\n' "$1" "$2" "$3" "$name" | sha256sum | cut -c1-32; }
-fetch_inbox() {
-    GIT_TERMINAL_PROMPT=0 timeout 45 git -C "$1" fetch --quiet --no-tags --no-write-fetch-head origin "refs/heads/$2:$3" 2>/dev/null
-}
-prepare_baseline() {
-    local root=$1 remote=$2 branch=$3 topic=$4 scope ref baseline_ref baseline_file commit
-    scope=$(inbox_key "$remote" "$branch" "$topic")
-    mkdir -p "$state/baselines"
-    baseline_file="$state/baselines/$scope"
-    [[ -f "$baseline_file" ]] && return 0
-    ref="refs/rad-agent/$name/$scope/inbox"
-    baseline_ref="refs/rad-agent/$name/$scope/baseline"
-    fetch_inbox "$root" "$branch" "$ref" || die "Could not fetch the initial inbox baseline; no binding was changed."
-    commit=$(git -C "$root" rev-parse "$ref")
-    git -C "$root" update-ref "$baseline_ref" "$commit"
-    printf '%s\n' "$commit" | atomic "$baseline_file"
-}
-poll_tasks() {
-    local mode root remote branch topic ref last ts commit path id size f key baseline baseline_file scope baseline_ref paths
-    mode=$(get .mode)
-    [[ "$mode" == worker || "$mode" == hybrid ]] || return 0
-    root=$(get .repo); remote=$(get .remote); branch=$(get .branch); topic=$(get .inbox)
-    ts=$(now); last=$(cat "$state/last-fetch" 2>/dev/null || echo 0)
-    (( ts-last >= 3600 )) || return 0
-    printf '%s\n' "$ts" | atomic "$state/last-fetch"
-    [[ $(git -C "$root" remote get-url origin 2>/dev/null) == "$remote" ]] || return 0
-    scope=$(inbox_key "$remote" "$branch" "$topic")
-    ref="refs/rad-agent/$name/$scope/inbox"
-    baseline_ref="refs/rad-agent/$name/$scope/baseline"
-    mkdir -p "$state/baselines"
-    baseline_file="$state/baselines/$scope"
-    # Private ref only; never modify the index, checkout, or upstream branch.
-    fetch_inbox "$root" "$branch" "$ref" || return 0
-    commit=$(git -C "$root" rev-parse "$ref") || return 0
-    if [[ ! -f "$baseline_file" ]]; then
-        # Migration from an older local runtime: no historical task replay.
-        git -C "$root" update-ref "$baseline_ref" "$commit" || return 0
-        printf '%s\n' "$commit" | atomic "$baseline_file"
-        return 0
-    fi
-    baseline=$(cat "$baseline_file")
-    if ! git -C "$root" cat-file -e "$baseline^{commit}" 2>/dev/null; then
-        event "baseline-$scope" CONFIGURATION "Git task baseline missing locally. Review the inbox and explicitly reassign unfinished tasks; no historical tasks were queued."
-        return 0
-    fi
-    # Retain the baseline object even if the fetched ref advances.
-    git -C "$root" update-ref "$baseline_ref" "$baseline" || return 0
-    paths=$(git -C "$root" diff --no-renames --name-only --diff-filter=A "$baseline" "$commit" -- "$topic/$name/") || return 0
-    while IFS= read -r path; do
-        [[ "$path" == "$topic/$name/"*.md ]] || continue
-        id="${path#"$topic/$name/"}"; id="${id%.md}"; valid_id "$id" || continue
-        key=$(printf '%s\n' "$remote" "$branch" "$path" | sha256sum | cut -c1-32)
-        f="$state/events/task-$key.json"; [[ ! -e "$f" && ! -e "$state/events/archive/task-$key.json" ]] || continue
-        size=$(git -C "$root" cat-file -s "$commit:$path") || continue
-        (( size <= 4096 )) || continue
-        jq -n --arg id "task-$key" --arg path "$path" --arg commit "$commit" \
-            --arg root "$root" --argjson ts "$ts" \
-            '{id:$id,kind:"TASK",message:("New assigned Git task "+$path+". Inspect it with rad-agent task "+$id+"."),path:$path,commit:$commit,repo:$root,created:$ts,attempts:0,last_sent:0,acked:false}' | atomic "$f"
-    done <<<"$paths"
-}
-close_inactivity() {
-    local f id=$1
-    for f in "$state/events/$id-idle-"*.json; do
-        if [[ -f "$f" ]]; then archive_event "$f"; fi
-    done
-}
-close_campaign_advisories() {
-    local f id=$1
-    close_inactivity "$id"; close_telemetry "$id"
-    for f in "$state/events/$id-manager-"*.json "$state/events/$id-start-uncertain.json" "$state/events/$id-descendants.json"; do
-        if [[ -f "$f" ]]; then archive_event "$f"; fi
-    done
-}
-close_telemetry() {
-    local f id=$1
-    for f in "$state/events/$id-telemetry-"*.json; do
-        if [[ -f "$f" ]]; then archive_event "$f"; fi
-    done
-}
-# Return flags through Bash's dynamically scoped local variables. Pure policy:
-# independent of systemd, Herdr and sampling, so exact resource cases are testable.
+
+# Pure resource policy: independent of systemd, Herdr, and sampling.
 resource_flags() {
     local profile=$1 cores=$2 gpu=$3 min_cpu=$4 min_gpu=$5
     cpu_ok=unknown; gpu_ok=unknown
@@ -247,26 +165,34 @@ resource_flags() {
         cpu-or-gpu) [[ "$ok" != unknown ]] || missing=true;;
     esac
 }
+
 inspect_job() {
-    active_job || return 0
-    local id dir unit props status result rc ts cg cpu previous delta elapsed cores gpu profile ok last min_cpu min_gpu cpu_ok gpu_ok unknown_since backend populated substate missing below_since manager_unknown
-    id=$(jget .id); unit=$(jget .unit); dir="$state/jobs/$id"; ts=$(now)
-    backend=$(jq -r '.backend // "systemd"' "$job")
+    local jf=$1
+    job_active "$jf" || return 0
+    local id label dir unit props status result rc ts cg cpu previous delta elapsed cores gpu profile ok last min_cpu min_gpu cpu_ok gpu_ok unknown_since backend populated substate missing below_since manager_unknown
+    id=$(jq -er .id "$jf")
+    label=$(jq -r '.label // .id' "$jf")
+    unit=$(jq -er .unit "$jf")
+    dir="$state/jobs/$id"
+    ts=$(now)
+    backend=$(jq -r '.backend // "systemd"' "$jf")
     # A transport success is not a start acknowledgement.
-    if [[ $(jget .state) == starting && -f "$dir/start.json" ]]; then
-        set_job --argjson ts "$ts" '.state="running" | .last_active=$ts'
+    if [[ $(jq -er .state "$jf") == starting && -f "$dir/start.json" ]]; then
+        set_job "$jf" --argjson ts "$ts" '.state="running" | .last_active=$ts'
     fi
     props=$(timeout 8 systemctl --user show "$unit" --property=LoadState,ActiveState,SubState,Result,ControlGroup --no-pager 2>/dev/null) || {
         if [[ "$props" != *"LoadState=not-found"* ]]; then
-            manager_unknown=$(jq -r '.manager_unknown_since // 0' "$job")
+            manager_unknown=$(jq -r '.manager_unknown_since // 0' "$jf")
             if (( manager_unknown==0 )); then manager_unknown=$ts; fi
-            set_job --argjson ts "$manager_unknown" '.manager_unknown_since=$ts'
-            if (( ts-manager_unknown>=300 )); then event "$id-manager-$manager_unknown" TELEMETRY_UNAVAILABLE "Campaign $id: systemd status unavailable for five minutes. Do not assume completion."; fi
+            set_job "$jf" --argjson ts "$manager_unknown" '.manager_unknown_since=$ts'
+            if (( ts-manager_unknown>=300 )); then
+                event "$id-manager-$manager_unknown" "$id" TELEMETRY_UNAVAILABLE "Campaign $id ($label): systemd status unavailable for five minutes. Do not assume completion." "$jf"
+            fi
             return 0
         fi
     }
-    if (( $(jq -r '.manager_unknown_since // 0' "$job")>0 )); then
-        set_job '.manager_unknown_since=0'
+    if (( $(jq -r '.manager_unknown_since // 0' "$jf")>0 )); then
+        set_job "$jf" '.manager_unknown_since=0'
         local f
         for f in "$state/events/$id-manager-"*.json; do if [[ -f "$f" ]]; then archive_event "$f"; fi; done
     fi
@@ -274,16 +200,15 @@ inspect_job() {
     substate=$(sed -n 's/^SubState=//p' <<<"$props")
     result=$(sed -n 's/^Result=//p' <<<"$props")
     cg=$(sed -n 's/^ControlGroup=//p' <<<"$props")
-    if [[ $(jget .state) == starting ]]; then
-        if (( ts-$(jget .last_active)>=120 )); then
-            # Do not retry pane input automatically. A late wrapper is rejected.
+    if [[ $(jq -er .state "$jf") == starting ]]; then
+        if (( ts-$(jq -er .last_active "$jf")>=120 )); then
             if [[ "$status" == active || "$status" == activating || "$status" == deactivating ]]; then
-                event "$id-start-uncertain" CONFIGURATION "Campaign $id: scope exists but wrapper start is unconfirmed. Inspect runtime; do not relaunch."
+                event "$id-start-uncertain" "$id" CONFIGURATION "Campaign $id ($label): unit exists but wrapper start is unconfirmed. Inspect runtime; do not relaunch." "$jf"
                 return 0
             fi
-            event "$id-failed" FAILED "Campaign $id never acknowledged launch within 120 seconds. Check runtime terminal."
+            event "$id-failed" "$id" FAILED "Campaign $id ($label) never acknowledged launch within 120 seconds. Check runtime terminal." "$jf"
             close_campaign_advisories "$id"
-            set_job '.state="finished"'
+            set_job "$jf" '.state="finished"'
         fi
         return 0
     fi
@@ -296,7 +221,7 @@ inspect_job() {
         fi
         if [[ "$status" == active && "$substate" != exited ]] || [[ "$status" == activating || "$status" == deactivating || "$populated" == 1 ]]; then
             if (( ts-$(jq -er .finished "$dir/exit.json")>=30 )); then
-                event "$id-descendants" CONFIGURATION "Campaign $id returned but its unit is still active. Inspect remaining processes; no automatic stop or relaunch."
+                event "$id-descendants" "$id" CONFIGURATION "Campaign $id ($label) returned but its unit is still active. Inspect remaining processes; no automatic stop or relaunch." "$jf"
             fi
             return 0
         fi
@@ -304,23 +229,22 @@ inspect_job() {
         if [[ "$status" != inactive && "$status" != failed && "$substate" != exited && "$props" != *"LoadState=not-found"* ]]; then return 0; fi
         rc=$(jq -er .exit_code "$dir/exit.json")
         if (( rc==0 )) && [[ "$status" != failed ]]; then
-            event "$id-completed" COMPLETED "Campaign $id completed. Analyze its compact results."
+            event "$id-completed" "$id" COMPLETED "Campaign $id ($label) completed. Analyze its compact results." "$jf"
         else
-            event "$id-failed" FAILED "Campaign $id returned $rc (unit result: ${result:-unknown}). Inspect bounded diagnostics."
+            event "$id-failed" "$id" FAILED "Campaign $id ($label) returned $rc (unit result: ${result:-unknown}). Inspect bounded diagnostics." "$jf"
         fi
         close_campaign_advisories "$id"
-        set_job --argjson rc "$rc" '.state="finished" | .exit_code=$rc'
+        set_job "$jf" --argjson rc "$rc" '.state="finished" | .exit_code=$rc'
         if [[ "$backend" == systemd ]]; then
-            # Reclaim the empty RemainAfterExit=yes service after exit.json and
-            # empty cgroup checks; never stop a live cgroup or a herdr scope.
+            # Reclaim empty RemainAfterExit=yes service after exit.json and empty cgroup checks.
             timeout 8 systemctl --user stop "$unit" >/dev/null 2>&1 || true
         fi
         return 0
     fi
     if [[ "$props" == *"LoadState=not-found"* || "$status" == failed || "$status" == inactive || "$substate" == exited ]]; then
-        event "$id-failed" FAILED "Campaign $id stopped without a completion marker (systemd: ${result:-unknown})."
+        event "$id-failed" "$id" FAILED "Campaign $id ($label) stopped without a completion marker (systemd: ${result:-unknown})." "$jf"
         close_campaign_advisories "$id"
-        set_job '.state="finished"'
+        set_job "$jf" '.state="finished"'
         return 0
     fi
     [[ "$status" == active ]] || return 0
@@ -328,21 +252,21 @@ inspect_job() {
     if [[ "$cg" == /* && -r "/sys/fs/cgroup$cg/cpu.stat" ]]; then
         cpu=$(awk '$1=="usage_usec" {print $2}' "/sys/fs/cgroup$cg/cpu.stat")
         [[ "$cpu" =~ ^[0-9]+$ ]] || cpu=0
-        previous=$(jq -r '.cpu_sample // 0' "$job")
-        elapsed=$((ts-$(jq -r '.sample_time // 0' "$job")))
-        if (( $(jq -r '.sample_time // 0' "$job")>0 && elapsed>0 && cpu>=previous )); then
+        previous=$(jq -r '.cpu_sample // 0' "$jf")
+        elapsed=$((ts-$(jq -r '.sample_time // 0' "$jf")))
+        if (( $(jq -r '.sample_time // 0' "$jf")>0 && elapsed>0 && cpu>=previous )); then
             delta=$((cpu-previous)); cores=$(awk -v d="$delta" -v s="$elapsed" 'BEGIN{printf "%.2f",d/(s*1000000)}')
         fi
     fi
-    profile=$(jget .resources)
+    profile=$(jq -er .resources "$jf")
     if [[ "$profile" != cpu-only ]] && command -v nvidia-smi >/dev/null; then
-        # GPU utilization is host-wide, advisory, and not attribution to this campaign.
+        # GPU utilization is host-wide, advisory, and not attributed to a single job.
         if ! gpu=$(timeout 5 nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits 2>/dev/null | awk '/^[[:space:]]*[0-9]+[[:space:]]*$/ {if($1>m)m=$1;n++} END{if(n)print m+0;else print "unknown"}'); then gpu=unknown; fi
     fi
-    min_cpu=$(jq -r '.min_cpu // 0.25' "$job"); min_gpu=$(jq -r '.min_gpu // 5' "$job")
+    min_cpu=$(jq -r '.min_cpu // 0.25' "$jf"); min_gpu=$(jq -r '.min_gpu // 5' "$jf")
     resource_flags "$profile" "$cores" "$gpu" "$min_cpu" "$min_gpu"
-    last=$(jget .last_active); unknown_since=$(jq -r '.unknown_since // 0' "$job")
-    below_since=$(jq -r '.below_since // 0' "$job")
+    last=$(jq -er .last_active "$jf"); unknown_since=$(jq -r '.unknown_since // 0' "$jf")
+    below_since=$(jq -r '.below_since // 0' "$jf")
     if [[ "$ok" == true ]]; then last=$ts; fi
     if [[ "$missing" == true ]]; then
         if (( unknown_since==0 )); then unknown_since=$ts; fi
@@ -350,156 +274,75 @@ inspect_job() {
     if [[ "$ok" == false ]]; then
         if (( below_since==0 )); then below_since=$ts; fi
     elif [[ "$ok" == true ]]; then below_since=0; fi
-    set_job --argjson cpu "$cpu" --argjson ts "$ts" --argjson last "$last" --argjson unknown "$unknown_since" --argjson below "$below_since" --arg cores "$cores" --arg gpu "$gpu" --arg ok "$ok" '.cpu_sample=$cpu | .sample_time=$ts | .last_active=$last | .unknown_since=$unknown | .below_since=$below | .cpu_cores=$cores | .gpu_util=$gpu | .resource_health=$ok'
+    set_job "$jf" --argjson cpu "$cpu" --argjson ts "$ts" --argjson last "$last" --argjson unknown "$unknown_since" --argjson below "$below_since" --arg cores "$cores" --arg gpu "$gpu" --arg ok "$ok" \
+        '.cpu_sample=$cpu | .sample_time=$ts | .last_active=$last | .unknown_since=$unknown | .below_since=$below | .cpu_cores=$cores | .gpu_util=$gpu | .resource_health=$ok'
     if [[ "$ok" == false ]] && (( ts-below_since >= 300 )); then
-        event "$id-idle-$below_since" INACTIVITY "Campaign $id: expected resources below threshold (CPU $cores/$min_cpu cores, GPU $gpu/$min_gpu%). Inspect bounded progress evidence."
+        event "$id-idle-$below_since" "$id" INACTIVITY "Campaign $id ($label): expected resources below threshold (CPU $cores/$min_cpu cores, GPU $gpu/$min_gpu%). Inspect bounded progress evidence." "$jf"
     fi
     if [[ "$missing" == true ]] && (( ts-unknown_since >= 300 )); then
-        event "$id-telemetry-$unknown_since" TELEMETRY_UNAVAILABLE "Campaign $id: required CPU/GPU telemetry unavailable for five minutes. Check sensors or driver; do not assume completion."
+        event "$id-telemetry-$unknown_since" "$id" TELEMETRY_UNAVAILABLE "Campaign $id ($label): required CPU/GPU telemetry unavailable for five minutes. Check sensors or driver; do not assume completion." "$jf"
     fi
     if [[ "$ok" == true ]]; then close_inactivity "$id"; fi
     if [[ "$missing" == false ]]; then close_telemetry "$id"; fi
 }
-report_metadata() {
-    local info=$1 pane id
-    [[ $(jq -r '.herdr_metadata // false' "$cfg") == true ]] || return 0
-    pane=$(get .pane)
-    if active_job; then
-        id=$(jget .id)
-        herdr_call pane report-metadata "$pane" --source rad-watchdog --state-label "idle=Computing" --state-label "done=Computing" --token "rad_workload=running" --token "rad_campaign=$id" --ttl-ms 120000 >/dev/null 2>&1 || true
-    elif [[ -n $(pending) ]]; then
-        herdr_call pane report-metadata "$pane" --source rad-watchdog --state-label "idle=Event pending" --state-label "done=Event pending" --token "rad_workload=event-pending" --clear-token rad_campaign --ttl-ms 120000 >/dev/null 2>&1 || true
-    else
-        herdr_call pane report-metadata "$pane" --source rad-watchdog --clear-state-labels --clear-token rad_workload --clear-token rad_campaign >/dev/null 2>&1 || true
-    fi
-}
+
 deliver() {
-    local info f ts sent attempts id kind msg delay transport
-    [[ $(jq -r '.bound // false' "$cfg") == true ]] || return 0
+    local f f2 ts sent attempts id msg delay transport pane terminal socket herdr_bin response recent
     [[ $(jq -r '.enabled // false' "$cfg") == true ]] || return 0
-    info=$(agent_info) || return 0
-    identity_ok "$info" || return 0
-    report_metadata "$info"
-    jq -e '(.agent_status=="idle" or .agent_status=="done") and .interactive_ready==true' <<<"$info" >/dev/null || return 0
     ts=$(now)
-    # Do not submit a second event while a recent event remains unacknowledged.
-    for f in "$state/events/"*.json; do
-        [[ -f "$f" ]] || continue
-        if jq -e --argjson ts "$ts" '.acked==false and .attempts>0 and ($ts-.last_sent)<600' "$f" >/dev/null; then return 0; fi
-    done
     for f in "$state/events/"*.json; do
         [[ -f "$f" ]] || continue
         jq -e '.acked==false' "$f" >/dev/null || continue
-        kind=$(jq -r .kind "$f")
-        if active_job && [[ "$kind" == TASK ]]; then continue; fi
+        pane=$(jq -r '.caller_pane // ""' "$f")
+        terminal=$(jq -r '.caller_terminal // ""' "$f")
+        socket=$(jq -r '.socket // ""' "$f")
+        herdr_bin=$(jq -r '.herdr // ""' "$f")
+        [[ -n "$pane" && -n "$terminal" && -S "$socket" && -x "$herdr_bin" ]] || continue
+        # Throttle per target pane so concurrent jobs in different panes stay independent.
+        recent=false
+        for f2 in "$state/events/"*.json; do
+            [[ -f "$f2" ]] || continue
+            if jq -e --arg pane "$pane" --argjson ts "$ts" '.acked==false and .caller_pane==$pane and .attempts>0 and ($ts-.last_sent)<600' "$f2" >/dev/null; then
+                recent=true; break
+            fi
+        done
+        [[ "$recent" == false ]] || continue
         sent=$(jq -r .last_sent "$f"); attempts=$(jq -r .attempts "$f"); delay=$(retry_delay "$attempts")
         (( ts-sent >= delay )) || continue
+        # Verify terminal_id matches before sending so we never write to a closed/recycled pane.
+        response=$(herdr_call "$socket" "$herdr_bin" pane get "$pane" 2>/dev/null) || continue
+        jq -e --arg terminal "$terminal" '.result.pane.terminal_id==$terminal' <<<"$response" >/dev/null || continue
         id=$(jq -r .id "$f"); msg=$(jq -r .message "$f")
         # Record before sending: ambiguous delivery must not cause immediate retries.
         update_event "$f" --argjson ts "$ts" '.attempts+=1 | .last_sent=$ts'
         transport=uncertain
-        if herdr_call agent prompt "$name" "[RaD event $id] $msg Run rad-agent next, acknowledge the event with rad-agent ack $id after recording a safe decision. Do not poll running jobs." >/dev/null 2>&1; then transport=submitted; fi
+        if herdr_call "$socket" "$herdr_bin" pane run "$pane" "[RaD event $id] $msg Run rad-agent next and acknowledge with rad-agent ack $id after recording a safe decision. Do not poll running jobs." >/dev/null 2>&1; then
+            transport=submitted
+        fi
         update_event "$f" --arg transport "$transport" '.transport=$transport'
-        return 0
     done
 }
-# Bind and initialize share one locked path; no recursive lock acquisition.
-bind_project() {
-    local mode=$1 branch=$2 inbox=$3 project=$4 root="" remote=""
-    if [[ "$mode" == worker || "$mode" == hybrid ]]; then
-        root=$(git rev-parse --show-toplevel); remote=$(git -C "$root" remote get-url origin)
-        git check-ref-format "refs/heads/$branch"
-        [[ "$inbox" =~ ^[a-zA-Z0-9_/-]+$ && "$inbox" != /* && "$inbox" != */ && "$inbox" != *//* ]] || die "Invalid inbox path."
-        prepare_baseline "$root" "$remote" "$branch" "$inbox"
-    else
-        branch=""; inbox=""
-    fi
-    jq --arg mode "$mode" --arg socket "$HERDR_SOCKET_PATH" --arg bin "$bin" \
-       --argjson info "$info" --arg root "$root" --arg remote "$remote" --arg branch "$branch" --arg inbox "$inbox" --arg project "$project" \
-       '.mode=$mode | .socket=$socket | .herdr=$bin | .terminal=$info.terminal_id | .pane=$info.pane_id | .session=($info.agent_session.value // "") | .repo=$root | .remote=$remote | .branch=$branch | .inbox=$inbox | .project=$project | .bound=true | .enabled=true' "$cfg" | atomic "$cfg"
-    rm -f "$state/last-fetch"
-    echo "Bound $name in $mode mode."
-}
-default_inbox() {
-    local root relative
-    root=$(git rev-parse --show-toplevel) || return 1
-    relative=$(git rev-parse --show-prefix)
-    printf '%scollab/tasks\n' "$relative"
-}
-ensure_timer() {
-    if ! timeout 8 systemctl --user is-active --quiet rad-agent-watch.timer; then
-        timeout 8 systemctl --user start rad-agent-watch.timer || die "Cannot start the installed user watchdog timer. Check installation; no compute was launched."
-        timeout 8 systemctl --user is-active --quiet rad-agent-watch.timer || die "Watchdog timer is not confirmed active."
-    fi
-}
-case "${1:-help}" in
-init|bind)
-    lock -x
-    operation=$1
-    [[ $# -le 4 ]] || die "Usage: rad-agent init|bind [MODE] [BRANCH] [INBOX]"
-    caller_info
-    project=$(pwd -P)
-    old_project=$(jq -r '.project // ""' "$cfg")
-    old_mode=$(jq -r '.mode // "standalone"' "$cfg")
-    same=false
-    if [[ $(jq -r '.bound // false' "$cfg") == true && "$old_project" == "$project" && "$(jq -r '.socket // ""' "$cfg")" == "$HERDR_SOCKET_PATH" ]] && identity_ok "$info"; then same=true; fi
-    mode="${2:-standalone}"
-    # A no-argument init in the same project preserves explicit collaboration.
-    if [[ "$operation" == init && $# == 1 && "$old_project" == "$project" ]]; then mode=$old_mode; fi
-    [[ "$mode" =~ ^(standalone|worker|hybrid|coordinator)$ ]] || die "Invalid mode."
-    branch=""; inbox=""
-    if [[ "$mode" == worker || "$mode" == hybrid ]]; then
-        if [[ "$old_project" == "$project" && "$old_mode" == "$mode" ]]; then
-            branch="${3:-$(jq -r '.branch // "main"' "$cfg")}"; inbox="${4:-$(jq -r '.inbox // ""' "$cfg")}"
-        else
-            branch="${3:-main}"; inbox="${4:-}"
-        fi
-        if [[ -z "$inbox" ]]; then
-            if [[ "$operation" == init ]]; then inbox=$(default_inbox) || die "Collaborative mode requires a Git project."; else inbox="collab/tasks"; fi
-        fi
-    elif (( $#>2 )); then die "Branch and inbox are only valid in worker/hybrid mode."; fi
-    archive_acked
-    unchanged=false
-    if [[ "$same" == true && "$mode" == "$old_mode" && "$branch" == "$(jq -r '.branch // ""' "$cfg")" && "$inbox" == "$(jq -r '.inbox // ""' "$cfg")" ]]; then unchanged=true; fi
-    if [[ "$operation" == bind || "$unchanged" != true ]]; then
-        active_job && die "Cannot change binding during an active campaign. Use rebind to recover the same session."
-        [[ -z $(pending) ]] || die "Pending events belong to the previous binding. Resolve them before changing project/mode; use rebind only to recover that binding."
-    fi
-    if [[ "$operation" == init ]]; then
-        # An explicitly disabled binding is not automatically re-enabled.
-        if [[ $(jq -r '.bound // false' "$cfg") == true && $(jq -r '.enabled // false' "$cfg") != true ]]; then die "Runtime was disabled by the operator. Explicitly enable it before initialization."; fi
-        name_caller
-        ensure_timer
-    else
-        [[ $(jq -r .name <<<"$info") == "$name" ]] || die "Name this live Herdr agent $name first, or run rad-agent init."
-    fi
-    if [[ "$operation" == bind || "$unchanged" != true ]]; then
-        bind_project "$mode" "$branch" "$inbox" "$project"
-    fi
-    if [[ "$operation" == init ]]; then
-        # On resume, never alter the layout of an active campaign.
-        if ! active_job && [[ "$mode" != coordinator && $(jq -r '.backend // "herdr"' "$cfg") == herdr ]]; then
-            ensure_runtime "$(jq -er .workspace_id <<<"$info")" "$project" || die "Runtime tab is not confirmed ready; no compute was launched."
-        fi
-        jq -c '{agent,mode,project,bound,enabled,backend:(.backend // "herdr"),runtime_pane,cpu_quota,memory_max,max_runtime_sec,allow_gpu}' "$cfg"
-    fi
-    ;;
 
-rebind)
-    lock -x
-    [[ $(get .bound) == true ]] || die "Bind a project first."
-    caller_info
-    name_caller
-    jq --arg socket "$HERDR_SOCKET_PATH" --arg bin "$bin" --argjson info "$info" '.socket=$socket | .herdr=$bin | .terminal=$info.terminal_id | .pane=$info.pane_id | .session=($info.agent_session.value // "")' "$cfg" | atomic "$cfg"
-    echo "Rebound $name; existing campaign and task scope preserved."
-    ;;
+resolve_single_active_job() {
+    local jf found="" count=0
+    for jf in "$state/jobs/"*/job.json; do
+        [[ -f "$jf" ]] || continue
+        if job_active "$jf"; then
+            found=$(jq -er .id "$jf")
+            count=$((count+1))
+        fi
+    done
+    (( count == 1 )) || return 1
+    printf '%s\n' "$found"
+}
+
+[[ -f "$cfg" ]] || die "Run the installer first."
+
+case "${1:-help}" in
 launch)
     lock -x
-    [[ $(get .bound) == true && $(get .enabled) == true ]] || die "Initialize and enable the agent first."
-    project=$(jq -r '.project // ""' "$cfg"); cwd=$(pwd -P)
-    if [[ -n "$project" && "$cwd" != "$project" && "$cwd" != "$project/"* ]]; then die "Current directory is outside the bound research project; run init from the intended project root."; fi
+    [[ $(jq -r '.enabled // false' "$cfg") == true ]] || die "Runtime is disabled. Run rad-agent enable first."
     timeout 8 systemctl --user is-active --quiet rad-agent-watch.timer || die "Watchdog timer is inactive; enable it before launching unattended compute."
-    active_job && die "An active campaign already exists."
     label=${2:?label}; seconds=${3:?seconds}; profile=${4:?resource profile}
     valid_id "$label" && [[ "$seconds" =~ ^[1-9][0-9]{0,7}$ && "$profile" =~ ^(cpu-only|gpu-only|cpu-or-gpu|dual-lane)$ ]] || die "Invalid launch arguments."
     shift 4; min_cpu=""; min_gpu=""; backend=$(jq -r '.backend // "herdr"' "$cfg")
@@ -523,26 +366,54 @@ launch)
         jq -en --argjson c "$min_cpu" --argjson q "$quota" '$c<=$q/100' >/dev/null || die "CPU threshold exceeds host quota."
     fi
     [[ $(get .allow_gpu) == true || "$profile" == cpu-only ]] || die "GPU use is disabled for this profile."
-    [[ "${HERDR_ENV:-}" == 1 && "${HERDR_PANE_ID:-}" == "$(get .pane)" && "${HERDR_SOCKET_PATH:-}" == "$(get .socket)" ]] || die "Launch from the bound Herdr pane."
-    info=$(agent_info) || die "Bound Herdr agent is unavailable."
-    identity_ok "$info" || die "Agent identity changed; rebind explicitly."
-    id="$(date -u +%Y%m%dT%H%M%S)-$(cat /proc/sys/kernel/random/uuid | cut -c1-8)"
+    caller_pane=""; caller_terminal=""; workspace_id=""; socket=""; herdr_bin=""
+    if [[ "${HERDR_ENV:-}" == 1 && -S "${HERDR_SOCKET_PATH:-}" && -n "${HERDR_PANE_ID:-}" ]]; then
+        herdr_bin=$(command -v herdr || true)
+        if [[ -n "$herdr_bin" ]]; then
+            socket="$HERDR_SOCKET_PATH"
+            if pane_info=$(herdr_call "$socket" "$herdr_bin" pane get "$HERDR_PANE_ID" 2>/dev/null); then
+                caller_pane="$HERDR_PANE_ID"
+                caller_terminal=$(jq -r '.result.pane.terminal_id // ""' <<<"$pane_info")
+                workspace_id=$(jq -r '.result.pane.workspace_id // ""' <<<"$pane_info")
+            fi
+        fi
+    fi
+    if [[ "$backend" == herdr ]]; then
+        [[ -n "$caller_pane" && -n "$caller_terminal" && -n "$workspace_id" && -S "$socket" && -x "$herdr_bin" ]] || die "Herdr backend requires launching from a live Herdr pane (or pass --backend systemd)."
+    fi
+    id="$(date -u +%Y%m%dT%H%M%S)-$(cut -c1-8 /proc/sys/kernel/random/uuid)"
     unit="rad-agent-$id.service"; [[ "$backend" != herdr ]] || unit="rad-agent-$id.scope"
-    dir="$state/jobs/$id"; mkdir "$dir"
-    jq -n --arg id "$id" --arg label "$label" --arg unit "$unit" --arg resources "$profile" --arg cwd "$PWD" --arg backend "$backend" --argjson ts "$(now)" --argjson c "$min_cpu" --argjson g "$min_gpu" \
-       '{id:$id,label:$label,unit:$unit,backend:$backend,resources:$resources,cwd:$cwd,state:"starting",last_active:$ts,sample_time:0,cpu_sample:0,min_cpu:$c,min_gpu:$g,unknown_since:0}' | atomic "$job"
+    dir="$state/jobs/$id"; mkdir -p "$dir"
+    jf="$dir/job.json"
+    jq -n --arg id "$id" --arg label "$label" --arg unit "$unit" --arg resources "$profile" \
+       --arg cwd "$PWD" --arg backend "$backend" --arg caller_pane "$caller_pane" \
+       --arg caller_terminal "$caller_terminal" --arg workspace_id "$workspace_id" \
+       --arg socket "$socket" --arg herdr "$herdr_bin" \
+       --argjson ts "$(now)" --argjson c "$min_cpu" --argjson g "$min_gpu" \
+       '{id:$id,label:$label,unit:$unit,backend:$backend,resources:$resources,cwd:$cwd,state:"starting",last_active:$ts,sample_time:0,cpu_sample:0,min_cpu:$c,min_gpu:$g,unknown_since:0,below_since:0,caller_pane:$caller_pane,caller_terminal:$caller_terminal,workspace_id:$workspace_id,socket:$socket,herdr:$herdr}' \
+       | atomic "$jf"
     args=(--user --expand-environment=no --unit="$unit" --property=RuntimeMaxSec="$seconds" --property=CPUAccounting=yes --property=MemoryAccounting=yes)
-    quota=$(get .cpu_quota); [[ "$quota" == 0 ]] || args+=(--property="CPUQuota=$quota%")
+    [[ "$quota" == 0 ]] || args+=(--property="CPUQuota=$quota%")
     memory=$(jq -r '.memory_max // ""' "$cfg"); [[ -z "$memory" ]] || args+=(--property="MemoryMax=$memory")
     if [[ "$backend" == herdr ]]; then
-        workspace=$(jq -er '.workspace_id' <<<"$info")
-        if ! ensure_runtime "$workspace" "$PWD"; then
-            set_job '.state="finished"'; event "$id-failed" FAILED "Could not prepare a safe runtime pane for campaign $id."; die "Runtime pane preparation failed."
-        fi
-        runtime_pane=$(get .runtime_pane)
-        set_job --arg pane "$runtime_pane" '.runtime_pane=$pane'
+        created=$(herdr_call "$socket" "$herdr_bin" tab create --workspace "$workspace_id" --cwd "$PWD" --label "run-$label" --no-focus) || {
+            set_job "$jf" '.state="finished"'
+            event "$id-failed" "$id" FAILED "Could not create a runtime tab for campaign $id ($label)." "$jf"
+            die "Runtime tab creation failed."
+        }
+        runtime_pane=$(jq -er '.result.root_pane.pane_id' <<<"$created") || die "Runtime tab returned no pane_id."
+        runtime_terminal=$(jq -er '.result.root_pane.terminal_id | select(length>0)' <<<"$created") || die "Runtime tab returned no terminal_id."
+        set_job "$jf" --arg pane "$runtime_pane" --arg terminal "$runtime_terminal" '.runtime_pane=$pane | .runtime_terminal=$terminal'
+        deadline=$(( $(now)+8 ))
+        until pane_ready "$socket" "$herdr_bin" "$runtime_pane" "$runtime_terminal" "$workspace_id"; do
+            if (( $(now)>=deadline )); then
+                set_job "$jf" '.state="finished"'
+                event "$id-failed" "$id" FAILED "Runtime tab $runtime_pane did not become ready for campaign $id ($label)." "$jf"
+                die "Runtime tab did not become ready."
+            fi
+            sleep 0.25
+        done
         # Bash %q safely preserves arbitrary argv in a private executable script.
-        # The outer shell sees only one POSIX-quoted absolute script path.
         launch_file="$dir/launch.sh"
         {
             printf '#!/usr/bin/env bash\nset -euo pipefail\n'
@@ -556,39 +427,35 @@ launch)
             printf '\nrc=$?\nsystemctl --user start --no-block rad-agent-watch.service >/dev/null 2>&1 || true\nexit "$rc"\n'
         } | atomic "$launch_file"
         chmod 700 "$launch_file"
-        # Quote the path for the interactive shell, including literal apostrophes.
         quoted=$(printf '%s' "$launch_file" | sed "s/'/'\\\\''/g")
-        if ! herdr_call pane run "$runtime_pane" "bash '$quoted'" >/dev/null 2>&1; then
-            # Delivery may be ambiguous. Leave STARTING for acknowledgement
-            # or watchdog timeout; do not send a duplicate command.
+        if ! herdr_call "$socket" "$herdr_bin" pane run "$runtime_pane" "bash '$quoted'" >/dev/null 2>&1; then
             printf 'Launch submission uncertain for %s; inspect its registered state, do not relaunch.\n' "$id" >&2
         fi
-        printf 'Submitted %s in Herdr pane %s. Verify start once; then end the active model turn.\n' "$id" "$runtime_pane"
+        printf 'Submitted %s (unit %s) in Herdr pane %s. Verify with: rad-agent verify-start %s\n' "$id" "$unit" "$runtime_pane" "$id"
     else
         args+=(--property=RemainAfterExit=yes --working-directory="$PWD" --setenv="PATH=$PATH" --setenv="XDG_STATE_HOME=${XDG_STATE_HOME:-$HOME/.local/state}")
+        if [[ -n "${XDG_CONFIG_HOME:-}" ]]; then
+            args+=(--setenv="XDG_CONFIG_HOME=$XDG_CONFIG_HOME")
+        fi
         if ! systemd-run "${args[@]}" -- "$self" worker "$id" "$@" >/dev/null; then
             printf 'Systemd submission uncertain for %s; watchdog will verify start. Do not relaunch.\n' "$id" >&2
         fi
-        printf 'Submitted %s (%s). Verify start once; then end the active model turn.\n' "$id" "$unit"
+        printf 'Submitted %s (unit %s). Verify with: rad-agent verify-start %s\n' "$id" "$unit" "$id"
     fi
     ;;
 tick)
     lock -n -x || exit 0
     [[ $(jq -r '.enabled // false' "$cfg") == true ]] || exit 0
     archive_acked
-    inspect_job
-    # Process terminal outcomes before the potentially slow remote fetch.
-    if [[ -n $(pending) ]]; then deliver; poll_tasks; else poll_tasks; deliver; fi
+    for jf in "$state/jobs/"*/job.json; do
+        [[ -f "$jf" ]] || continue
+        inspect_job "$jf"
+    done
+    deliver
     ;;
 next)
     lock -s
     pending
-    ;;
-task)
-    lock -s
-    id=${2:?event ID}; valid_id "$id" || die "Invalid event."
-    f="$state/events/$id.json"; [[ -f "$f" && $(jq -r .kind "$f") == TASK ]] || die "No task."
-    git -C "$(jq -r .repo "$f")" show "$(jq -r .commit "$f"):$(jq -r .path "$f")"
     ;;
 ack)
     lock -x
@@ -601,16 +468,36 @@ ack)
     ;;
 status)
     lock -s
-    if [[ -f "$job" ]]; then jq -c '{id,label,state,backend,resources,resource_health,min_cpu,min_gpu,cpu_cores,gpu_util,unit,runtime_pane,exit_code,cwd}' "$job"; else echo "No registered campaign."; fi
+    if [[ -n "${2:-}" ]]; then
+        valid_id "$2" || die "Invalid job ID."
+        jf=$(job_file "$2")
+        [[ -f "$jf" ]] || die "No campaign $2."
+        jq -c '{id,label,state,backend,resources,resource_health,min_cpu,min_gpu,cpu_cores,gpu_util,unit,runtime_pane,caller_pane,exit_code,cwd}' "$jf"
+    else
+        found=0
+        for jf in "$state/jobs/"*/job.json; do
+            [[ -f "$jf" ]] || continue
+            if job_active "$jf"; then
+                jq -c '{id,label,state,backend,resources,resource_health,min_cpu,min_gpu,cpu_cores,gpu_util,unit,runtime_pane,caller_pane,exit_code,cwd}' "$jf"
+                found=1
+            fi
+        done
+        (( found == 1 )) || echo "No active campaigns."
+    fi
     ;;
 verify-start)
-    [[ -f "$job" ]] || die "No registered campaign."
-    id=$(jget .id); unit=$(jget .unit); limit=$(( $(now)+15 ))
+    id=${2:-}
+    if [[ -z "$id" ]]; then
+        id=$(resolve_single_active_job) || die "Specify JOB_ID (no single active campaign found)."
+    fi
+    valid_id "$id" || die "Invalid job ID."
+    jf=$(job_file "$id")
+    [[ -f "$jf" ]] || die "No registered campaign $id."
+    unit=$(jq -er .unit "$jf"); limit=$(( $(now)+15 ))
     while [[ ! -f "$state/jobs/$id/start.json" ]] && (( $(now)<limit )); do sleep 0.25; done
-    [[ -f "$state/jobs/$id/start.json" ]] || die "Start not acknowledged; watchdog will check. Do not submit a duplicate launch."
-    [[ $(jget .id) == "$id" ]] || die "Campaign identity changed."
+    [[ -f "$state/jobs/$id/start.json" ]] || die "Start not acknowledged for $id; watchdog will check. Do not submit a duplicate launch."
     if [[ ! -f "$state/jobs/$id/exit.json" ]]; then
-        timeout 8 systemctl --user is-active --quiet "$unit" || die "Start marker exists but unit is not confirmed active. Inspect once; do not relaunch."
+        timeout 8 systemctl --user is-active --quiet "$unit" || die "Start marker exists for $id but unit $unit is not confirmed active. Inspect once; do not relaunch."
     fi
     echo "Verified wrapper start: $id (unit $unit)."
     ;;
@@ -632,10 +519,10 @@ disable|enable)
     ;;
 help|--help)
     cat <<'HELP'
-rad-agent init [standalone|worker|hybrid|coordinator] [branch] [inbox-path]
-rad-agent bind standalone|worker|hybrid|coordinator [branch] [inbox-path]
 rad-agent launch LABEL SECONDS cpu-only|gpu-only|cpu-or-gpu|dual-lane [--backend herdr|systemd] [--min-cpu CORES] [--min-gpu PERCENT] -- COMMAND [ARGS...]
-rad-agent rebind | status | verify-start | next | task EVENT | ack EVENT | enable | disable
+rad-agent verify-start [JOB_ID]
+rad-agent status [JOB_ID]
+rad-agent next | ack EVENT_ID | enable | disable
 rad-agent evaluate-resources PROFILE CPU GPU MIN_CPU MIN_GPU
 rad-agent tick   # systemd timer; not an LLM monitoring command
 HELP
