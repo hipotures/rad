@@ -1,0 +1,23 @@
+name: Agent runtime checks
+on:
+  push:
+    branches: [feat/autonomous-agent-runtime]
+    paths:
+      - 'tools/agent-runtime/**'
+      - '.github/workflows/agent-runtime-checks.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          sparse-checkout: tools/agent-runtime
+          persist-credentials: false
+      - run: |
+          bash tools/agent-runtime/tests/check.sh
+          bash tools/agent-runtime/tests/mock-runtime.sh
+          bash tools/agent-runtime/tests/mock-install.sh
