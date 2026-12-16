@@ -552,6 +552,10 @@ fn main() {
         std::process::exit(2);
     }
     match args[1].as_str() {
+        "geometry-m87" => {
+            assert_eq!(args.len(), 3, "geometry-m87 POINTS");
+            println!("{}", oct_r24_arith::m87::geometry::summarize(&OctCtx::new(), &args[2]));
+        }
         "audit-m87-planes" => {
             assert_eq!(args.len(), 4, "audit-m87-planes SEED ATTEMPTS");
             println!("{}", oct_r24_arith::m87::planes::audit(&OctCtx::new(), args[3].parse().unwrap(),args[2].parse().unwrap()));

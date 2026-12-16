@@ -157,3 +157,39 @@ For all-free `C2_RHO` terms, the integer parity test excludes
 symmetric target is the identity matrix and every orbit contributes
 `uv^T + vu^T` on that slice. Its diagonal is twice the diagonal
 of the first term. Fixed terms could remove this specific obstruction.
+
+### Real block ranks and ternary plane geometry
+
+All 239 harvested mode-swap points give numerical ranks 12 and 12 in
+the symmetric and alternating linear completion blocks. Appending
+the seven target alternating slices leaves their block rank at 12.
+The homogeneous common-map test `P v_r = lambda_r u_r` on all
+12 chosen representatives had nullity zero in every case. The
+test allows a different projective scalar for every representative.
+All 12 pairs contributed to both blocks under the numerical threshold.
+These results support the symmetric-versus-alternating split and leave
+open more restricted algebraic families. See
+[the geometry summary](results/m87-geometry.json).
+
+The independent `F_3` plane enumeration lists all 896,260 two-planes
+of `F_3^8`. Their simple bivectors project to 863,500 singleton
+and 16,380 double classes modulo the seven-dimensional alternating
+target span. For a RHO completion, 12 simple bivectors must span that
+seven-dimensional space. The focused scan sampled four million
+quotient lines and extensions and found at most a five-dimensional
+intersection with the target. No sampled collection reached the
+symmetric-completion stage. This is a bounded negative search over
+the collision-guided construction. Its two-plane enumeration is
+exhaustive. [Ternary plane telemetry](results/m87-planes-mod3.json).
+
+Later waves also test binary `C2_N1` in the original coordinates.
+Its signed-permutation action stays defined modulo 2. The binary
+seed builder first fixes one, two, or three output slices and solves
+the resulting bit-packed linear constraints on the second factors.
+A compatible full completion can enter Hensel lifting to 2^30.
+Projective lattice trajectories normalize the two input pivots and
+transfer the scale into the output factor before computing their
+arithmetic potential. This changes the coordinate presentation of
+a term. The motion still uses the measured 11-dimensional quotient
+tangent. Later waves merge the strongest accepted endpoints into the
+ignored point pool for reproducible warm starts.

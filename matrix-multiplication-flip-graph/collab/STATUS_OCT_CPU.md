@@ -15,3 +15,8 @@
   A different D8 completion verifies 512/512 modulo 3 on base #30.
   Its 27 D16 kernel choices fail the first Hensel step to modulo 9.
 - Sustained 16-core M87 wave 01 is running.
+- Detached supervisor PID 2637426, wave 01 worker PID 2637456.
+  One-time handoff check measured 15.75 CPU cores in use.
+  Supervisor log is work/oct-cpu/m87-mod3/campaign.log.
+- The supervisor owns the remaining wave gates and Git publication.
+  Review the completed waves.jsonl in a fresh session.

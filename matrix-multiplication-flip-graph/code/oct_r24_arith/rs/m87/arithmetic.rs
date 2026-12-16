@@ -7,6 +7,57 @@ const ORBITS: usize = 12;
 const WIDTH: usize = 20;
 type Input = [[[i128; 8]; 2]; ORBITS];
 
+pub fn binary_seed(model: &Model, rng: &mut Rng, pinned: usize) -> Option<Input> {
+    let mut terms: Input = std::array::from_fn(|_| {
+        std::array::from_fn(|_| std::array::from_fn(|_| i128::from(rng.next_u64() & 1)))
+    });
+    let weights: [u16; 3] = std::array::from_fn(|_| rng.next_u64() as u16);
+    let mut system = [0u128; 96];
+    let mut rank = 0;
+    for eq in model.equations.iter().filter(|e| e.first[2] < 16 + pinned) {
+        let [a, b, c] = eq.first;
+        let [d, e, _] = eq.second;
+        let mut row = (q_mod(eq.target, 2) as u128) << 96;
+        for (r, term) in terms.iter().enumerate() {
+            if weights[c - 16] & (1 << r) != 0 {
+                row ^= (term[0][a] as u128) << (r * 8 + b - 8);
+                row ^= (term[0][d] as u128) << (r * 8 + e - 8);
+            }
+        }
+        loop {
+            let pivot = row.trailing_zeros() as usize;
+            if pivot == 96 {
+                return None;
+            }
+            if pivot > 96 {
+                break;
+            }
+            if system[pivot] == 0 {
+                system[pivot] = row;
+                rank += 1;
+                break;
+            }
+            row ^= system[pivot];
+        }
+    }
+    if rank == 0 {
+        return None;
+    }
+    let mut solved = 1u128 << 96;
+    for (i, &row) in system.iter().enumerate().rev() {
+        let entry = if row == 0 {
+            u128::from(rng.next_u64() & 1)
+        } else {
+            u128::from((row & solved).count_ones() % 2)
+        };
+        solved |= entry << i;
+    }
+    for (r, term) in terms.iter_mut().enumerate() {
+        term[1] = std::array::from_fn(|i| ((solved >> (r * 8 + i)) & 1) as i128);
+    }
+    Some(terms)
+}
+
 struct Row {
     indices: [usize; 4],
     sign: i128,
@@ -619,10 +670,15 @@ pub fn encode_scheme(model: &Model, inputs: &Input, weights: &[[Q; 8]; ORBITS]) 
                 for i in 0..8 {
                     for j in 0..8 {
                         let sign = if partner { model.signs[mode][j] } else { 1 };
-                        let x = if mode == 2 {
-                            weights[r][j]
+                        let source_j = if partner {
+                            model.input_permutation[mode][j]
                         } else {
-                            Q::from_i(input[source][j])
+                            j
+                        };
+                        let x = if mode == 2 {
+                            weights[r][source_j]
+                        } else {
+                            Q::from_i(input[source][source_j])
                         };
                         factors[mode][i] = factors[mode][i]
                             .add(model.bases[mode][i][j].mul(x)?.mul(Q::from_i(sign))?)?;
@@ -648,8 +704,11 @@ pub fn encode_scheme(model: &Model, inputs: &Input, weights: &[[Q; 8]; ORBITS]) 
 
 #[cfg(test)]
 mod tests {
-    use super::{Completion, Rng};
-    use crate::{m87::models, OctCtx};
+    use super::{binary_seed, q_mod, Completion, FiniteElimination, Rng, ORBITS};
+    use crate::{
+        m87::{models, native_n1},
+        OctCtx,
+    };
 
     #[test]
     fn ternary_bit_elimination_matches_scalar_elimination() {
@@ -685,6 +744,46 @@ mod tests {
                         assert!(completion.modular(&input, p)[0].1);
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn native_binary_seed_really_fixes_the_requested_slices() {
+        let model = native_n1(&OctCtx::new());
+        let mut rng = Rng(220002);
+        for pinned in 1..=3 {
+            let mut saw_consistent_seed = false;
+            for _ in 0..64 {
+                let Some(inputs) = binary_seed(&model, &mut rng, pinned) else {
+                    continue;
+                };
+                saw_consistent_seed = true;
+                for k in 0..pinned {
+                    let equations: Vec<_> = model
+                        .equations
+                        .iter()
+                        .filter(|e| e.first[2] == 16 + k)
+                        .collect();
+                    let matrix = equations
+                        .iter()
+                        .map(|eq| {
+                            let [a, b, _] = eq.first;
+                            let [c, d, _] = eq.second;
+                            (0..ORBITS)
+                                .map(|p| {
+                                    let [u, v] = inputs[p];
+                                    (u[a] * v[b - 8] + u[c] * v[d - 8]) % 2
+                                })
+                                .collect()
+                        })
+                        .collect();
+                    let rhs = equations.iter().map(|e| q_mod(e.target, 2)).collect();
+                    assert!(FiniteElimination::new(matrix, 2).solve(rhs, None).is_some());
+                }
+            }
+            if pinned == 1 {
+                assert!(saw_consistent_seed);
             }
         }
     }

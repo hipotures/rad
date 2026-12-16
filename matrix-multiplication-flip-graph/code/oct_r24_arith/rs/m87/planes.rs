@@ -1,12 +1,12 @@
 //! Search the alternating slice span using decomposable bivectors over F3.
 use super::{arithmetic, Model, OctCtx, Rng};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 const WEDGE: usize = 28;
 const FULL: u32 = (1 << WEDGE) - 1;
 
-#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct Trits {
     one: u32,
     two: u32,
@@ -169,46 +169,119 @@ fn enumerate_planes(model: &Model) -> Vec<(Trits, Plane, bool)> {
 fn select(
     rows: &[(Trits, Plane, bool)],
     groups: &[(usize, usize)],
+    initial: &[usize],
     rng: &mut Rng,
-) -> Option<([Plane; 12], usize)> {
-    let mut basis = [Trits::default(); WEDGE];
+) -> (Option<[Plane; 12]>, usize) {
+    let mut wedge_basis = [Trits::default(); WEDGE];
+    let mut quotient_basis = [Trits::default(); WEDGE];
     let mut selection = Vec::with_capacity(12);
     let mut selected_groups = Vec::new();
-    let mut dimension = 0;
-    for _ in 0..4 {
-        let group = (0..32).find_map(|_| {
-            let g = rng.next_u64() as usize % groups.len();
-            (!selected_groups.contains(&g)).then_some(g)
-        })?;
-        selected_groups.push(group);
+    let (mut rank, mut quotient_rank) = (0, 0);
+    for step in 0..initial.len().max(7) {
+        let group = if step < initial.len() {
+            initial[step]
+        } else {
+            let Some(g) = (0..24).find_map(|_| {
+                let g = rng.next_u64() as usize % groups.len();
+                (!selected_groups.contains(&g)).then_some(g)
+            }) else {
+                break;
+            };
+            g
+        };
         let (start, end) = groups[group];
-        let anchor = rows[start].1;
-        let mut picked = false;
-        for &(_, plane, _) in &rows[start + 1..end] {
-            if add_independent(plane.wedge.subtract(anchor.wedge), &mut basis) {
-                if !picked {
-                    selection.push(anchor);
-                    picked = true;
-                }
-                selection.push(plane);
-                dimension += 1;
-            }
+        let mut next_basis = wedge_basis;
+        let additions: Vec<_> = rows[start..end]
+            .iter()
+            .filter_map(|row| add_independent(row.1.wedge, &mut next_basis).then_some(row.1))
+            .collect();
+        if selection.len() + additions.len() > 11 {
+            continue;
         }
-        if dimension == 7 {
+        selection.extend(additions);
+        rank = selection.len();
+        wedge_basis = next_basis;
+        quotient_rank += usize::from(add_independent(rows[start].0, &mut quotient_basis));
+        selected_groups.push(group);
+        if rank - quotient_rank == 7 {
             break;
         }
     }
-    if dimension < 7 {
-        return None;
+    let dimension = rank - quotient_rank;
+    if dimension != 7 {
+        return (None, dimension);
     }
-    let from_collisions = selection.len();
     while selection.len() < 12 {
         let row = rows[rng.next_u64() as usize % rows.len()];
         if !row.2 && !selection.iter().any(|plane| plane.wedge == row.1.wedge) {
             selection.push(row.1);
         }
     }
-    Some((selection.try_into().ok()?, from_collisions))
+    (selection.try_into().ok(), dimension)
+}
+
+fn full_flat(
+    rows: &[(Trits, Plane, bool)],
+    initial: [Trits; 4],
+    rng: &mut Rng,
+) -> (Option<[Plane; 12]>, usize) {
+    let vectors: Vec<_> = (1..81)
+        .filter_map(|mut code| {
+            let coefficients = std::array::from_fn::<_, 4, _>(|_| {
+                let digit = code % 3;
+                code /= 3;
+                digit
+            });
+            if coefficients.iter().find(|&&x| x != 0) != Some(&1) {
+                return None;
+            }
+            let key = coefficients.into_iter().zip(initial).fold(
+                Trits::default(),
+                |sum, (c, v)| match c {
+                    1 => sum.subtract(v.negated()),
+                    2 => sum.subtract(v),
+                    _ => sum,
+                },
+            );
+            let key = key.normalized().0;
+            if key.pivot() >= WEDGE {
+                return None;
+            }
+            let start = rows.partition_point(|row| row.0 < key);
+            let end = start + rows[start..].partition_point(|row| row.0 == key);
+            Some(&rows[start..end])
+        })
+        .flatten()
+        .collect();
+    let mut wedge_basis = [Trits::default(); WEDGE];
+    let mut quotient_basis = [Trits::default(); WEDGE];
+    let mut planes = Vec::new();
+    let mut quotient_rank = 0;
+    for (key, plane, isotropic) in vectors {
+        if add_independent(plane.wedge, &mut wedge_basis) {
+            planes.push((*plane, *isotropic));
+            quotient_rank += usize::from(add_independent(*key, &mut quotient_basis));
+        }
+    }
+    let dimension = planes.len() - quotient_rank;
+    if dimension != 7 {
+        return (None, dimension);
+    }
+    while planes.len() < 12 {
+        let row = rows[rng.next_u64() as usize % rows.len()];
+        if !row.2 && !planes.iter().any(|(plane, _)| plane.wedge == row.1.wedge) {
+            planes.push((row.1, false));
+        }
+    }
+    (
+        planes
+            .into_iter()
+            .map(|(plane, _)| plane)
+            .collect::<Vec<_>>()
+            .try_into()
+            .ok(),
+        dimension,
+    )
 }
 
 fn solve_symmetric(model: &Model, selection: &[Plane; 12]) -> Option<[[[i128; 8]; 2]; 12]> {
@@ -319,14 +392,72 @@ pub fn audit(ctx: &OctCtx, attempts: usize, seed: u64) -> Value {
     let completion = arithmetic::Completion::new(model);
     let mut rng = Rng(seed);
     let mut full_clifford = 0;
-    let mut max_collision_planes = 0;
+    let mut max_clifford_intersection = 0;
+    let mut max_flat_intersection = 0;
+    let mut full_flats = 0;
+    let mut line_histogram = [0; 5];
+    let mut plane_histogram = [0; 14];
+    let index: HashMap<_, _> = groups
+        .iter()
+        .enumerate()
+        .map(|(i, &(s, _))| (rows[s].0, i))
+        .collect();
     let mut witness = None;
     for i in 0..attempts {
-        let Some((planes, from_collisions)) = select(&rows, &groups, &mut rng) else {
+        let a = rng.next_u64() as usize % groups.len();
+        let b = rng.next_u64() as usize % groups.len();
+        if a == b {
+            continue;
+        }
+        let x = rows[groups[a].0].0;
+        let y = rows[groups[b].0].0;
+        let mut line = vec![a, b];
+        for residue in [x.subtract(y), x.subtract(y.negated())] {
+            if let Some(&group) = index.get(&residue.normalized().0) {
+                line.push(group);
+            }
+        }
+        line_histogram[line.len()] += 1;
+        if line.len() < 3 {
+            continue;
+        }
+        let third = rows[groups[rng.next_u64() as usize % groups.len()].0].0;
+        let mut flat = line;
+        let along = |a, b| {
+            [
+                Trits::default(),
+                a,
+                a.negated(),
+                b,
+                b.negated(),
+                a.subtract(b),
+                a.subtract(b.negated()),
+                b.subtract(a),
+                a.negated().subtract(b),
+            ]
+        };
+        for translation in along(x, y) {
+            let projected = third.subtract(translation).normalized().0;
+            if let Some(&group) = index.get(&projected) {
+                if !flat.contains(&group) {
+                    flat.push(group);
+                }
+            }
+        }
+        plane_histogram[flat.len()] += 1;
+        let (planes, dimension) = select(&rows, &groups, &flat, &mut rng);
+        max_clifford_intersection = max_clifford_intersection.max(dimension);
+        let planes = planes.or_else(|| {
+            let fourth = rows[groups[rng.next_u64() as usize % groups.len()].0].0;
+            let (planes, dimension) = full_flat(&rows, [x, y, third, fourth], &mut rng);
+            max_flat_intersection = max_flat_intersection.max(dimension);
+            full_flats += usize::from(planes.is_some());
+            planes
+        });
+        let Some(planes) = planes else {
             continue;
         };
         full_clifford += 1;
-        max_collision_planes = max_collision_planes.max(from_collisions);
         let Some(inputs) = solve_symmetric(model, &planes) else {
             continue;
         };
@@ -337,5 +468,8 @@ pub fn audit(ctx: &OctCtx, attempts: usize, seed: u64) -> Value {
     }
     json!({"model":model.name,"seed":seed,"attempts":attempts,"planes":rows.len(),"isotropic_planes":isotropic,
         "quotient_classes":classes,"full_clifford_selections":full_clifford,
-        "max_collision_planes":max_collision_planes,"completion_witness":witness})
+        "collision_line_histogram":line_histogram,"collision_plane_histogram":plane_histogram,
+        "max_clifford_intersection":max_clifford_intersection,
+        "max_flat_intersection":max_flat_intersection,"full_flats":full_flats,
+        "completion_witness":witness})
 }

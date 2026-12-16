@@ -131,6 +131,51 @@ fn objective(x: &[f64; NV], scale: f64) -> f64 {
         .sum()
 }
 
+fn chart(x: &[f64; NV]) -> ([f64; NV], [(usize, usize); 12]) {
+    let mut mapped = *x;
+    let mut pivots = [(0, 0); 12];
+    for (r, term) in x.chunks_exact(24).enumerate() {
+        let u = (0..8)
+            .max_by(|&a, &b| term[a].abs().total_cmp(&term[b].abs()))
+            .unwrap();
+        let v = (8..16)
+            .max_by(|&a, &b| term[a].abs().total_cmp(&term[b].abs()))
+            .unwrap();
+        pivots[r] = (u, v);
+        for i in 0..8 {
+            mapped[r * 24 + i] = term[i] / term[u];
+            mapped[r * 24 + 8 + i] = term[i + 8] / term[v];
+            mapped[r * 24 + 16 + i] = term[i + 16] * term[u] * term[v];
+        }
+    }
+    (mapped, pivots)
+}
+
+fn chart_pullback(
+    direction: &mut [f64; NV],
+    x: &[f64; NV],
+    mapped: &[f64; NV],
+    pivots: [(usize, usize); 12],
+) {
+    let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(&a, &b)| a * b).sum::<f64>();
+    for (r, (p, q)) in pivots.into_iter().enumerate() {
+        let start = 24 * r;
+        let g = &mut direction[start..start + 24];
+        let x = &x[start..start + 24];
+        let y = &mapped[start..start + 24];
+        let output = dot(&g[16..], &y[16..]);
+        let du = (output - dot(&g[..8], &y[..8])) / x[p];
+        let dv = (output - dot(&g[8..16], &y[8..16])) / x[q];
+        for i in 0..8 {
+            g[i] /= x[p];
+            g[i + 8] /= x[q];
+            g[i + 16] *= x[p] * x[q];
+        }
+        g[p] += du;
+        g[q] += dv;
+    }
+}
+
 pub struct Trajectory {
     pub point: [f64; NV],
     pub dimension: usize,
@@ -139,6 +184,7 @@ pub struct Trajectory {
     pub max_snapped: usize,
     pub scale: u32,
     pub refined: Option<super::precision::Refined>,
+    pub projective_chart: bool,
 }
 
 pub fn walk(
@@ -148,6 +194,7 @@ pub fn walk(
     mut x: [f64; NV],
     rng: &mut Rng,
     steps: usize,
+    projective_chart: bool,
 ) -> Trajectory {
     let mut accepted = 0;
     let mut solver = Solver::new(model);
@@ -165,10 +212,18 @@ pub fn walk(
         if dimension != 11 {
             break;
         }
-        let mut direction = x.map(|q| {
+        let (mapped, pivots) = if projective_chart {
+            chart(&x)
+        } else {
+            (x, [(0, 0); 12])
+        };
+        let mut direction = mapped.map(|q| {
             let lattice = std::f64::consts::TAU * s * q;
             -(lattice.sin() + 0.002 * q / (q * q + 1e-8).sqrt())
         });
+        if projective_chart {
+            chart_pullback(&mut direction, &x, &mapped, pivots);
+        }
         if iteration % 13 == 0 {
             for v in &mut direction {
                 *v += 0.15 * rng.symmetric();
@@ -180,12 +235,21 @@ pub fn walk(
         if norm < 1e-12 {
             break;
         }
-        let before = objective(&x, s);
+        let before = objective(&mapped, s);
         let mut trial = std::array::from_fn(|i| x[i] + step * direction[i] / norm);
-        if solver.correct(model, &mut trial, 16, 0.0)
-            && infinity(&solver.residual) < 1e-13
-            && objective(&trial, s) < before
-        {
+        if solver.correct(model, &mut trial, 16, 0.0) && infinity(&solver.residual) < 1e-13 {
+            let presented = if projective_chart {
+                chart(&trial).0
+            } else {
+                trial
+            };
+            if objective(&presented, s) >= before {
+                step *= 0.5;
+                if step < 1e-7 {
+                    break;
+                }
+                continue;
+            }
             let factors = model.factors(&trial);
             let within_box = factors
                 .iter()
@@ -194,13 +258,13 @@ pub fn walk(
                 x = trial;
                 accepted += 1;
                 step = (step * 1.25).min(0.06);
-                let snapped = x
+                let snapped = presented
                     .iter()
                     .filter(|&&q| (q * s - (q * s).round()).abs() < 0.06)
                     .count();
                 max_snapped = max_snapped.max(snapped);
                 if snapped >= 188 {
-                    let (count, attempt) = try_pin(ctx, model, &x, scale);
+                    let (count, attempt) = try_pin(ctx, model, &presented, scale);
                     pinned = pinned.max(count);
                     if let Some(attempt) = attempt {
                         if refined
@@ -229,6 +293,7 @@ pub fn walk(
         max_snapped,
         scale,
         refined,
+        projective_chart,
     }
 }
 

@@ -1,4 +1,5 @@
 mod arithmetic;
+pub mod geometry;
 pub mod planes;
 mod precision;
 mod tangent;
@@ -17,6 +18,7 @@ pub struct Model {
     pub name: &'static str,
     swap: bool,
     signs: [[i128; 8]; 3],
+    input_permutation: [[usize; 8]; 3],
     bases: [Matrix; 3],
     equations: Vec<Equation>,
 }
@@ -185,11 +187,51 @@ pub fn models(ctx: &OctCtx) -> Vec<Model> {
             name,
             swap,
             signs,
+            input_permutation: std::array::from_fn(|_| std::array::from_fn(|i| i)),
             bases,
             equations,
         }
     })
     .collect()
+}
+
+fn native_n1(ctx: &OctCtx) -> Model {
+    let s246 = [1, -1, 1, -1, 1, -1, 1, -1];
+    let actions = [ctx.l1, ctx.r1, ctx.b1];
+    let input_permutation =
+        actions.map(|matrix| matrix.map(|row| row.iter().position(|q| q.n != 0).unwrap()));
+    assert_eq!(input_permutation[2], std::array::from_fn(|i| i));
+    let signs = std::array::from_fn(|m| {
+        std::array::from_fn(|i| s246[i] * actions[m][i][input_permutation[m][i]].n)
+    });
+    let mut equations = Vec::new();
+    for i in 0..8 {
+        for j in 0..8 {
+            let (a, b) = (input_permutation[0][i], input_permutation[1][j]);
+            assert_ne!((i, j), (a, b));
+            for k in 0..8 {
+                let sign = signs[0][i] * signs[1][j] * signs[2][k];
+                let target = ctx.tf[i][j][k];
+                assert_eq!(target, ctx.tf[a][b][k].mul(Q::from_i(sign)).unwrap());
+                if (i, j) < (a, b) {
+                    equations.push(Equation {
+                        first: [i, 8 + j, 16 + k],
+                        second: [a, 8 + b, 16 + k],
+                        sign,
+                        target,
+                    });
+                }
+            }
+        }
+    }
+    Model {
+        name: "C2_N1_native",
+        swap: false,
+        signs,
+        input_permutation,
+        bases: [identity(), identity(), identity()],
+        equations,
+    }
 }
 
 impl Model {
@@ -236,7 +278,14 @@ impl Model {
                                     } else {
                                         1.0
                                     };
-                                    as_float(self.bases[mode][i][j]) * orbit[8 * source + j] * sign
+                                    let source_j = if partner {
+                                        self.input_permutation[mode][j]
+                                    } else {
+                                        j
+                                    };
+                                    as_float(self.bases[mode][i][j])
+                                        * orbit[8 * source + source_j]
+                                        * sign
                                 })
                                 .sum()
                         })

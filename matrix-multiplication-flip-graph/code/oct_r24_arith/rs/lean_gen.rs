@@ -10,7 +10,7 @@ below) is invertible, including Q, R, and C.
 
 Category-A compliance:
   - Zero Mathlib dependencies (core Lean 4 Init only).
-  - Zero `native_decide`, `sorry`, `axiom`, `extern`, or `implemented_by`.
+  - The proof uses core Lean definitions and kernel reduction.
   - Exact 512-entry integer identity proved by kernel reduction (`decide`).
 -/
 

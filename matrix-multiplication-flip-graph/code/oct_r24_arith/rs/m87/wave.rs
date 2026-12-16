@@ -1,7 +1,7 @@
-use super::{arithmetic, geometry, models, tangent, OctCtx, Rng, Solver, NV};
+use super::{arithmetic, geometry, models, native_n1, tangent, OctCtx, Rng, Solver, NV};
 use rayon::prelude::*;
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -9,6 +9,34 @@ use std::time::{Duration, Instant};
 const PRIMES: [i128; 3] = [3, 5, 7];
 const EXPONENTS: [u32; 3] = [28, 24, 20];
 type GroupCount = [[FieldCount; 3]; 4];
+
+struct Point {
+    group: usize,
+    coordinates: [f64; NV],
+    snapped: usize,
+    norm: f64,
+    seed: u64,
+}
+
+fn point_order(a: &Point, b: &Point) -> std::cmp::Ordering {
+    b.snapped
+        .cmp(&a.snapped)
+        .then(a.norm.total_cmp(&b.norm))
+        .then(a.seed.cmp(&b.seed))
+}
+
+fn retain(checkpoint: &mut Vec<Point>, point: Point, limit: usize) {
+    if checkpoint.len() < limit {
+        checkpoint.push(point);
+    } else {
+        let last = (0..limit)
+            .max_by(|&a, &b| point_order(&checkpoint[a], &checkpoint[b]))
+            .unwrap();
+        if point_order(&point, &checkpoint[last]).is_lt() {
+            checkpoint[last] = point;
+        }
+    }
+}
 
 #[derive(Default)]
 struct FieldCount {
@@ -74,13 +102,13 @@ fn save_record(
         }
         d != 1
     }) {
-        return false;
+        return true;
     }
     let Some(stats) = scheme.stats() else {
-        return false;
+        return true;
     };
     if stats.rank != 24 || stats.rr.0 > 3 {
-        return false;
+        return true;
     }
     let mut bound = best.lock().unwrap();
     let key = (stats.rr, stats.lcm_den, stats.max_abs, stats.nnz);
@@ -116,27 +144,47 @@ pub fn run(ctx: &OctCtx, wave: &str, path: &str, scratch: &Path, seed: u64, seco
     let pilot = wave == "wave01";
     let models = models(ctx);
     let completions: Vec<_> = models.iter().map(arithmetic::Completion::new).collect();
+    let binary_model = native_n1(ctx);
+    let binary_completion = arithmetic::Completion::new(&binary_model);
     let generators: Vec<_> = models.iter().map(tangent::generators).collect();
-    let file = std::fs::File::open(path).unwrap();
-    let points: Vec<_> = BufReader::new(file)
-        .lines()
-        .map(|line| {
-            let row: Value = serde_json::from_str(&line.unwrap()).unwrap();
-            let group = models
-                .iter()
-                .position(|m| Some(m.name) == row["group"].as_str())
-                .unwrap();
-            let values = row["x"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|v| v.as_f64().unwrap())
-                .collect::<Vec<_>>()
-                .try_into()
-                .unwrap();
-            (group, values)
-        })
-        .collect();
+    let read = |file: std::fs::File| -> Vec<Point> {
+        BufReader::new(file)
+            .lines()
+            .map(|line| {
+                let row: Value = serde_json::from_str(&line.unwrap()).unwrap();
+                let group = models
+                    .iter()
+                    .position(|m| Some(m.name) == row["group"].as_str())
+                    .unwrap();
+                let values = row["x"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.as_f64().unwrap())
+                    .collect::<Vec<_>>()
+                    .try_into()
+                    .unwrap();
+                Point {
+                    group,
+                    coordinates: values,
+                    snapped: row["snapped"].as_u64().unwrap_or(0) as usize,
+                    norm: row["max_term_norm"].as_f64().unwrap(),
+                    seed: row["seed"].as_u64().unwrap(),
+                }
+            })
+            .collect()
+    };
+    let mut existing = Vec::new();
+    let checkpoint_path = scratch.join("points-merged.jsonl");
+    if !pilot {
+        if let Ok(file) = std::fs::File::open(&checkpoint_path) {
+            existing = read(file);
+        }
+    }
+    let mut points = read(std::fs::File::open(path).unwrap());
+    let original_points = points.len();
+    points.extend(existing);
+    let input_points = points.len();
     assert!(!points.is_empty());
     let best = Mutex::new(((3, 6), 24, 8, 338));
     let now = Instant::now();
@@ -158,12 +206,50 @@ pub fn run(ctx: &OctCtx, wave: &str, path: &str, scratch: &Path, seed: u64, seco
             let mut final_rank_489 = 0;
             let mut refinements = 0;
             let mut refined_linf: Option<f64> = None;
+            let mut binary = FieldCount::default();
+            let mut binary_seeds = [0u64; 3];
+            let mut charts = 0;
+            let mut retained: [Vec<Point>; 4] = std::array::from_fn(|_| Vec::new());
             let cpu = crate::thread_cpu_sec();
             while now.elapsed() < duration && !scratch.join("stop-after-record").exists() {
                 for batch in 0..64 {
-                    let (group, point) = &points[rng.next_u64() as usize % points.len()];
+                    if !pilot && worker >= 14 && batch % 2 == 0 {
+                        let pinned = (rng.next_u64() % 3 + 1) as usize;
+                        binary_seeds[pinned - 1] += 1;
+                        if let Some(inputs) =
+                            arithmetic::binary_seed(&binary_model, &mut rng, pinned)
+                        {
+                            if binary.record(binary_completion.modular(&inputs, 2)) {
+                                for _ in 0..4 {
+                                    if let Some((u, w)) = binary_completion.lift(
+                                        &binary_model,
+                                        &inputs,
+                                        2,
+                                        30,
+                                        &mut rng,
+                                    ) {
+                                        binary.reconstructions += 1;
+                                        if let Some(scheme) =
+                                            arithmetic::encode_scheme(&binary_model, &u, &w)
+                                        {
+                                            binary.exact += u64::from(save_record(
+                                                scheme,
+                                                ctx,
+                                                binary_model.name,
+                                                worker_seed,
+                                                scratch,
+                                                &best,
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    let point = &points[rng.next_u64() as usize % points.len()];
                     let height = i128::from(rng.next_u64() % 31 + 1);
-                    let mut inputs = arithmetic::sample(point, &mut rng, height, true);
+                    let mut inputs = arithmetic::sample(&point.coordinates, &mut rng, height, true);
                     let which = (rng.next_u64() % 3) as usize;
                     let prime = PRIMES[which];
                     // Direct field starts span the complete residue alphabet.
@@ -171,7 +257,7 @@ pub fn run(ctx: &OctCtx, wave: &str, path: &str, scratch: &Path, seed: u64, seco
                     let group = if direct {
                         (rng.next_u64() % 4) as usize
                     } else {
-                        *group
+                        point.group
                     };
                     if direct {
                         for orbit in &mut inputs {
@@ -193,7 +279,11 @@ pub fn run(ctx: &OctCtx, wave: &str, path: &str, scratch: &Path, seed: u64, seco
                         && !direct
                         && batch % 16 == 1
                         && completion
-                            .pin_symmetric_rational(&mut inputs, point, 1 << (height % 5 + 1))
+                            .pin_symmetric_rational(
+                                &mut inputs,
+                                &point.coordinates,
+                                1 << (height % 5 + 1),
+                            )
                             .is_some()
                     {
                         for count in &mut counts[group] {
@@ -244,24 +334,49 @@ pub fn run(ctx: &OctCtx, wave: &str, path: &str, scratch: &Path, seed: u64, seco
                     let group = (rng.next_u64() % 4) as usize;
                     let model = &models[group];
                     let mut solver = Solver::new(model);
+                    let point_seed = rng.0;
                     let mut x: [f64; NV] = std::array::from_fn(|_| rng.symmetric() * 0.55);
                     real_starts += 1;
                     solver.correct(model, &mut x, 180, 0.002);
                     if solver.correct(model, &mut x, 180, 0.0) {
-                        let (_, _, rank) = geometry(ctx, &model.factors(&x));
+                        let (_, norm, rank) = geometry(ctx, &model.factors(&x));
                         real_hits += usize::from(rank == 489);
+                        if !pilot && rank == 489 {
+                            retain(
+                                &mut retained[group],
+                                Point {
+                                    group,
+                                    coordinates: x,
+                                    snapped: 0,
+                                    norm,
+                                    seed: point_seed,
+                                },
+                                8,
+                            );
+                        }
                     }
                 }
                 if (2..8).contains(&worker) {
-                    let (group, point) = &points[rng.next_u64() as usize % points.len()];
-                    let model = &models[*group];
+                    let point = &points[rng.next_u64() as usize % points.len()];
+                    let group = point.group;
+                    let point_seed = rng.0;
+                    let model = &models[group];
                     let steps = if pilot {
                         24
                     } else {
                         [96, 192, 384][rng.next_u64() as usize % 3]
                     };
-                    let result =
-                        tangent::walk(ctx, model, &generators[*group], *point, &mut rng, steps);
+                    let use_chart = !pilot && rng.next_u64() % 2 == 0;
+                    let result = tangent::walk(
+                        ctx,
+                        model,
+                        &generators[group],
+                        point.coordinates,
+                        &mut rng,
+                        steps,
+                        use_chart,
+                    );
+                    charts += usize::from(result.projective_chart);
                     *dimensions.entry(result.dimension).or_insert(0_u64) += 1;
                     let scale_index = [1, 2, 4, 8, 16, 32, 6, 12]
                         .iter()
@@ -292,10 +407,23 @@ pub fn run(ctx: &OctCtx, wave: &str, path: &str, scratch: &Path, seed: u64, seco
                         }
                     }
                     if result.accepted > 0 {
-                        let (_, _, rank) = geometry(ctx, &model.factors(&result.point));
+                        let (_, norm, rank) = geometry(ctx, &model.factors(&result.point));
                         final_rank_489 += usize::from(rank == 489);
+                        if !pilot && rank == 489 {
+                            retain(
+                                &mut retained[group],
+                                Point {
+                                    group,
+                                    coordinates: result.point,
+                                    snapped: result.max_snapped,
+                                    norm,
+                                    seed: point_seed,
+                                },
+                                8,
+                            );
+                        }
                         let inputs = arithmetic::sample(&result.point, &mut rng, 24, false);
-                        let c = &completions[*group];
+                        let c = &completions[group];
                         if [5, 7]
                             .into_iter()
                             .all(|p| c.modular(&inputs, p).iter().all(|&(_, ok)| ok))
@@ -328,6 +456,10 @@ pub fn run(ctx: &OctCtx, wave: &str, path: &str, scratch: &Path, seed: u64, seco
                 final_rank_489,
                 refinements,
                 refined_linf,
+                binary,
+                binary_seeds,
+                charts,
+                retained,
             )
         })
         .collect();
@@ -339,6 +471,10 @@ pub fn run(ctx: &OctCtx, wave: &str, path: &str, scratch: &Path, seed: u64, seco
     let (mut steps, mut snapped, mut pinned, mut full_rank) = (0, 0, 0, 0);
     let mut refinements = 0;
     let mut refined_linf: Option<f64> = None;
+    let mut binary = FieldCount::default();
+    let mut binary_seeds = [0u64; 3];
+    let mut projective_charts = 0;
+    let mut checkpoint: [Vec<Point>; 4] = std::array::from_fn(|_| Vec::new());
     for (
         counts,
         found,
@@ -353,6 +489,10 @@ pub fn run(ctx: &OctCtx, wave: &str, path: &str, scratch: &Path, seed: u64, seco
         final_rank_489,
         refined_attempts,
         refined_best,
+        binary_counts,
+        binary_draws,
+        charts,
+        retained,
     ) in results
     {
         exact += found;
@@ -364,6 +504,16 @@ pub fn run(ctx: &OctCtx, wave: &str, path: &str, scratch: &Path, seed: u64, seco
         pinned = pinned.max(max_pinned);
         full_rank += final_rank_489;
         refinements += refined_attempts;
+        binary.merge(binary_counts);
+        projective_charts += charts;
+        for (pool, added) in checkpoint.iter_mut().zip(retained) {
+            for point in added {
+                retain(pool, point, 64);
+            }
+        }
+        for (sum, add) in binary_seeds.iter_mut().zip(binary_draws) {
+            *sum += add;
+        }
         if let Some(linf) = refined_best {
             refined_linf = Some(refined_linf.unwrap_or(linf).min(linf));
         }
@@ -387,9 +537,31 @@ pub fn run(ctx: &OctCtx, wave: &str, path: &str, scratch: &Path, seed: u64, seco
             json!({"group":model.name,"fields":primes})
         })
         .collect();
+    let mut checkpoint_counts = [0; 4];
+    if !pilot {
+        for point in points.into_iter().skip(original_points) {
+            let group = point.group;
+            retain(&mut checkpoint[group], point, 64);
+        }
+        let pending = scratch.join("points-merged.pending");
+        let mut writer = std::io::BufWriter::new(std::fs::File::create(&pending).unwrap());
+        for (group, pool) in checkpoint.iter_mut().enumerate() {
+            pool.sort_by(point_order);
+            checkpoint_counts[group] = pool.len();
+            for point in pool {
+                let row = json!({"group":groups[group]["group"],"seed":point.seed,
+                    "x":point.coordinates.as_slice(),"snapped":point.snapped,"max_term_norm":point.norm});
+                writeln!(writer, "{row}").unwrap();
+            }
+        }
+        writer.flush().unwrap();
+        std::fs::rename(pending, checkpoint_path).unwrap();
+    }
     json!({"wave":wave,"seed":seed,"planned_seconds":seconds,"real_starts":real_starts,"real_hits":real_hits,
         "exact_sieve_hits":exact,"wall_sec":wall,"sum_cpu_sec":cpu,"eff_par":cpu/wall,"groups":groups,
         "tangent":{"dimensions":dimensions,"scales":[1,2,4,8,16,32,6,12],"scale_histogram":scale_histogram,
         "accepted_steps":steps,"max_snapped":snapped,"max_pinned":pinned,"final_rank_489":full_rank,
-        "refinements":refinements,"refined_linf":refined_linf}})
+        "refinements":refinements,"refined_linf":refined_linf,"projective_charts":projective_charts},
+        "native_n1_binary":{"pin_counts":binary_seeds,"completion":binary.json(2)},
+        "input_points":input_points,"retained_point_counts":checkpoint_counts})
 }

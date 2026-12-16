@@ -51,3 +51,14 @@ It runs the first wave as a 24-step calibration of the quotient
 walker and uses longer trajectories and the symmetric-frame solver
 in later waves. It requires a working authenticated GitHub CLI and
 push access to the repository's main branch.
+
+```bash
+"$bin" geometry-m87 "$scratch/reproduced-harvest.jsonl"
+"$bin" audit-m87-planes 224000 4000000
+```
+
+The plane command enumerates the ternary dictionary exactly and uses a
+seeded sample of quotient lines and extensions. The later waves merge
+recent bounded rank-489 endpoints in `points-merged.jsonl` within the
+ignored scratch directory. The warm-start sets after time-budgeted
+waves are regenerable from the worker implementation and run inputs.
