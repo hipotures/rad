@@ -452,10 +452,22 @@ fn cmd_scan_r24(oct: &OctTables, n_starts: usize) {
 
     for (idx, ans) in b24.iter().enumerate() {
         let seed = 700_000u64 + (idx as u64) * 100_000;
-        let res = run_gpu_batch(ans, oct, n_starts, 220, 128, 220, 8.0, 1e-4, 0.7, seed);
+        let res = run_gpu_batch(ans, oct, n_starts, 300, 128, 600, 12.0, 1e-5, 0.7, seed);
         let (j_rk, kern, moduli) = if res.best_res_linf < 1e-9 && res.best_max_tn < 25.0 {
             n_exact += 1;
-            full_jacobian_rank(ans, &res.best_x)
+            fs::create_dir_all("runs/20261216-octonion-r23-spin8-sweep/results").unwrap();
+            let hit_path = format!("runs/20261216-octonion-r23-spin8-sweep/results/{}_hit.json", ans.name);
+            let vec_str = res.best_x.iter().map(|v| format!("{:.17e}", v)).collect::<Vec<_>>().join(",");
+            let (j_rk, kern, moduli) = full_jacobian_rank(ans, &res.best_x);
+            fs::write(
+                &hit_path,
+                format!(
+                    "{{\"name\":\"{}\",\"group\":\"{}\",\"order\":{},\"rank\":24,\"res_l2\":{:.6e},\"res_linf\":{:.6e},\"max_tn\":{:.6},\"j_rk\":{},\"kern\":{},\"moduli\":{},\"x\":[{}]}}\n",
+                    ans.name, ans.group_name, ans.group_order, res.best_res_l2, res.best_res_linf, res.best_max_tn, j_rk, kern, moduli, vec_str
+                ),
+            )
+            .unwrap();
+            (j_rk, kern, moduli)
         } else {
             (0, 0, 0)
         };
