@@ -8,13 +8,13 @@ This workspace runs a two-role research pipeline synchronized exclusively throug
 ## Core Principles
 
 1. **Single-Writer Control Files (Zero Merge Conflicts).**
-   - Read [`../CLAUDE.md`](../CLAUDE.md), [`DIRECTIVE.md`](DIRECTIVE.md) (`<= 55` lines), and [`STATUS.md`](STATUS.md) (`<= 35` lines) at startup and after any compaction.
+   - Read the root [AGENTS.md](../../AGENTS.md), [`../CLAUDE.md`](../CLAUDE.md), [`DIRECTIVE.md`](DIRECTIVE.md) (`<= 55` lines), and [`STATUS.md`](STATUS.md) (`<= 35` lines) at startup and after any compaction.
    - `OPERATOR` writes ONLY `collab/STATUS.md`, `collab/cycles.jsonl`, `code/cycles-4090/v*.sh`, `results/` (via `cycle_ops.py promote`), and `pareto/` (via `pareto_select.py`). **Never edits `collab/DIRECTIVE.md` or `code/fmm/`.**
    - `ARCHITECT` writes `collab/DIRECTIVE.md`, `code/fmm/`, analysis/benchmark scripts in `code/`, and R&D reports. **Never edits `collab/STATUS.md`.**
 2. **30-Minute Autonomous Cadence (Zero Stalling).**
-   - `OPERATOR` bundles ~1800s (25–35 min) of GPU jobs per cycle (e.g., `6x300s` or `10x180s`), launches in the background, pushes updated `STATUS.md`, and **sleeps/waits** until the cycle completes.
+   - `OPERATOR` bundles ~1800s (25–35 min) of GPU jobs per cycle (e.g., `6x300s` or `10x180s`), launches in the background, pushes updated `STATUS.md`, and **ends the active LLM turn** after verified handoff. The local supervisor continues routine cycles autonomously.
    - `OPERATOR` **NEVER stops waiting for the Architect**. When `directive_id` is unchanged, `OPERATOR` advances `queue_cursor` through `standing_queue` in `collab/DIRECTIVE.md` (wrapping around with fresh seeds).
-   - `ARCHITECT` checks `STATUS.md` and `cycles.jsonl` on a matching ~30-min cadence (or during local R&D). When there is not enough new data to revise `DIRECTIVE.md`, `ARCHITECT` leaves `DIRECTIVE.md` untouched and waits or continues local R&D.
+   - `ARCHITECT` examines compact status at actionable events or during active R&D. A deterministic local Git watcher may fetch assignments at its configured interval. When there is not enough new evidence, leave `DIRECTIVE.md` untouched and continue authorized local work or end the turn.
 3. **Dual-Track Isolation (Track 1 vs Track 2).**
    - **Track 1 (Rank Catalog):** `results/`, `SCORECARD.md`, `rank-catalog.json`, and `cycle_ops.py promote` accept ONLY strict rank drops, ring upgrades (`Z_T > Z > Z[1/2] > Z[1/3] > Q`), or denominator drops at the record rank.
    - **Track 2 (Practical BLAS & CSE Pareto):** Isolated exclusively under `pareto/` (`pareto/schemes/`, `pareto/front.md`). Never mixed into `results/` unless a scheme also strictly beats a Track 1 record.

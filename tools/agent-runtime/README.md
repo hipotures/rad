@@ -18,7 +18,7 @@ Defaults:
 | agent-4090 | unrestricted | unrestricted | yes |
 | agent-4070 | 400% | 900 seconds | no |
 
-The desktop is deliberately conservative; change profile.json only with operator authorization. CPUQuota controls time, not exclusive core affinity. GPU allowance is a policy gate for declared resource profiles, not an isolation boundary. Do not launch GPU commands under cpu-only.
+The desktop is deliberately conservative; change profile.json only with operator authorization. CPUQuota controls time, not exclusive core affinity. Use --desktop-gpu at initial installation to opt in to short GPU jobs. GPU allowance is a policy gate for declared resource profiles, not an isolation boundary. Do not launch GPU commands under cpu-only.
 
 ## Bind and launch
 
@@ -32,11 +32,11 @@ For a project-specific Git inbox:
 
     rad-agent bind hybrid main matrix-multiplication-flip-graph/collab/tasks
 
-The default inbox is collab/tasks at the Git root. Worker mode waits for assigned work; hybrid mode continues the authorized standing goal when the queue is empty; coordinator mode does not fetch assignments; standalone has no Git polling. Bind pins the Herdr terminal, pane and session if present. Rebind explicitly after a changed session. One bound agent and one active job per host is the initial supported configuration. Multiple machines use independent local state; they are not required to be online simultaneously.
+The default inbox is collab/tasks at the Git root. Worker mode waits for assigned work; hybrid mode continues the authorized standing goal when the queue is empty; coordinator mode does not fetch assignments; standalone has no Git polling. Bind pins the Herdr terminal, pane and session if present. Use rad-agent rebind after a changed session; it preserves the active campaign and inbox. One bound agent and one active job per host is the initial supported configuration. Multiple machines use independent local state; they are not required to be online simultaneously.
 
-The timer checks every approximately 30 seconds; Git fetch is at most hourly. Completion writes an atomic marker and triggers the timer service; an independent timer handles missed callbacks. Only events wake an input-ready bound agent. The timer never writes raw terminal keys. It checks the campaign's cgroup CPU usage and advisory host-wide GPU utilization. Five minutes of inferred inactivity creates an advisory event. Ten-minute retry cooldown, maximum three attempts per event. A successful Herdr submission is not an acknowledgement; explicit rad-agent ack EVENT is required. A failed delivery is retained. The daemon does not execute remote task text.
+The timer checks approximately every 30 seconds; Git fetch is at most hourly. Completion writes an atomic marker and triggers the timer service; an independent timer handles missed callbacks. Only events wake an input-ready bound agent. The timer never writes raw terminal keys. It checks the campaign's cgroup CPU usage and advisory host-wide GPU utilization. Five minutes of inferred inactivity creates an advisory event. Ten-minute retry cooldown, maximum three attempts per event. A successful Herdr submission is not an acknowledgement; explicit rad-agent ack EVENT is required. A failed delivery is retained. The daemon does not execute remote task text.
 
-The runtime stores data under the user's private XDG state directory. Each launch has a systemd unit and job ID; the journal contains worker output. No automatic cleanup or process restart is performed. Disable automatic monitoring/delivery without killing compute via rad-agent disable; re-enable with rad-agent enable. Stop the timer via systemctl --user disable --now rad-agent-watch.timer. Review pending events with rad-agent next.
+The runtime stores data under the user's private XDG state directory. Each launch has a systemd unit and job ID; worker output is stored at jobs/<job-id>/worker.log under the state directory. No automatic cleanup or process restart is performed. Disable automatic monitoring/delivery without killing compute via rad-agent disable; re-enable with rad-agent enable. Stop the timer via systemctl --user disable --now rad-agent-watch.timer. Review pending events with rad-agent next.
 
 ## Git coordination
 

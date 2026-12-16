@@ -3,19 +3,20 @@
 set -euo pipefail
 umask 077
 src=$(cd "$(dirname "$0")" && pwd)
-profile=""; enable=false; bootstrap=false
+profile=""; enable=false; bootstrap=false; desktop_gpu=false
 while (($#)); do
     case "$1" in
       --profile) profile=${2:?profile}; shift 2;;
       --enable) enable=true; shift;;
       --bootstrap) bootstrap=true; shift;;
-      *) echo "Usage: bash install.sh --profile agent-cpu|agent-4090|agent-4070 [--bootstrap] [--enable]" >&2; exit 2;;
+      --desktop-gpu) desktop_gpu=true; shift;;
+      *) echo "Usage: bash install.sh --profile agent-cpu|agent-4090|agent-4070 [--bootstrap] [--enable] [--desktop-gpu]" >&2; exit 2;;
     esac
 done
 case "$profile" in
     agent-cpu) quota=0; max=0; gpu=false;;
     agent-4090) quota=0; max=0; gpu=true;;
-    agent-4070) quota=400; max=900; gpu=false;;
+    agent-4070) quota=400; max=900; gpu=$desktop_gpu;;
     *) echo "Choose a host profile explicitly." >&2; exit 2;;
 esac
 for c in bash jq flock systemctl systemd-run git timeout; do command -v "$c" >/dev/null || { echo "Missing dependency: $c" >&2; exit 1; }; done
