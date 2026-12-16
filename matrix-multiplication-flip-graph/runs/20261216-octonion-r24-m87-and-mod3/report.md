@@ -193,3 +193,11 @@ arithmetic potential. This changes the coordinate presentation of
 a term. The motion still uses the measured 11-dimensional quotient
 tangent. Later waves merge the strongest accepted endpoints into the
 ignored point pool for reproducible warm starts.
+
+<!-- Campaign wave summaries -->
+
+## Sustained waves
+
+| Wave | Wall s | CPU s | Effective parallelism / 16 | Field checks | Compatible | Tangent steps | Max snapped / 288 | Exact sieve hits |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| wave01 | 3601 | 56964 | 15.82 | 903475056 | 0 | 404558 | 76 | 0 |
