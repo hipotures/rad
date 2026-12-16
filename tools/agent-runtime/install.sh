@@ -36,7 +36,7 @@ if [[ -e "$HOME/.local/bin/rad-agent" ]] && ! grep -q '^# rad-agent-runtime mana
 install -m 755 "$src/rad-agent" "$HOME/.local/bin/rad-agent"
 if [[ ! -e "$conf/profile.json" ]]; then
     jq -n --arg name "$profile" --argjson quota "$quota" --argjson max "$max" --argjson gpu "$gpu" --arg memory "$memory" \
-        '{agent:$name,cpu_quota:$quota,max_runtime_sec:$max,allow_gpu:$gpu,memory_max:$memory,herdr_metadata:true,mode:"standalone",bound:false,enabled:false}' > "$conf/profile.json"
+        '{agent:$name,cpu_quota:$quota,max_runtime_sec:$max,allow_gpu:$gpu,memory_max:$memory,herdr_metadata:true,backend:"herdr",mode:"standalone",bound:false,enabled:false}' > "$conf/profile.json"
 elif [[ $(jq -r .agent "$conf/profile.json") != "$profile" ]]; then
     echo "Existing host profile differs; refusing to replace it." >&2; exit 1
 fi

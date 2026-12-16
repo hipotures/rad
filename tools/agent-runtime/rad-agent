@@ -50,11 +50,33 @@ pending() {
     return 0
 }
 worker() {
-    local id=$1 rc=0 dir="$state/jobs/$1"; shift
+    local id=$1 rc=0 dir="$state/jobs/$1" current="$state/current.json" backend
+    shift
     valid_id "$id" && [[ -d "$dir" && $# -gt 0 ]] || exit 2
-    "$@" >> "$dir/worker.log" 2>&1 || rc=$?
+    # Acquire the same lock as launch/tick before admitting a delayed command.
+    (
+        lock -x
+        [[ -f "$current" && ! -e "$dir/start.json" ]] || exit 1
+        jq -e --arg id "$id" '.id==$id and (.state=="starting" or .state=="running")' "$current" >/dev/null || exit 1
+        jq -n --argjson pid "$$" --argjson time "$(now)" '{pid:$pid,started:$time}' | atomic "$dir/start.json"
+    ) || die "Campaign is no longer authorized to start."
+    backend=$(jq -r '.backend // "systemd"' "$current")
+    printf '[RaD] Campaign %s started.\n' "$id"
+    if [[ "$backend" == herdr ]]; then
+        # The foreground wrapper and its child inherit the runtime terminal.
+        # tee keeps a durable copy without hiding progress from the operator.
+        set +e
+        "$@" 2>&1 | tee -a "$dir/worker.log"
+        local -a codes=("${PIPESTATUS[@]}")
+        set -e
+        rc=${codes[0]}
+        if (( rc==0 && codes[1]!=0 )); then rc=${codes[1]}; fi
+    else
+        "$@" >> "$dir/worker.log" 2>&1 || rc=$?
+    fi
     jq -n --argjson code "$rc" --argjson time "$(now)" '{exit_code:$code,finished:$time}' | atomic "$dir/exit.json"
-    # The timer independently recovers a missed callback or abrupt termination.
+    printf '[RaD] Campaign %s returned %s.\n' "$id" "$rc"
+    # Wake the shared dispatcher, never send a separate Herdr prompt here.
     systemctl --user start --no-block rad-agent-watch.service >/dev/null 2>&1 || true
     exit "$rc"
 }
@@ -63,7 +85,7 @@ worker() {
 name=$(get .agent)
 valid_id "$name" || die "Invalid agent name."
 job="$state/current.json"
-active_job() { [[ -f "$job" ]] && jq -e '.state=="running"' "$job" >/dev/null; }
+active_job() { [[ -f "$job" ]] && jq -e '(.state=="starting" or .state=="running")' "$job" >/dev/null; }
 set_job() { jq "$@" "$job" | atomic "$job"; }
 update_event() { local f=$1; shift; jq "$@" "$f" | atomic "$f"; }
 archive_event() {
@@ -126,38 +148,73 @@ close_inactivity() {
         if [[ -f "$f" ]]; then archive_event "$f"; fi
     done
 }
+close_telemetry() {
+    local f id=$1
+    for f in "$state/events/$id-telemetry-"*.json; do
+        if [[ -f "$f" ]]; then archive_event "$f"; fi
+    done
+}
 inspect_job() {
     active_job || return 0
-    local id dir unit props status result rc ts cg cpu previous delta elapsed cores gpu profile ok last min_cpu min_gpu cpu_ok gpu_ok unknown_since
+    local id dir unit props status result rc ts cg cpu previous delta elapsed cores gpu profile ok last min_cpu min_gpu cpu_ok gpu_ok unknown_since backend populated substate
     id=$(jget .id); unit=$(jget .unit); dir="$state/jobs/$id"; ts=$(now)
-    if [[ -f "$dir/exit.json" ]]; then
-        rc=$(jq -er .exit_code "$dir/exit.json")
-        if (( rc==0 )); then event "$id-completed" COMPLETED "Campaign $id completed. Analyze its compact results."; else event "$id-failed" FAILED "Campaign $id exited with code $rc. Inspect bounded diagnostics."; fi
-        close_inactivity "$id"
-        set_job --argjson rc "$rc" '.state="finished" | .exit_code=$rc'
-        systemctl --user stop "$unit" >/dev/null 2>&1 || true
-        return 0
+    backend=$(jq -r '.backend // "systemd"' "$job")
+    # A transport success is not a start acknowledgement.
+    if [[ $(jget .state) == starting && -f "$dir/start.json" ]]; then
+        set_job --argjson ts "$ts" '.state="running" | .last_active=$ts'
     fi
     props=$(systemctl --user show "$unit" --property=LoadState,ActiveState,SubState,Result,ControlGroup --no-pager 2>/dev/null) || {
         [[ "$props" == *"LoadState=not-found"* ]] || return 0
     }
-    if [[ "$props" == *"LoadState=not-found"* ]]; then
-        (( ts-$(jget .last_active)>=60 )) || return 0
-        event "$id-failed" FAILED "Campaign $id is missing from systemd without a completion marker."
-        close_inactivity "$id"; set_job '.state="finished"'
+    status=$(sed -n 's/^ActiveState=//p' <<<"$props")
+    substate=$(sed -n 's/^SubState=//p' <<<"$props")
+    result=$(sed -n 's/^Result=//p' <<<"$props")
+    cg=$(sed -n 's/^ControlGroup=//p' <<<"$props")
+    if [[ $(jget .state) == starting ]]; then
+        if (( ts-$(jget .last_active)>=120 )); then
+            # Do not retry pane input automatically. A late wrapper is rejected.
+            if [[ "$status" == active || "$status" == activating || "$status" == deactivating ]]; then
+                event "$id-start-uncertain" CONFIGURATION "Campaign $id: scope exists but wrapper start is unconfirmed. Inspect runtime; do not relaunch."
+                return 0
+            fi
+            event "$id-failed" FAILED "Campaign $id never acknowledged launch within 120 seconds. Check runtime terminal."
+            set_job '.state="finished"'
+        fi
         return 0
     fi
-    status=$(sed -n 's/^ActiveState=//p' <<<"$props")
-    result=$(sed -n 's/^Result=//p' <<<"$props")
-    if [[ "$status" == failed || "$status" == inactive || $(sed -n 's/^SubState=//p' <<<"$props") == exited ]]; then
-        # A missing final marker is not a successful computation.
-        event "$id-failed" FAILED "Campaign $id stopped without a completion marker (systemd: $result)."
-        close_inactivity "$id"
+    if [[ -f "$dir/exit.json" ]]; then
+        # Never stop a cgroup just because the wrapper returned. It may still
+        # contain descendants of an incorrectly detached supervisor.
+        populated=unknown
+        if [[ "$cg" == /* && -r "/sys/fs/cgroup$cg/cgroup.events" ]]; then
+            populated=$(awk '$1=="populated" {print $2}' "/sys/fs/cgroup$cg/cgroup.events")
+        fi
+        if [[ "$status" == active && "$substate" != exited ]] || [[ "$status" == activating || "$status" == deactivating || "$populated" == 1 ]]; then
+            if (( ts-$(jq -er .finished "$dir/exit.json")>=30 )); then
+                event "$id-descendants" CONFIGURATION "Campaign $id returned but its unit is still active. Inspect remaining processes; no automatic stop or relaunch."
+            fi
+            return 0
+        fi
+        # Require positive evidence that the unit is no longer running.
+        if [[ "$status" != inactive && "$status" != failed && "$substate" != exited && "$props" != *"LoadState=not-found"* ]]; then return 0; fi
+        rc=$(jq -er .exit_code "$dir/exit.json")
+        if (( rc==0 )) && [[ "$status" != failed ]]; then
+            event "$id-completed" COMPLETED "Campaign $id completed. Analyze its compact results."
+        else
+            event "$id-failed" FAILED "Campaign $id returned $rc (unit result: ${result:-unknown}). Inspect bounded diagnostics."
+        fi
+        close_inactivity "$id"; close_telemetry "$id"
+        set_job --argjson rc "$rc" '.state="finished" | .exit_code=$rc'
+        # No stop: the scope is already drained; an exited empty service is harmless.
+        return 0
+    fi
+    if [[ "$props" == *"LoadState=not-found"* || "$status" == failed || "$status" == inactive || "$substate" == exited ]]; then
+        event "$id-failed" FAILED "Campaign $id stopped without a completion marker (systemd: ${result:-unknown})."
+        close_inactivity "$id"; close_telemetry "$id"
         set_job '.state="finished"'
         return 0
     fi
     [[ "$status" == active ]] || return 0
-    cg=$(sed -n 's/^ControlGroup=//p' <<<"$props")
     cpu=0; cores=unknown; gpu=unknown
     if [[ "$cg" == /* && -r "/sys/fs/cgroup$cg/cpu.stat" ]]; then
         cpu=$(awk '$1=="usage_usec" {print $2}' "/sys/fs/cgroup$cg/cpu.stat")
@@ -197,10 +254,7 @@ inspect_job() {
     fi
     if [[ "$ok" == true ]]; then close_inactivity "$id"; fi
     if [[ "$ok" != unknown ]]; then
-        local f
-        for f in "$state/events/$id-telemetry-"*.json; do
-            if [[ -f "$f" ]]; then archive_event "$f"; fi
-        done
+        close_telemetry "$id"
     fi
 }
 report_metadata() {
@@ -284,15 +338,17 @@ launch)
     active_job && die "An active campaign already exists."
     label=${2:?label}; seconds=${3:?seconds}; profile=${4:?resource profile}
     valid_id "$label" && [[ "$seconds" =~ ^[1-9][0-9]{0,7}$ && "$profile" =~ ^(cpu-only|gpu-only|cpu-or-gpu|dual-lane)$ ]] || die "Invalid launch arguments."
-    shift 4; min_cpu=""; min_gpu=""
+    shift 4; min_cpu=""; min_gpu=""; backend=$(jq -r '.backend // "herdr"' "$cfg")
     while [[ $# -gt 0 && "$1" != -- ]]; do
         case "$1" in
+            --backend) backend=${2:?backend}; shift 2;;
             --min-cpu) min_cpu=${2:?minimum CPU cores}; shift 2;;
             --min-gpu) min_gpu=${2:?minimum GPU percent}; shift 2;;
             *) die "Unknown launch option: $1";;
         esac
     done
     [[ "${1:-}" == -- ]] || die "Missing -- separator."; shift; [[ $# -gt 0 ]] || die "Missing command."
+    [[ "$backend" == herdr || "$backend" == systemd ]] || die "Backend must be herdr or systemd."
     if [[ "$profile" == dual-lane && ( -z "$min_cpu" || -z "$min_gpu" ) ]]; then die "dual-lane requires explicit --min-cpu and --min-gpu thresholds."; fi
     min_cpu=${min_cpu:-0.25}; min_gpu=${min_gpu:-5}
     [[ "$min_cpu" =~ ^(0|[1-9][0-9]*)(\.[0-9]+)?$ && "$min_gpu" =~ ^(0|[1-9][0-9]*)(\.[0-9]+)?$ ]] || die "Invalid thresholds."
@@ -303,16 +359,49 @@ launch)
     info=$(agent_info) || die "Bound Herdr agent is unavailable."
     identity_ok "$info" || die "Agent identity changed; rebind explicitly."
     id="$(date -u +%Y%m%dT%H%M%S)-$(cat /proc/sys/kernel/random/uuid | cut -c1-8)"
-    unit="rad-agent-$id.service"; mkdir "$state/jobs/$id"
-    jq -n --arg id "$id" --arg label "$label" --arg unit "$unit" --arg resources "$profile" --arg cwd "$PWD" --argjson ts "$(now)" --argjson c "$min_cpu" --argjson g "$min_gpu" \
-       '{id:$id,label:$label,unit:$unit,resources:$resources,cwd:$cwd,state:"running",last_active:$ts,sample_time:0,cpu_sample:0,min_cpu:$c,min_gpu:$g,unknown_since:0}' | atomic "$job"
-    args=(--user --unit="$unit" --property=RemainAfterExit=yes --property=RuntimeMaxSec="$seconds" --working-directory="$PWD" --setenv="PATH=$PATH" --setenv="XDG_STATE_HOME=${XDG_STATE_HOME:-$HOME/.local/state}")
+    unit="rad-agent-$id.service"; [[ "$backend" != herdr ]] || unit="rad-agent-$id.scope"
+    dir="$state/jobs/$id"; mkdir "$dir"
+    jq -n --arg id "$id" --arg label "$label" --arg unit "$unit" --arg resources "$profile" --arg cwd "$PWD" --arg backend "$backend" --argjson ts "$(now)" --argjson c "$min_cpu" --argjson g "$min_gpu" \
+       '{id:$id,label:$label,unit:$unit,backend:$backend,resources:$resources,cwd:$cwd,state:"starting",last_active:$ts,sample_time:0,cpu_sample:0,min_cpu:$c,min_gpu:$g,unknown_since:0}' | atomic "$job"
+    args=(--user --unit="$unit" --property=RuntimeMaxSec="$seconds")
     quota=$(get .cpu_quota); [[ "$quota" == 0 ]] || args+=(--property="CPUQuota=$quota%")
     memory=$(jq -r '.memory_max // ""' "$cfg"); [[ -z "$memory" ]] || args+=(--property="MemoryMax=$memory")
-    if ! systemd-run "${args[@]}" -- "$self" worker "$id" "$@" >/dev/null; then
-        set_job '.state="finished"'; event "$id-failed" FAILED "Systemd launch failed for campaign $id."; die "Launch failed."
+    if [[ "$backend" == herdr ]]; then
+        # A fresh pane prevents accidentally sending a command to a busy
+        # terminal. Never close or overwrite an existing user-owned tab.
+        workspace=$(jq -er '.workspace_id' <<<"$info")
+        if ! created=$(herdr_call tab create --workspace "$workspace" --cwd "$PWD" --label runtime --no-focus) ||
+           ! runtime_pane=$(jq -er '.result.root_pane.pane_id' <<<"$created"); then
+            set_job '.state="finished"'; event "$id-failed" FAILED "Could not create runtime pane for campaign $id."; die "Runtime pane creation failed."
+        fi
+        set_job --arg pane "$runtime_pane" '.runtime_pane=$pane'
+        # Bash %q safely preserves arbitrary argv in a private executable script.
+        # The outer shell sees only one POSIX-quoted absolute script path.
+        launch_file="$dir/launch.sh"
+        {
+            printf '#!/usr/bin/env bash\nset -euo pipefail\n'
+            printf 'export XDG_STATE_HOME=%q\n' "${XDG_STATE_HOME:-$HOME/.local/state}"
+            printf 'cd -- %q\n' "$PWD"
+            printf 'exec %q ' "$(command -v systemd-run)"
+            printf '%q ' "${args[@]}" --scope -- "$self" worker "$id" "$@"
+            printf '\n'
+        } | atomic "$launch_file"
+        chmod 700 "$launch_file"
+        # Quote the path for the interactive shell, including literal apostrophes.
+        quoted=$(printf '%s' "$launch_file" | sed "s/'/'\\\\''/g")
+        if ! herdr_call pane run "$runtime_pane" "bash '$quoted'" >/dev/null 2>&1; then
+            # Delivery may be ambiguous. Leave STARTING for acknowledgement
+            # or watchdog timeout; do not send a duplicate command.
+            printf 'Launch submission uncertain for %s; inspect its registered state, do not relaunch.\n' "$id" >&2
+        fi
+        printf 'Submitted %s in Herdr pane %s. Verify start once; then end the active model turn.\n' "$id" "$runtime_pane"
+    else
+        args+=(--property=RemainAfterExit=yes --working-directory="$PWD" --setenv="PATH=$PATH" --setenv="XDG_STATE_HOME=${XDG_STATE_HOME:-$HOME/.local/state}")
+        if ! systemd-run "${args[@]}" -- "$self" worker "$id" "$@" >/dev/null; then
+            printf 'Systemd submission uncertain for %s; watchdog will verify start. Do not relaunch.\n' "$id" >&2
+        fi
+        printf 'Submitted %s (%s). Verify start once; then end the active model turn.\n' "$id" "$unit"
     fi
-    printf 'Launched %s (%s). End the active model turn after one bounded verification.\n' "$id" "$unit"
     ;;
 tick)
     lock -n -x || exit 0
@@ -343,7 +432,7 @@ ack)
     ;;
 status)
     lock -s
-    if [[ -f "$job" ]]; then jq -c '{id,label,state,resources,cpu_cores,gpu_util,unit,exit_code,cwd}' "$job"; else echo "No registered campaign."; fi
+    if [[ -f "$job" ]]; then jq -c '{id,label,state,backend,resources,resource_health,min_cpu,min_gpu,cpu_cores,gpu_util,unit,runtime_pane,exit_code,cwd}' "$job"; else echo "No registered campaign."; fi
     ;;
 disable|enable)
     lock -x
@@ -354,7 +443,7 @@ disable|enable)
 help|--help)
     cat <<'HELP'
 rad-agent bind standalone|worker|hybrid|coordinator [branch] [inbox-path]
-rad-agent launch LABEL SECONDS cpu-only|gpu-only|cpu-or-gpu|dual-lane [--min-cpu CORES] [--min-gpu PERCENT] -- COMMAND [ARGS...]
+rad-agent launch LABEL SECONDS cpu-only|gpu-only|cpu-or-gpu|dual-lane [--backend herdr|systemd] [--min-cpu CORES] [--min-gpu PERCENT] -- COMMAND [ARGS...]
 rad-agent rebind | status | next | task EVENT | ack EVENT | enable | disable
 rad-agent tick   # systemd timer; not an LLM monitoring command
 HELP
