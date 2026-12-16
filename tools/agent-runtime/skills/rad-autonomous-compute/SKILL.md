@@ -19,7 +19,7 @@ Use for authorized long-running scientific or engineering experiments, not ordin
 
 - Build and verify with a bounded smoke test appropriate to the workload. Use a foreground supervisor script to run sequential waves, resource gates, exact verification, checkpointing, and bounded recovery without LLM calls.
 - Launch the supervisor directly from the research directory:
-  `rad-agent launch LABEL SECONDS RESOURCE_PROFILE [--backend herdr|systemd] [--min-cpu CORES] [--min-gpu PERCENT] -- COMMAND ARGS`
+  `rad-agent launch LABEL SECONDS RESOURCE_PROFILE [--backend herdr|systemd] [--min-cpu CORES] [--min-gpu PERCENT] [--pane-name NAME] -- COMMAND ARGS`
   - `RESOURCE_PROFILE` is `cpu-only`, `gpu-only`, `cpu-or-gpu`, or `dual-lane`.
   - For `dual-lane`, supply explicit `--min-cpu` and `--min-gpu` thresholds justified by the workload (e.g., `--min-cpu 11 --min-gpu 85`).
   - The default `herdr` backend opens a dedicated `run-LABEL` Herdr tab and runs the command synchronously inside `systemd-run --user --scope` with line-buffered output (`stdbuf -oL -eL`) and `tee` logging. Use `--backend systemd` only when an explicitly detached service is needed.
@@ -31,7 +31,7 @@ Use for authorized long-running scientific or engineering experiments, not ordin
 
 ## Resume
 
-- The watchdog delivers actionable events (`COMPLETED`, `FAILED`, `INACTIVITY`, `TELEMETRY_UNAVAILABLE`) directly to the launching Herdr pane after verifying `terminal_id`.
+- The watchdog delivers actionable events (`COMPLETED`, `FAILED`, `INACTIVITY`, `TELEMETRY_UNAVAILABLE`) to the unique Herdr pane matching the job's `caller_label` (`pane.label`, defaulted to `host_profile` or set via `--pane-name`). Reopening a closed pane with the same name automatically restores wakeup delivery.
 - Run `rad-agent next` to inspect pending events. Acknowledge an event with `rad-agent ack <EVENT_ID>` only after the next safe action or handoff has been durably recorded.
 - Completion: inspect compact results, interpret scientifically, then either launch the next authorized campaign or conclude.
 - Inactivity: inspect one bounded summary. If planned, acknowledge; if unexpected, diagnose and recover safely. Do not repeatedly poll.

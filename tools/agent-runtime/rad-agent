@@ -54,17 +54,16 @@ archive_acked() {
 event() {
     local id=$1 job_id=$2 kind=$3 message=$4 jf=$5 path="$state/events/$1.json"
     [[ -e "$path" || -e "$state/events/archive/$id.json" ]] && return 0
-    local caller_pane="" caller_terminal="" socket="" herdr_bin=""
+    local caller_label="" socket="" herdr_bin=""
     if [[ -n "$jf" && -f "$jf" ]]; then
-        caller_pane=$(jq -r '.caller_pane // ""' "$jf")
-        caller_terminal=$(jq -r '.caller_terminal // ""' "$jf")
+        caller_label=$(jq -r '.caller_label // ""' "$jf")
         socket=$(jq -r '.socket // ""' "$jf")
         herdr_bin=$(jq -r '.herdr // ""' "$jf")
     fi
     jq -n --arg id "$id" --arg job_id "$job_id" --arg kind "$kind" --arg message "$message" \
-       --arg pane "$caller_pane" --arg terminal "$caller_terminal" --arg socket "$socket" --arg herdr "$herdr_bin" \
+       --arg label "$caller_label" --arg socket "$socket" --arg herdr "$herdr_bin" \
        --argjson ts "$(now)" \
-       '{id:$id,job_id:$job_id,kind:$kind,message:$message,caller_pane:$pane,caller_terminal:$terminal,socket:$socket,herdr:$herdr,created:$ts,attempts:0,last_sent:0,acked:false}' \
+       '{id:$id,job_id:$job_id,kind:$kind,message:$message,caller_label:$label,socket:$socket,herdr:$herdr,created:$ts,attempts:0,last_sent:0,acked:false}' \
        | atomic "$path"
 }
 
@@ -287,36 +286,35 @@ inspect_job() {
 }
 
 deliver() {
-    local f f2 ts sent attempts id msg delay transport pane terminal socket herdr_bin response recent
+    local f f2 ts sent attempts id msg delay transport caller_label socket herdr_bin panes target_pane recent
     [[ $(jq -r '.enabled // false' "$cfg") == true ]] || return 0
     ts=$(now)
     for f in "$state/events/"*.json; do
         [[ -f "$f" ]] || continue
         jq -e '.acked==false' "$f" >/dev/null || continue
-        pane=$(jq -r '.caller_pane // ""' "$f")
-        terminal=$(jq -r '.caller_terminal // ""' "$f")
+        caller_label=$(jq -r '.caller_label // ""' "$f")
         socket=$(jq -r '.socket // ""' "$f")
         herdr_bin=$(jq -r '.herdr // ""' "$f")
-        [[ -n "$pane" && -n "$terminal" && -S "$socket" && -x "$herdr_bin" ]] || continue
-        # Throttle per target pane so concurrent jobs in different panes stay independent.
+        [[ -n "$caller_label" && -S "$socket" && -x "$herdr_bin" ]] || continue
+        # Throttle per target pane label so concurrent agents stay independent.
         recent=false
         for f2 in "$state/events/"*.json; do
             [[ -f "$f2" ]] || continue
-            if jq -e --arg pane "$pane" --argjson ts "$ts" '.acked==false and .caller_pane==$pane and .attempts>0 and ($ts-.last_sent)<600' "$f2" >/dev/null; then
+            if jq -e --arg label "$caller_label" --argjson ts "$ts" '.acked==false and .caller_label==$label and .attempts>0 and ($ts-.last_sent)<600' "$f2" >/dev/null; then
                 recent=true; break
             fi
         done
         [[ "$recent" == false ]] || continue
         sent=$(jq -r .last_sent "$f"); attempts=$(jq -r .attempts "$f"); delay=$(retry_delay "$attempts")
         (( ts-sent >= delay )) || continue
-        # Verify terminal_id matches before sending so we never write to a closed/recycled pane.
-        response=$(herdr_call "$socket" "$herdr_bin" pane get "$pane" 2>/dev/null) || continue
-        jq -e --arg terminal "$terminal" '.result.pane.terminal_id==$terminal' <<<"$response" >/dev/null || continue
+        # Resolve target pane strictly by unique pane label; survives pane close/reopen.
+        panes=$(herdr_call "$socket" "$herdr_bin" pane list 2>/dev/null) || continue
+        target_pane=$(jq -er --arg label "$caller_label" '[.result.panes[]? | select((.label // "")==$label) | .pane_id] | select(length==1) | .[0]' <<<"$panes" 2>/dev/null) || continue
         id=$(jq -r .id "$f"); msg=$(jq -r .message "$f")
         # Record before sending: ambiguous delivery must not cause immediate retries.
         update_event "$f" --argjson ts "$ts" '.attempts+=1 | .last_sent=$ts'
         transport=uncertain
-        if herdr_call "$socket" "$herdr_bin" pane run "$pane" "[RaD event $id] $msg Run rad-agent next and acknowledge with rad-agent ack $id after recording a safe decision. Do not poll running jobs." >/dev/null 2>&1; then
+        if herdr_call "$socket" "$herdr_bin" pane run "$target_pane" "[RaD event $id] $msg Run rad-agent next and acknowledge with rad-agent ack $id after recording a safe decision. Do not poll running jobs." >/dev/null 2>&1; then
             transport=submitted
         fi
         update_event "$f" --arg transport "$transport" '.transport=$transport'
@@ -345,17 +343,19 @@ launch)
     timeout 8 systemctl --user is-active --quiet rad-agent-watch.timer || die "Watchdog timer is inactive; enable it before launching unattended compute."
     label=${2:?label}; seconds=${3:?seconds}; profile=${4:?resource profile}
     valid_id "$label" && [[ "$seconds" =~ ^[1-9][0-9]{0,7}$ && "$profile" =~ ^(cpu-only|gpu-only|cpu-or-gpu|dual-lane)$ ]] || die "Invalid launch arguments."
-    shift 4; min_cpu=""; min_gpu=""; backend=$(jq -r '.backend // "herdr"' "$cfg")
+    shift 4; min_cpu=""; min_gpu=""; pane_name=""; backend=$(jq -r '.backend // "herdr"' "$cfg")
     while [[ $# -gt 0 && "$1" != -- ]]; do
         case "$1" in
             --backend) backend=${2:?backend}; shift 2;;
             --min-cpu) min_cpu=${2:?minimum CPU cores}; shift 2;;
             --min-gpu) min_gpu=${2:?minimum GPU percent}; shift 2;;
+            --pane-name) pane_name=${2:?pane name}; shift 2;;
             *) die "Unknown launch option: $1";;
         esac
     done
     [[ "${1:-}" == -- ]] || die "Missing -- separator."; shift; [[ $# -gt 0 ]] || die "Missing command."
     [[ "$backend" == herdr || "$backend" == systemd ]] || die "Backend must be herdr or systemd."
+    if [[ -n "$pane_name" ]]; then valid_id "$pane_name" || die "Invalid --pane-name."; fi
     if [[ "$profile" == dual-lane && ( -z "$min_cpu" || -z "$min_gpu" ) ]]; then die "dual-lane requires explicit --min-cpu and --min-gpu thresholds."; fi
     min_cpu=${min_cpu:-0.25}; min_gpu=${min_gpu:-5}
     [[ "$min_cpu" =~ ^(0|[1-9][0-9]*)(\.[0-9]+)?$ && "$min_gpu" =~ ^(0|[1-9][0-9]*)(\.[0-9]+)?$ ]] || die "Invalid thresholds."
@@ -366,31 +366,45 @@ launch)
         jq -en --argjson c "$min_cpu" --argjson q "$quota" '$c<=$q/100' >/dev/null || die "CPU threshold exceeds host quota."
     fi
     [[ $(get .allow_gpu) == true || "$profile" == cpu-only ]] || die "GPU use is disabled for this profile."
-    caller_pane=""; caller_terminal=""; workspace_id=""; socket=""; herdr_bin=""
+    caller_label=""; existing_label=""; workspace_id=""; socket=""; herdr_bin=""
     if [[ "${HERDR_ENV:-}" == 1 && -S "${HERDR_SOCKET_PATH:-}" && -n "${HERDR_PANE_ID:-}" ]]; then
         herdr_bin=$(command -v herdr || true)
         if [[ -n "$herdr_bin" ]]; then
             socket="$HERDR_SOCKET_PATH"
             if pane_info=$(herdr_call "$socket" "$herdr_bin" pane get "$HERDR_PANE_ID" 2>/dev/null); then
-                caller_pane="$HERDR_PANE_ID"
-                caller_terminal=$(jq -r '.result.pane.terminal_id // ""' <<<"$pane_info")
                 workspace_id=$(jq -r '.result.pane.workspace_id // ""' <<<"$pane_info")
+                existing_label=$(jq -r '.result.pane.label // ""' <<<"$pane_info")
+                if [[ -n "$pane_name" ]]; then
+                    caller_label="$pane_name"
+                elif [[ -n "$existing_label" ]]; then
+                    caller_label="$existing_label"
+                else
+                    caller_label=$(get .host_profile)
+                fi
+                valid_id "$caller_label" || die "Invalid pane label: $caller_label"
+                panes=$(herdr_call "$socket" "$herdr_bin" pane list 2>/dev/null) || die "Could not list Herdr panes."
+                if jq -e --arg label "$caller_label" --arg me "$HERDR_PANE_ID" \
+                    '[.result.panes[]? | select((.label // "")==$label and .pane_id!=$me)] | length > 0' <<<"$panes" >/dev/null; then
+                    die "Another live pane already uses label $caller_label. Pass a unique --pane-name."
+                fi
+                if [[ "$existing_label" != "$caller_label" ]]; then
+                    herdr_call "$socket" "$herdr_bin" pane rename "$HERDR_PANE_ID" "$caller_label" >/dev/null || die "Could not name calling pane $caller_label."
+                fi
             fi
         fi
     fi
     if [[ "$backend" == herdr ]]; then
-        [[ -n "$caller_pane" && -n "$caller_terminal" && -n "$workspace_id" && -S "$socket" && -x "$herdr_bin" ]] || die "Herdr backend requires launching from a live Herdr pane (or pass --backend systemd)."
+        [[ -n "$caller_label" && -n "$workspace_id" && -S "$socket" && -x "$herdr_bin" ]] || die "Herdr backend requires launching from a live Herdr pane (or pass --backend systemd)."
     fi
     id="$(date -u +%Y%m%dT%H%M%S)-$(cut -c1-8 /proc/sys/kernel/random/uuid)"
     unit="rad-agent-$id.service"; [[ "$backend" != herdr ]] || unit="rad-agent-$id.scope"
     dir="$state/jobs/$id"; mkdir -p "$dir"
     jf="$dir/job.json"
     jq -n --arg id "$id" --arg label "$label" --arg unit "$unit" --arg resources "$profile" \
-       --arg cwd "$PWD" --arg backend "$backend" --arg caller_pane "$caller_pane" \
-       --arg caller_terminal "$caller_terminal" --arg workspace_id "$workspace_id" \
-       --arg socket "$socket" --arg herdr "$herdr_bin" \
+       --arg cwd "$PWD" --arg backend "$backend" --arg caller_label "$caller_label" \
+       --arg workspace_id "$workspace_id" --arg socket "$socket" --arg herdr "$herdr_bin" \
        --argjson ts "$(now)" --argjson c "$min_cpu" --argjson g "$min_gpu" \
-       '{id:$id,label:$label,unit:$unit,backend:$backend,resources:$resources,cwd:$cwd,state:"starting",last_active:$ts,sample_time:0,cpu_sample:0,min_cpu:$c,min_gpu:$g,unknown_since:0,below_since:0,caller_pane:$caller_pane,caller_terminal:$caller_terminal,workspace_id:$workspace_id,socket:$socket,herdr:$herdr}' \
+       '{id:$id,label:$label,unit:$unit,backend:$backend,resources:$resources,cwd:$cwd,state:"starting",last_active:$ts,sample_time:0,cpu_sample:0,min_cpu:$c,min_gpu:$g,unknown_since:0,below_since:0,caller_label:$caller_label,workspace_id:$workspace_id,socket:$socket,herdr:$herdr}' \
        | atomic "$jf"
     args=(--user --expand-environment=no --unit="$unit" --property=RuntimeMaxSec="$seconds" --property=CPUAccounting=yes --property=MemoryAccounting=yes)
     [[ "$quota" == 0 ]] || args+=(--property="CPUQuota=$quota%")
@@ -472,13 +486,13 @@ status)
         valid_id "$2" || die "Invalid job ID."
         jf=$(job_file "$2")
         [[ -f "$jf" ]] || die "No campaign $2."
-        jq -c '{id,label,state,backend,resources,resource_health,min_cpu,min_gpu,cpu_cores,gpu_util,unit,runtime_pane,caller_pane,exit_code,cwd}' "$jf"
+        jq -c '{id,label,state,backend,resources,resource_health,min_cpu,min_gpu,cpu_cores,gpu_util,unit,runtime_pane,caller_label,exit_code,cwd}' "$jf"
     else
         found=0
         for jf in "$state/jobs/"*/job.json; do
             [[ -f "$jf" ]] || continue
             if job_active "$jf"; then
-                jq -c '{id,label,state,backend,resources,resource_health,min_cpu,min_gpu,cpu_cores,gpu_util,unit,runtime_pane,caller_pane,exit_code,cwd}' "$jf"
+                jq -c '{id,label,state,backend,resources,resource_health,min_cpu,min_gpu,cpu_cores,gpu_util,unit,runtime_pane,caller_label,exit_code,cwd}' "$jf"
                 found=1
             fi
         done
@@ -519,7 +533,7 @@ disable|enable)
     ;;
 help|--help)
     cat <<'HELP'
-rad-agent launch LABEL SECONDS cpu-only|gpu-only|cpu-or-gpu|dual-lane [--backend herdr|systemd] [--min-cpu CORES] [--min-gpu PERCENT] -- COMMAND [ARGS...]
+rad-agent launch LABEL SECONDS cpu-only|gpu-only|cpu-or-gpu|dual-lane [--backend herdr|systemd] [--min-cpu CORES] [--min-gpu PERCENT] [--pane-name NAME] -- COMMAND [ARGS...]
 rad-agent verify-start [JOB_ID]
 rad-agent status [JOB_ID]
 rad-agent next | ack EVENT_ID | enable | disable

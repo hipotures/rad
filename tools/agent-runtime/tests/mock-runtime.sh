@@ -35,6 +35,7 @@ MOCK
 
 cat > "$tmp/bin/herdr" <<'MOCK'
 #!/usr/bin/env bash
+panes_file="$MOCK_DIR/panes.json"
 case "$1 $2" in
   'agent '*)
     # Runtime must never call any herdr agent subcommand.
@@ -44,23 +45,27 @@ case "$1 $2" in
     printf '%s\n' "$n" > "$MOCK_DIR/tab-seq"
     printf '%s\n' "$*" >> "$MOCK_DIR/tabs"
     jq -n --arg p "w1:p$n" --arg t "runtime-$n" '{result:{root_pane:{pane_id:$p,terminal_id:$t}}}';;
+  'pane list')
+    jq '{result:{panes:.}}' "$panes_file";;
   'pane get')
     pane=$3
-    if [[ "$pane" == "w1:p1" ]]; then
-        term=$(cat "$MOCK_DIR/p1-term" 2>/dev/null || echo "term-p1")
-        jq -n --arg p "$pane" --arg t "$term" '{result:{pane:{pane_id:$p,terminal_id:$t,workspace_id:"w1",focused:true}}}'
-    elif [[ "$pane" == "w1:p9" ]]; then
-        jq -n --arg p "$pane" '{result:{pane:{pane_id:$p,terminal_id:"term-p9",workspace_id:"w1",focused:false}}}'
+    if jq -e --arg p "$pane" 'any(.[]; .pane_id==$p)' "$panes_file" >/dev/null 2>&1; then
+        jq --arg p "$pane" '{result:{pane:(map(select(.pane_id==$p))[0])}}' "$panes_file"
     else
         num="${pane#w1:p}"
         jq -n --arg p "$pane" --arg t "runtime-$num" '{result:{pane:{pane_id:$p,terminal_id:$t,workspace_id:"w1",focused:false}}}'
     fi;;
+  'pane rename')
+    pane=$3; label=$4
+    jq --arg p "$pane" --arg l "$label" 'map(if .pane_id==$p then .label=$l else . end)' "$panes_file" > "$panes_file.tmp"
+    mv -f "$panes_file.tmp" "$panes_file"
+    jq --arg p "$pane" '{result:{pane:(map(select(.pane_id==$p))[0])}}' "$panes_file";;
   'pane process-info')
     [[ "$3" == "--pane" && -n "${4:-}" ]] || exit 2
     echo '{"result":{"process_info":{"shell_pid":123,"foreground_process_group_id":123,"foreground_processes":[{"pid":123}]}}}';;
   'pane run')
     pane=$3; shift 3
-    if [[ "$pane" == "w1:p1" || "$pane" == "w1:p9" ]]; then
+    if jq -e --arg p "$pane" 'any(.[]; .pane_id==$p)' "$panes_file" >/dev/null 2>&1; then
         printf '%s|%s\n' "$pane" "$*" >> "$MOCK_DIR/deliveries"
     else
         printf '%s' "$*" > "$MOCK_DIR/cmd-$pane"
@@ -86,6 +91,12 @@ s.bind(sys.argv[1])
 s.close()
 PY
 
+# Initial live panes: w1:p1 (unnamed) and w1:p9 (unnamed).
+jq -n '[
+  {pane_id:"w1:p1",terminal_id:"term-p1",workspace_id:"w1",focused:true},
+  {pane_id:"w1:p9",terminal_id:"term-p9",workspace_id:"w1",focused:false}
+]' > "$MOCK_DIR/panes.json"
+
 cfg="$XDG_CONFIG_HOME/rad-agent/profile.json"
 state="$XDG_STATE_HOME/rad-agent"
 jq -n '{host_profile:"agent-4070",cpu_quota:400,max_runtime_sec:900,allow_gpu:false,memory_max:"32G",backend:"herdr",enabled:true}' > "$cfg"
@@ -102,22 +113,26 @@ if "$runtime" launch forbidden 60 cpu-only --min-cpu 5 -- /bin/true; then exit 1
 if "$runtime" launch blocked 60 cpu-only -- /bin/true; then exit 1; fi
 "$runtime" enable
 
-# Concurrent multi-job launch from two different panes without any init/bind.
+# Launch from unnamed pane auto-names it to host_profile (agent-4070).
 unit active running success
 out1=$("$runtime" launch job-one 60 cpu-only -- /bin/printf '%s\n' 'literal $HOME ; "quote"')
 id1=$(awk '{print $2}' <<<"$out1")
 pane1=$(jq -er .runtime_pane "$state/jobs/$id1/job.json")
-jq -e '.backend=="herdr" and .state=="starting" and .caller_pane=="w1:p1" and .caller_terminal=="term-p1"' "$state/jobs/$id1/job.json" >/dev/null
+jq -e '.backend=="herdr" and .state=="starting" and .caller_label=="agent-4070"' "$state/jobs/$id1/job.json" >/dev/null
+jq -e 'map(select(.pane_id=="w1:p1"))[0].label=="agent-4070"' "$MOCK_DIR/panes.json" >/dev/null
 grep -Fq 'export XDG_CONFIG_HOME=' "$state/jobs/$id1/launch.sh"
 
-out2=$(HERDR_PANE_ID=w1:p9 "$runtime" launch job-two 60 cpu-only -- /bin/true)
+# Duplicate label from another pane is rejected cleanly.
+if HERDR_PANE_ID=w1:p9 "$runtime" launch dup 60 cpu-only -- /bin/true; then exit 1; fi
+
+# Second pane with unique --pane-name succeeds and gets renamed.
+out2=$(HERDR_PANE_ID=w1:p9 "$runtime" launch job-two 60 cpu-only --pane-name worker-2 -- /bin/true)
 id2=$(awk '{print $2}' <<<"$out2")
 pane2=$(jq -er .runtime_pane "$state/jobs/$id2/job.json")
-jq -e '.backend=="herdr" and .state=="starting" and .caller_pane=="w1:p9" and .caller_terminal=="term-p9"' "$state/jobs/$id2/job.json" >/dev/null
+jq -e '.backend=="herdr" and .state=="starting" and .caller_label=="worker-2"' "$state/jobs/$id2/job.json" >/dev/null
+jq -e 'map(select(.pane_id=="w1:p9"))[0].label=="worker-2"' "$MOCK_DIR/panes.json" >/dev/null
 test "$pane1" != "$pane2"
 test "$(wc -l < "$MOCK_DIR/tabs")" -eq 2
-grep -q -- '--label run-job-one' "$MOCK_DIR/tabs"
-grep -q -- '--label run-job-two' "$MOCK_DIR/tabs"
 test "$("$runtime" status | wc -l)" -eq 2
 
 # Execute both launch scripts and verify stdbuf, tee, and verify-start.
@@ -136,12 +151,16 @@ bash -c "$(cat "$MOCK_DIR/cmd-$pane2")"
 test -z "$("$runtime" next)"
 test ! -e "$MOCK_DIR/stops"
 
-# Once inactive, both jobs emit COMPLETED and deliver to their respective panes.
+# Simulate closing w1:p1 and reopening a brand-new pane w1:p99 with the same label agent-4070.
+jq 'map(if .pane_id=="w1:p1" then {pane_id:"w1:p99",terminal_id:"term-new",workspace_id:"w1",label:"agent-4070",focused:true} else . end)' "$MOCK_DIR/panes.json" > "$MOCK_DIR/panes.tmp"
+mv -f "$MOCK_DIR/panes.tmp" "$MOCK_DIR/panes.json"
+
+# Once inactive, both jobs emit COMPLETED and deliver by unique pane label (including reopened w1:p99).
 unit inactive dead success
 "$runtime" tick
 "$runtime" next | jq -e --arg id "$id1-completed" 'select(.id==$id and .kind=="COMPLETED")' >/dev/null
 "$runtime" next | jq -e --arg id "$id2-completed" 'select(.id==$id and .kind=="COMPLETED")' >/dev/null
-grep -q "^w1:p1|\[RaD event $id1-completed\]" "$MOCK_DIR/deliveries"
+grep -q "^w1:p99|\[RaD event $id1-completed\]" "$MOCK_DIR/deliveries"
 grep -q "^w1:p9|\[RaD event $id2-completed\]" "$MOCK_DIR/deliveries"
 test ! -e "$MOCK_DIR/stops"
 
@@ -153,24 +172,26 @@ test -f "$state/events/archive/$id1-completed.json"
 test -f "$state/events/archive/$id2-completed.json"
 test -z "$("$runtime" next)"
 
-# Recycled pane (changed terminal_id) must NOT receive delivery.
-mkdir -p "$state/jobs/recycled"
+# Ambiguous (duplicate) pane labels must NOT receive delivery; once unique, backoff retry succeeds past 3 attempts.
+mkdir -p "$state/jobs/ambig"
 jq -n --arg cwd "$PWD" --arg sock "$HERDR_SOCKET_PATH" --arg bin "$tmp/bin/herdr" --argjson last "$(date +%s)" \
-    '{id:"recycled",label:"recycled",unit:"mock-r.scope",backend:"herdr",resources:"cpu-only",cwd:$cwd,state:"running",last_active:$last,sample_time:0,cpu_sample:0,min_cpu:0.25,min_gpu:5,caller_pane:"w1:p1",caller_terminal:"term-p1",socket:$sock,herdr:$bin}' \
-    > "$state/jobs/recycled/job.json"
-echo "term-p1-NEW" > "$MOCK_DIR/p1-term"
+    '{id:"ambig",label:"ambig",unit:"mock-a.scope",backend:"herdr",resources:"cpu-only",cwd:$cwd,state:"running",last_active:$last,sample_time:0,cpu_sample:0,min_cpu:0.25,min_gpu:5,caller_label:"agent-4070",socket:$sock,herdr:$bin}' \
+    > "$state/jobs/ambig/job.json"
+jq '. + [{pane_id:"w1:p100",terminal_id:"term-dup",workspace_id:"w1",label:"agent-4070",focused:false}]' "$MOCK_DIR/panes.json" > "$MOCK_DIR/panes.tmp"
+mv -f "$MOCK_DIR/panes.tmp" "$MOCK_DIR/panes.json"
 unit failed failed signal
 "$runtime" tick
-"$runtime" next | jq -e 'select(.id=="recycled-failed" and .kind=="FAILED")' >/dev/null
-if grep -q 'recycled-failed' "$MOCK_DIR/deliveries"; then exit 1; fi
-# Restore matching terminal_id and verify exponential backoff retry past 3 attempts.
-echo "term-p1" > "$MOCK_DIR/p1-term"
-f="$state/events/recycled-failed.json"
+"$runtime" next | jq -e 'select(.id=="ambig-failed" and .kind=="FAILED")' >/dev/null
+if grep -q 'ambig-failed' "$MOCK_DIR/deliveries"; then exit 1; fi
+# Remove duplicate label and verify exponential backoff retry past 3 attempts.
+jq 'map(select(.pane_id!="w1:p100"))' "$MOCK_DIR/panes.json" > "$MOCK_DIR/panes.tmp"
+mv -f "$MOCK_DIR/panes.tmp" "$MOCK_DIR/panes.json"
+f="$state/events/ambig-failed.json"
 jq --argjson last "$(($(date +%s)-7201))" '.attempts=3 | .last_sent=$last' "$f" > "$f.tmp"; mv "$f.tmp" "$f"
 "$runtime" tick
 jq -e '.attempts==4 and .transport=="submitted"' "$f" >/dev/null
-grep -q "^w1:p1|\[RaD event recycled-failed\]" "$MOCK_DIR/deliveries"
-"$runtime" ack recycled-failed
+grep -q "^w1:p99|\[RaD event ambig-failed\]" "$MOCK_DIR/deliveries"
+"$runtime" ack ambig-failed
 
 # Unknown sensors preserve last_active and emit TELEMETRY_UNAVAILABLE; low GPU triggers INACTIVITY.
 mkdir -p "$state/jobs/sensor"
@@ -209,4 +230,4 @@ unit active exited success
 grep -q 'stop mock-svc.service' "$MOCK_DIR/stops"
 "$runtime" ack svc-done-completed
 
-echo 'All multi-job, pane-delivery, backoff, telemetry, resource and systemd-cleanup regressions passed.'
+echo 'All multi-job, pane-label delivery, reopen-recovery, backoff, telemetry, resource and systemd-cleanup regressions passed.'
