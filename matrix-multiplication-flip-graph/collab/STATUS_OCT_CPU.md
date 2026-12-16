@@ -29,3 +29,5 @@
 
 
 - Completed wave 8. See the run report for compute and arithmetic results.
+
+- Sustained campaign finished.

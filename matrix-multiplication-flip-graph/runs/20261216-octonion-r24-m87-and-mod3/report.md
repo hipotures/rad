@@ -208,3 +208,9 @@ ignored point pool for reproducible warm starts.
 | wave06 | 3602 | 55703 | 15.46 | 789506992 | 0 | 324730 | 93 | 0 |
 | wave07 | 3604 | 57305 | 15.9 | 813551968 | 0 | 334151 | 95 | 0 |
 | wave08 | 3609 | 57523 | 15.94 | 818535440 | 0 | 338119 | 94 | 0 |
+
+## Campaign totals
+
+The wave pool recorded 8.01 wall hours and 127.11 CPU hours, with 15.87/16 effective parallelism.
+
+The best verified scheme remains the prior Category-A M89 record over Z[1/6], with D=24, max_abs=8, and nnz=338.
