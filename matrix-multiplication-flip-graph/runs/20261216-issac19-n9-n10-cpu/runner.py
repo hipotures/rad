@@ -76,9 +76,21 @@ class Telemetry:
                              ("phase", "Phase"), ("screen_outcome", "Outcome")):
             dims.append({"id": field, "type": "string", "domain": "categorical",
                          "label": label, "nullable": True})
+        dims = [
+            {"id": "time", "type": "time", "domain": "continuous", "label": "Time"},
+            {"id": "format", "type": "string", "domain": "categorical", "label": "Format"},
+            {"id": "ring", "type": "string", "domain": "categorical", "label": "Ring"},
+            {"id": "phase", "type": "string", "domain": "categorical", "label": "Phase"},
+            {"id": "screen_outcome", "type": "string", "domain": "categorical", "label": "Outcome", "nullable": True},
+            {"id": "start_rank", "type": "integer", "domain": "discrete", "label": "Start", "min": 0, "nullable": True},
+            {"id": "best_rank", "type": "integer", "domain": "discrete", "label": "Best", "min": 0, "nullable": True},
+            {"id": "rank", "type": "integer", "domain": "discrete", "label": "Verified", "min": 0, "nullable": True},
+            {"id": "saved", "type": "integer", "domain": "discrete", "label": "Saved", "min": 0, "nullable": True},
+        ]
         for field, label in SEARCH_COUNTERS.items():
-            dims.append({"id": field, "type": "integer", "domain": "discrete",
-                         "label": label, "min": 0, "nullable": True})
+            if field not in {d["id"] for d in dims}:
+                dims.append({"id": field, "type": "integer", "domain": "discrete",
+                             "label": label, "min": 0, "nullable": True})
         for field, label, unit in (("flips_per_s", "Rate", "flips/s"),
                                    ("since_improve_s", "Stale", "s")):
             dims.append({"id": field, "type": "number", "domain": "continuous",
@@ -86,22 +98,121 @@ class Telemetry:
         for field, label in (("targets_done", "Done"), ("targets_total", "Total")):
             dims.append({"id": field, "type": "integer", "domain": "discrete",
                          "label": label, "min": 0, "max": total})
-        widgets = []
-        for field, title, label in (("wave", "Wave", "Wave"), ("waves_done", "Completed waves", "Waves")):
+        for field, label in (("wave", "Wave"), ("waves_done", "Waves")):
             dims.append({"id": field, "type": "integer", "domain": "discrete",
                          "label": label, "min": 0, "max": total})
-            widgets.append({"id": field, "title": title, "kind": "kpi", "datasets": ["progress"],
-                            "field": field, "reduce": "last"})
+        widgets = [
+            {"id": "kpi_format", "title": "Current format", "kind": "kpi", "datasets": ["progress"], "field": "format", "reduce": "last"},
+            {"id": "kpi_phase", "title": "Phase", "kind": "kpi", "datasets": ["progress"], "field": "phase", "reduce": "last"},
+            {"id": "kpi_outcome", "title": "Screen outcome", "kind": "kpi", "datasets": ["progress"], "field": "screen_outcome", "reduce": "last"},
+            {"id": "kpi_targets", "title": "Targets done", "kind": "kpi", "datasets": ["progress"], "field": "targets_done", "reduce": "max"},
+            {"id": "kpi_best_rank", "title": "Best search rank", "kind": "kpi", "datasets": ["progress"], "field": "best_rank", "reduce": "last"},
+            {"id": "kpi_verified_rank", "title": "Best verified rank", "kind": "kpi", "datasets": ["progress"], "field": "rank", "reduce": "last"},
+            {"id": "kpi_saved", "title": "Rank saved", "kind": "kpi", "datasets": ["progress"], "field": "saved", "reduce": "last"},
+            {"id": "kpi_flips_rate", "title": "Flip rate", "kind": "kpi", "datasets": ["progress"], "field": "flips_per_s", "reduce": "last"},
+            {
+                "id": "chart_ranks",
+                "title": "Rank progression",
+                "kind": "chart",
+                "datasets": ["progress"],
+                "option": {
+                    "xAxis": {"type": "time"},
+                    "yAxis": {"type": "value", "name": "Rank"},
+                    "series": [
+                        {"name": "Start rank", "type": "line", "datasetIndex": 0, "encode": {"x": "time", "y": "start_rank"}},
+                        {"name": "Best search rank", "type": "line", "datasetIndex": 0, "encode": {"x": "time", "y": "best_rank"}},
+                        {"name": "Verified rank", "type": "line", "datasetIndex": 0, "encode": {"x": "time", "y": "rank"}},
+                    ],
+                },
+            },
+            {
+                "id": "chart_lifts",
+                "title": "Lifting progress",
+                "kind": "chart",
+                "datasets": ["progress"],
+                "option": {
+                    "xAxis": {"type": "time"},
+                    "yAxis": {"type": "value", "name": "Count"},
+                    "series": [
+                        {"name": "Lift tested", "type": "line", "datasetIndex": 0, "encode": {"x": "time", "y": "lift_tested"}},
+                        {"name": "Lift ok", "type": "line", "datasetIndex": 0, "encode": {"x": "time", "y": "lift_ok"}},
+                    ],
+                },
+            },
+            {
+                "id": "chart_saved",
+                "title": "Rank saved",
+                "kind": "chart",
+                "datasets": ["progress"],
+                "option": {
+                    "xAxis": {"type": "time"},
+                    "yAxis": {"type": "value", "name": "Saved"},
+                    "series": [
+                        {"name": "Saved", "type": "line", "datasetIndex": 0, "encode": {"x": "time", "y": "saved"}},
+                    ],
+                },
+            },
+            {
+                "id": "chart_flips_rate",
+                "title": "Throughput",
+                "kind": "chart",
+                "datasets": ["progress"],
+                "option": {
+                    "xAxis": {"type": "time"},
+                    "yAxis": {"type": "value", "name": "flips/s"},
+                    "series": [
+                        {"name": "Flips/s", "type": "line", "datasetIndex": 0, "encode": {"x": "time", "y": "flips_per_s"}},
+                    ],
+                },
+            },
+            {
+                "id": "chart_since_improve",
+                "title": "Time since last improvement",
+                "kind": "chart",
+                "datasets": ["progress"],
+                "option": {
+                    "xAxis": {"type": "time"},
+                    "yAxis": {"type": "value", "name": "s"},
+                    "series": [
+                        {"name": "Since improve (s)", "type": "line", "datasetIndex": 0, "encode": {"x": "time", "y": "since_improve_s"}},
+                    ],
+                },
+            },
+            {"id": "observations", "title": "Wave observations", "kind": "table", "datasets": ["progress"]},
+        ]
         definition = {
-            "protocol_version": 1, "experiment_id": self.id, "version": 1,
+            "protocol_version": 1,
+            "experiment_id": self.id,
+            "version": 1,
             "title": "ISSAC structured matrix multiplication CPU progress",
             "datasets": [{"id": "progress", "mode": "append", "dimensions": dims}],
-            "widgets": [*widgets, {"id": "observations", "title": "Wave observations",
-                                   "kind": "table", "datasets": ["progress"]}],
-            "layout": [{"title": "Campaign", "panels": [
-                {"title": "Progress", "columns": 2, "widgets": ["wave", "waves_done"]},
-                {"title": "Search", "columns": 1, "widgets": ["observations"]},
-            ]}],
+            "widgets": widgets,
+            "layout": [
+                {
+                    "title": "Overview",
+                    "panels": [
+                        {
+                            "title": "Status and KPIs",
+                            "columns": 4,
+                            "widgets": [
+                                "kpi_format", "kpi_phase", "kpi_outcome", "kpi_targets",
+                                "kpi_best_rank", "kpi_verified_rank", "kpi_saved", "kpi_flips_rate",
+                            ],
+                        }
+                    ],
+                },
+                {
+                    "title": "Charts",
+                    "panels": [
+                        {"title": "Rank and lifting", "columns": 2, "widgets": ["chart_ranks", "chart_lifts"]},
+                        {"title": "Savings, throughput and stagnation", "columns": 3, "widgets": ["chart_saved", "chart_flips_rate", "chart_since_improve"]},
+                    ],
+                },
+                {
+                    "title": "Observations",
+                    "panels": [{"title": "Wave observations", "columns": 1, "widgets": ["observations"]}],
+                },
+            ],
         }
         self.publish(self.definition, definition)
         self.wave = self.done = 0
