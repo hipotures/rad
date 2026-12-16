@@ -548,6 +548,15 @@ fn main() {
         std::process::exit(2);
     }
     match args[1].as_str() {
+        "harvest-m87" => {
+            assert_eq!(args.len(), 6, "harvest-m87 OUTPUT SEED ATTEMPTS ITERATIONS");
+            rayon::ThreadPoolBuilder::new().num_threads(16).build_global().unwrap();
+            println!("{}", oct_r24_arith::m87::harvest(&OctCtx::new(), &args[2], args[3].parse().unwrap(), args[4].parse().unwrap(), args[5].parse().unwrap()));
+        }
+        "audit-m89-mod3" => {
+            assert_eq!(args.len(), 4, "audit-m89-mod3 RECORD HARVEST");
+            println!("{}", serde_json::to_string(&oct_r24_arith::m89_audit::audit(&OctCtx::new(), &args[2], &args[3])).unwrap());
+        }
         "construct" => cmd_construct(&args[2..]),
         "verify-oct" => cmd_verify_oct(&args[2..]),
         "audit-m89" => cmd_audit_m89(),
