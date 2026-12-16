@@ -25,4 +25,5 @@
 
 
 
-- Completed wave 5. See the run report for compute and arithmetic results.
+
+- Completed wave 6. See the run report for compute and arithmetic results.
