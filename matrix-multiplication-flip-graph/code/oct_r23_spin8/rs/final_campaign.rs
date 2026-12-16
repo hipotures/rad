@@ -164,14 +164,32 @@ pub(crate) fn split_control() -> (OctTables, Vec<f64>) {
             }
         }
     }
-    let seed: Vec<_> = zorn
+    let mut seed: Vec<_> = zorn
         .iter()
         .enumerate()
         .flat_map(|(i, v)| {
             m.map(|column| f64::from(dot(&column, v)) / if i % 3 == 2 { 8.0 } else { 4.0 })
         })
         .collect();
+    balance_dyadic(&mut seed);
     (OctTables { t, idx, sgn }, seed)
+}
+
+fn balance_dyadic(seed: &mut [f64]) {
+    for term in seed.chunks_exact_mut(24) {
+        let max: Vec<_> = term
+            .chunks_exact(8)
+            .map(|v| v.iter().copied().map(f64::abs).fold(0.0, f64::max))
+            .collect();
+        let target = (max[0] * max[1] * max[2]).cbrt();
+        let u = (target / max[0]).log2().round() as i32;
+        let v = (target / max[1]).log2().round() as i32;
+        for (i, factor) in term.chunks_exact_mut(8).enumerate() {
+            for x in factor {
+                *x *= 2f64.powi([u, v, -u - v][i]);
+            }
+        }
+    }
 }
 
 fn seeded(
@@ -339,7 +357,7 @@ fn complex_full(a: &Ansatz, x: &[f64], oct: &OctTables) -> f64 {
     max
 }
 
-fn complex_zorn_seed(zorn: &[f64], dropped: Option<usize>) -> Vec<f64> {
+pub(crate) fn complex_zorn_seed(zorn: &[f64], dropped: Option<usize>) -> Vec<f64> {
     let mut re = Vec::new();
     let mut im = Vec::new();
     for (n, t) in zorn.chunks_exact(24).enumerate() {
@@ -361,21 +379,7 @@ fn complex_zorn_seed(zorn: &[f64], dropped: Option<usize>) -> Vec<f64> {
 }
 
 fn calibration(oct: &OctTables) {
-    let (split, mut seed) = split_control();
-    for term in seed.chunks_exact_mut(24) {
-        let max: Vec<_> = term
-            .chunks_exact(8)
-            .map(|v| v.iter().copied().map(f64::abs).fold(0.0, f64::max))
-            .collect();
-        let target = (max[0] * max[1] * max[2]).cbrt();
-        let u = (target / max[0]).log2().round() as i32;
-        let v = (target / max[1]).log2().round() as i32;
-        for (i, factor) in term.chunks_exact_mut(8).enumerate() {
-            for x in factor {
-                *x *= 2f64.powi([u, v, -u - v][i]);
-            }
-        }
-    }
+    let (split, seed) = split_control();
     let rank21 = Ansatz::build_unconstrained(21, &split);
     let (_, exact_residual, _) = rank21.full_512_metrics(&seed, &split);
     assert_eq!(exact_residual, 0.0);
@@ -446,6 +450,8 @@ fn calibration(oct: &OctTables) {
 pub fn command(oct: &OctTables, args: &[String]) {
     match args.first().map(String::as_str) {
         Some("curve-rel") => crate::final_cpu::curve_relations(oct),
+        Some("report") => crate::final_report::export(),
+        Some("self-check") => crate::final_hits::self_check(oct),
         Some("cpu") => {
             crate::final_cpu::run(oct, args[1].parse().unwrap(), args[2].parse().unwrap())
         }
@@ -559,6 +565,67 @@ fn caps_autopsy(oct: &OctTables) {
     }
 }
 
+fn merged_split_seed(zorn: &[f64], i: usize, j: usize) -> Vec<f64> {
+    let a = &zorn[i * 24..(i + 1) * 24];
+    let b = &zorn[j * 24..(j + 1) * 24];
+    let mut factors: [[f64; 8]; 3] = std::array::from_fn(|m| std::array::from_fn(|k| a[m * 8 + k]));
+    for _ in 0..10 {
+        for m in 0..3 {
+            let n = (m + 1) % 3;
+            let p = (m + 2) % 3;
+            let dot = |src: &[f64], m: usize| {
+                src[m * 8..(m + 1) * 8]
+                    .iter()
+                    .zip(factors[m])
+                    .map(|(x, y)| x * y)
+                    .sum::<f64>()
+            };
+            let (r, s) = (dot(a, n) * dot(a, p), dot(b, n) * dot(b, p));
+            let out = std::array::from_fn::<_, 8, _>(|k| r * a[m * 8 + k] + s * b[m * 8 + k]);
+            let norm = out.iter().map(|x| x * x).sum::<f64>().sqrt();
+            if norm > 1e-20 {
+                factors[m] = out.map(|x| x / norm);
+                if m == 2 {
+                    let scale = norm.cbrt();
+                    for f in &mut factors {
+                        for x in f {
+                            *x *= scale;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut x = Vec::new();
+    for (k, t) in zorn.chunks_exact(24).enumerate() {
+        if k == i {
+            x.extend(factors.into_iter().flatten());
+        } else if k != j {
+            x.extend(t);
+        }
+    }
+    x
+}
+
+fn has_r23_certificate() -> bool {
+    std::fs::read_dir(WORK)
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|f| {
+            f.file_name().to_string_lossy().starts_with("gpu-kraw-")
+                || f.file_name().to_string_lossy().starts_with("gpu-exact-")
+        })
+        .filter_map(|f| std::fs::read_to_string(f.path()).ok())
+        .any(|s| {
+            s.lines().next().is_some_and(|l| {
+                (l.contains("\"track\":\"real-laurent\"") && l.contains("\"rank\":23,"))
+                    || l.starts_with("track=real-laurent rank=23 ")
+            })
+        })
+}
+
 fn gpu_work(oct: &OctTables, wave: usize, seconds: u64) {
     let start = Instant::now();
     let (groups, _, r23, _) = build_all_catalog(oct);
@@ -569,11 +636,13 @@ fn gpu_work(oct: &OctTables, wave: usize, seconds: u64) {
     } else {
         Vec::new()
     };
+    let split_hurwitz = (wave >= 5).then(|| nonmonomial::split_hurwitz_group(&split));
     let mut batch = 0usize;
     let path = format!("{WORK}/gpu-{wave}.jsonl");
     while start.elapsed().as_secs() < seconds {
         let seed = BASE_SEED + wave as u64 * 10_000_000 + batch as u64 * 4096;
         let mut layout = String::new();
+        let mut coeff_residuals = Vec::new();
         let mut seed_source = String::from("random");
         let (track, rank, degree, singular, starts, res, tn, gpu_s, x, coeff) = if wave == 0 {
             let ans = r23.iter().find(|a| a.group_name == "C2_N1").unwrap();
@@ -593,6 +662,7 @@ fn gpu_work(oct: &OctTables, wave: usize, seconds: u64) {
             )
         } else if wave <= 4 {
             let degree = 2 + (batch + wave) % 2;
+            let rank = if has_r23_certificate() { 22 } else { 23 };
             let s_count = [3, 4, 6, 8, 12][(batch / 2 + wave) % 5];
             let split_group = [
                 "C2_N1",
@@ -604,7 +674,7 @@ fn gpu_work(oct: &OctTables, wave: usize, seconds: u64) {
                 "V4_N1_S123",
             ];
             let name = split_group[(batch / 2 + wave) % split_group.len()];
-            let warm = if batch % 5 == 0 {
+            let warm = if batch % 5 == 0 && rank == 23 {
                 swamp_seed(degree, s_count, batch / 5 + wave, &r23, &hurwitz)
             } else {
                 None
@@ -621,10 +691,10 @@ fn gpu_work(oct: &OctTables, wave: usize, seconds: u64) {
                     })
                 });
             let r = orth
-                .and_then(|g| nonmonomial::hurwitz_nv_rank(g, 23 - s_count, oct))
+                .and_then(|g| nonmonomial::hurwitz_nv_rank(g, rank - s_count, oct))
                 .or_else(|| {
                     eq_group.and_then(|g| {
-                        crate::enumerate_partitions_for_rank(g, 23 - s_count, 1)
+                        crate::enumerate_partitions_for_rank(g, rank - s_count, 1)
                             .into_iter()
                             .next()
                     })
@@ -633,7 +703,7 @@ fn gpu_work(oct: &OctTables, wave: usize, seconds: u64) {
                 (Some(s), Some(r)) if batch % 4 != 3 && warm.is_none() => (s, r),
                 _ => (
                     Ansatz::build_unconstrained(s_count, oct),
-                    Ansatz::build_unconstrained(23 - s_count, oct),
+                    Ansatz::build_unconstrained(rank - s_count, oct),
                 ),
             };
 
@@ -665,13 +735,12 @@ fn gpu_work(oct: &OctTables, wave: usize, seconds: u64) {
                 seed,
                 initial.as_deref(),
             );
-            let res = laurent_full(degree, &s, &r, &x, oct)
-                .into_iter()
-                .fold(0., f64::max);
+            coeff_residuals = laurent_full(degree, &s, &r, &x, oct);
+            let res = coeff_residuals.iter().copied().fold(0., f64::max);
             let max = x.iter().map(|x| x.abs()).fold(0., f64::max);
             (
                 "real-laurent",
-                23,
+                rank,
                 degree,
                 s_count,
                 starts,
@@ -683,7 +752,10 @@ fn gpu_work(oct: &OctTables, wave: usize, seconds: u64) {
             )
         } else if batch % 4 == 0 {
             let rank = if wave == 5 && batch == 0 { 21 } else { 20 };
-            let ans = if (batch / 4 + wave) % 2 == 0 {
+            let ans = if rank == 21 {
+                nonmonomial::split_hurwitz_rank(split_hurwitz.as_ref().unwrap(), rank, &split)
+                    .unwrap()
+            } else if (batch / 4 + wave) % 2 == 0 {
                 let g = &split_symmetries[(batch / 4 + wave) % split_symmetries.len()];
                 crate::enumerate_partitions_for_rank(g, rank, 1)
                     .into_iter()
@@ -721,36 +793,65 @@ fn gpu_work(oct: &OctTables, wave: usize, seconds: u64) {
         } else if batch % 4 == 1 {
             let ans = Ansatz::build_unconstrained(20, &split);
             let starts = 128;
+
+            let pairs: Vec<_> = (0..21)
+                .flat_map(|i| (i + 1..21).map(move |j| (i, j)))
+                .collect();
             let initial = (0..starts)
                 .flat_map(|k| {
-                    let dropped = k % 21;
-                    zorn.chunks_exact(24)
+                    let (i, j) = pairs[(k + (batch / 4 + wave) * 113) % pairs.len()];
+                    let seed_x = if k % 2 == 0 {
+                        merged_split_seed(&zorn, i, j)
+                    } else {
+                        zorn.chunks_exact(24)
+                            .enumerate()
+                            .filter(|(i, _)| *i != k % 21)
+                            .flat_map(|(_, term)| term.iter().copied())
+                            .collect()
+                    };
+                    seed_x
+                        .into_iter()
                         .enumerate()
-                        .filter(move |(i, _)| *i != dropped)
-                        .flat_map(move |(i, t)| {
-                            t.iter().enumerate().map(move |(j, &a)| {
-                                a + 0.03 * ((seed as usize + i * 101 + j + k * 79) as f64).sin()
-                            })
-                        })
+                        .map(move |(j, a)| a + 0.03 * ((seed as usize + j + k * 79) as f64).sin())
                 })
                 .collect::<Vec<_>>();
-            let (fits, sec) = seeded(&ans, &initial, 100, 32., seed);
+            seed_source = "Zorn21-removal-or-merge".into();
+            let bound = [4., 8., 16., 32.][(batch / 4 + wave) % 4];
+            let (fits, sec) = seeded(&ans, &initial, 100, bound, seed);
             let x = fits[..ans.n_vars].to_vec();
             let (_, res, tn) = ans.full_512_metrics(&x, &split);
             ("split-zorn-descent", 20, 0, 0, starts, res, tn, sec, x, 0.)
         } else if batch % 4 == 2 {
             let a = Ansatz::build_unconstrained(20, oct);
             let empty = Ansatz::build_unconstrained(0, oct);
-            let starts = 48;
-            let initial = (0..starts)
-                .flat_map(|k| {
-                    complex_zorn_seed(&zorn, Some(k % 21))
-                        .into_iter()
-                        .enumerate()
-                        .map(move |(j, v)| v + 0.025 * ((seed as usize + j + k * 79) as f64).sin())
-                })
-                .collect::<Vec<_>>();
-            let (x, _, gpu) = laurent(-1, &a, &empty, starts, starts, 0, 85, seed, Some(&initial));
+            let starts = if (batch / 4 + wave) % 2 == 0 {
+                48
+            } else {
+                4096
+            };
+            let initial = (starts == 48).then(|| {
+                (0..starts)
+                    .flat_map(|k| {
+                        complex_zorn_seed(&zorn, Some(k % 21))
+                            .into_iter()
+                            .enumerate()
+                            .map(move |(j, v)| {
+                                v + 0.025 * ((seed as usize + j + k * 79) as f64).sin()
+                            })
+                    })
+                    .collect::<Vec<_>>()
+            });
+            let (x, _, gpu) = laurent(
+                -1,
+                &a,
+                &empty,
+                starts,
+                starts.min(48),
+                48,
+                85,
+                seed,
+                initial.as_deref(),
+            );
             let res = complex_full(&a, &x, oct);
             let max = x.iter().map(|x| x.abs()).fold(0., f64::max);
             ("complex-rank", 20, 0, 0, starts, res, 0., gpu, x, max)
@@ -759,14 +860,19 @@ fn gpu_work(oct: &OctTables, wave: usize, seconds: u64) {
             let degree = 1 + (batch / 4) % 2;
             let s_count = [3, 4, 6, 8][(batch / 4 + wave) % 4];
             let group = &split_symmetries[(batch / 4 + wave) % split_symmetries.len()];
+
+            let dyadic = split_hurwitz.as_ref().unwrap();
+            let ds = nonmonomial::split_hurwitz_rank(dyadic, s_count, &split);
+            let dr = nonmonomial::split_hurwitz_rank(dyadic, rank - s_count, &split);
             let s = crate::enumerate_partitions_for_rank(group, s_count, 1)
                 .into_iter()
                 .next();
             let r = crate::enumerate_partitions_for_rank(group, rank - s_count, 1)
                 .into_iter()
                 .next();
-            let (s, r) = match (s, r) {
-                (Some(s), Some(r)) if (batch / 4 + wave) % 2 == 0 => (s, r),
+            let (s, r) = match (ds, dr, s, r) {
+                (Some(s), Some(r), _, _) => (s, r),
+                (_, _, Some(s), Some(r)) if (batch / 4 + wave) % 2 == 0 => (s, r),
                 _ => (
                     Ansatz::build_unconstrained(s_count, &split),
                     Ansatz::build_unconstrained(rank - s_count, &split),
@@ -775,9 +881,8 @@ fn gpu_work(oct: &OctTables, wave: usize, seconds: u64) {
             layout = format!("{}|{}", s.name, r.name);
             let starts = 4096;
             let (x, _, gpu) = laurent(degree as i32, &s, &r, starts, 24, 50, 60, seed, None);
-            let res = laurent_full(degree, &s, &r, &x, &split)
-                .into_iter()
-                .fold(0., f64::max);
+            coeff_residuals = laurent_full(degree, &s, &r, &x, &split);
+            let res = coeff_residuals.iter().copied().fold(0., f64::max);
             let max = x.iter().map(|x| x.abs()).fold(0., f64::max);
             (
                 "split-laurent",
@@ -793,7 +898,7 @@ fn gpu_work(oct: &OctTables, wave: usize, seconds: u64) {
             )
         };
         let row = format!(
-            "{{\"track\":\"{track}\",\"batch\":{batch},\"layout\":\"{layout}\",\"seed_source\":\"{seed_source}\",\"rank\":{rank},\"degree\":{degree},\"singular\":{singular},\"seed\":{seed},\"starts\":{starts},\"res_linf\":{res:.9e},\"tn\":{tn:.8},\"max_coeff\":{coeff:.8},\"gpu_seconds\":{gpu_s:.6}}}"
+            "{{\"track\":\"{track}\",\"batch\":{batch},\"layout\":\"{layout}\",\"seed_source\":\"{seed_source}\",\"rank\":{rank},\"degree\":{degree},\"singular\":{singular},\"seed\":{seed},\"starts\":{starts},\"res_linf\":{res:.9e},\"tn\":{tn:.8},\"max_coeff\":{coeff:.8},\"coeff_res_linf\":{coeff_residuals:?},\"gpu_seconds\":{gpu_s:.6}}}"
         );
         append(&path, &row);
         if res < 1e-11 && x.iter().all(|v| v.is_finite() && v.abs() < 20.) {

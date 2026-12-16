@@ -1,5 +1,31 @@
 # Final octonion border rank and arithmetic campaign
 
-Phase 0 is complete. The [calibration and autopsy](phase0.md) record eight R23 warm paths, the seeded split rank-21 and degree-2/3 Laurent controls, and the measured simultaneous smoke test. Numbered waves are pending at this checkpoint.
+        The [phase 0 report](phase0.md) contains the eight swamp autopsies and the split and Laurent controls.         The [protocol](protocol.json) and [reproduction guide](reproduce.md) describe the two lanes.         Candidate bounds apply to the explored configurations. Exact asymptotic pole orders,         global curve topology, and untested field heights remain open.
 
-[Protocol](protocol.json) · [Reproduction](reproduce.md)
+        ## Concurrent utilization
+
+        | Wave | Wall h | GPU utilization | Busy GPU h | CPU side effective cores | Host CPU utilization | GPU starts |
+        |---:|---:|---:|---:|---:|---:|---:|
+| 1 | 1.1023 | 99.95% | 1.1018 | 13.996 | 87.89% | 16448 |
+
+Completed **1 waves**, with **1.102 h wall**, **1.102 busy GPU h**, and **15.429 summed CPU side-lane h**. Colab use was zero.
+
+## GPU search
+
+| Wave | Target | Rank | Degree | Batches | Starts | Best full residual | Bounded numerical hits |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 1 | real-laurent | 23 | 2 | 2 | 8192 | 4.803994e-1 | 0 |
+| 1 | real-laurent | 23 | 3 | 3 | 8256 | 6.249644e-1 | 0 |
+
+## CPU continuation and arithmetic
+
+| Wave | Chart | Segments | Continued | Steps | 512-bit slices | Rational crossings | Exact snap attempts | Max term norm |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | C4_M1_P2 | 7747 | 5404 | 1486919 | 61966 | 286646 | 1486919 | 11.40388 |
+| 1 | V4_M1_S123 | 38251 | 22036 | 7285053 | 303453 | 1524525 | 7285053 | 12.36111 |
+
+## Candidate verification
+
+- Wave 1 processed 0 bounded GPU candidates, with 0 full-system confirmations and 0 exact CPU reconstructions.
+
+The [results directory](results/) retains the compact GPU batch records and the eight largest term-norm trajectories per chart and wave. The full CPU trajectory logs remain in the local scratch directory. The M77 continuation checks selected implicit charts with overlapping restarts. A finite arc atlas does not provide global connectedness or genus. Follow-up claims require proof on the full polynomial system.

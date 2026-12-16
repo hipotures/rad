@@ -1,5 +1,9 @@
 {
-  "base_commits": ["6669d7313", "1ae74ddb7", "23d30b5da"],
+  "base_commits": [
+    "6669d7313",
+    "1ae74ddb7",
+    "23d30b5da"
+  ],
   "seed_start": 320000,
   "gpu": {
     "device": "NVIDIA GeForce RTX 4090",
@@ -37,5 +41,10 @@
       "rows": 8
     },
     "m82_seed": "../20261202T0830Z-octonion-r24-real-cert/results/oct_r24_s3_krawczyk.cert.txt"
-  }
+  },
+  "solver_revisions": {
+    "wave_1": "Phase 0 release, dense FP32 and FP64 LM",
+    "wave_2_onward": "diagonal Gauss–Newton coarse screening at degree at least 2 and width at least 250, with dense FP64 LM polish; exact dyadic Hurwitz projector basis"
+  },
+  "shell_runner": "code/oct_r23_spin8/final-waves.sh"
 }

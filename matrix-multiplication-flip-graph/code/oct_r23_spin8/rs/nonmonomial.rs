@@ -344,8 +344,15 @@ fn build_orth_ansatz(
     name: String,
     grp: &NonMonomialGroup,
     n_free: usize,
-    fixed_specs: &[(usize, [f64; 3])], // (count, signs)
+    fixed_specs: &[(usize, [f64; 3])],
     oct: &OctTables,
+) -> Option<Ansatz> {
+    build_orth_ansatz_with_basis(name,grp,n_free,fixed_specs,oct,involution_eigenspace)
+}
+
+fn build_orth_ansatz_with_basis(
+    name: String, grp: &NonMonomialGroup, n_free: usize, fixed_specs: &[(usize,[f64;3])],
+    oct: &OctTables, basis: fn(&Mat8,f64)->Vec<[f64;8]>,
 ) -> Option<Ansatz> {
     let mut terms = Vec::new();
     let mut var_off = 0usize;
@@ -371,9 +378,9 @@ fn build_orth_ansatz(
         let inv = &grp.elems[1];
         assert_eq!(inv.mp, [0, 1, 2], "involution fixed_specs require mode-preserving involution");
         for &(cnt, signs) in fixed_specs {
-            let b0 = involution_eigenspace(&inv.m[0], signs[0]);
-            let b1 = involution_eigenspace(&inv.m[1], signs[1]);
-            let b2 = involution_eigenspace(&inv.m[2], signs[2]);
+            let b0 = basis(&inv.m[0], signs[0]);
+            let b1 = basis(&inv.m[1], signs[1]);
+            let b2 = basis(&inv.m[2], signs[2]);
             if b0.is_empty() || b1.is_empty() || b2.is_empty() {
                 return None;
             }
@@ -645,5 +652,54 @@ pub fn build_nonmonomial_catalog(oct: &OctTables) -> (Vec<NonMonomialGroup>, Vec
 pub(crate) fn hurwitz_nv_rank(group: &NonMonomialGroup, rank: usize, oct: &OctTables) -> Option<Ansatz> {
     assert_eq!(group.name, "HURW_C2_NV");
     let fixed = if rank % 2 == 0 { Vec::new() } else { vec![(1,[1.0,1.0,1.0])] };
-    build_orth_ansatz(format!("HURW_C2_NV_R{rank}_laurent"), group, rank/2, &fixed, oct)
+    build_orth_ansatz_with_basis(format!("HURW_C2_NV_R{rank}_laurent"), group, rank/2, &fixed, oct, rational_involution_basis)
+}
+
+
+fn rational_involution_basis(mat: &Mat8, sign:f64) -> Vec<[f64;8]> {
+    let mut basis=Vec::new();
+    let mut orthonormal:Vec<[f64;8]>=Vec::new();
+    for j in 0..8 {
+        let v=std::array::from_fn(|i| f64::from(i==j) + sign*mat[i][j]);
+        let mut u=v;
+        for b in &orthonormal {
+            let dot=u.iter().zip(b).map(|(x,y)|x*y).sum::<f64>();
+            for i in 0..8 {u[i]-=dot*b[i];}
+        }
+        let norm=u.iter().map(|x|x*x).sum::<f64>().sqrt();
+        if norm>1e-8 {
+            orthonormal.push(u.map(|x|x/norm));
+            basis.push(v);
+        }
+    }
+    basis
+}
+
+/// Dyadic order-three split-octonion isotopy. The signs in the split norm
+/// are checked for every pair of columns of each of the three factor maps.
+pub(crate) fn split_hurwitz_group(oct: &OctTables) -> NonMonomialGroup {
+    let generator=moufang_orth([-0.5,0.5,0.5,0.5,0.,0.,0.,0.],oct);
+    let elems=close_orth_group(&[generator],6).unwrap();
+    assert_eq!(elems.len(),3);
+    for g in &elems {
+        assert_eq!(g.verify_t_invariance(oct),0.0);
+        for mode in &g.m {
+            for i in 0..8 {for j in 0..8 {
+                let gram=(0..8).map(|k|if k<4 {mode[k][i]*mode[k][j]} else {-mode[k][i]*mode[k][j]}).sum::<f64>();
+                let rhs=if i!=j {0.0} else if i<4 {1.0} else {-1.0};
+                assert_eq!(gram,rhs);
+                assert_eq!(mode[i][j]*256.,(mode[i][j]*256.).round());
+            }}
+        }
+    }
+    let active_eqs=compute_pivot_active_eqs(&elems,oct);
+    NonMonomialGroup {
+        name:"SPLIT_HURW_C3".into(), desc:"Split norm-preserving dyadic Moufang isotopy".into(),
+        order:elems.len(), elems, active_eqs,
+    }
+}
+
+pub(crate) fn split_hurwitz_rank(group:&NonMonomialGroup,rank:usize,oct:&OctTables)->Option<Ansatz> {
+    if rank%group.order!=0 {return None;}
+    build_orth_ansatz(format!("SPLIT_HURW_C3_R{rank}_free"),group,rank/group.order,&[],oct)
 }

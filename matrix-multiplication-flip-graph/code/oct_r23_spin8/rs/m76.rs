@@ -281,7 +281,7 @@ pub(crate) fn polish_square(ans: &Ansatz, mut x_fp: Vec<Fp>, piv_rows: Vec<usize
                 a_sq[i][j] = j_full[ri][cj];
             }
         }
-        let dx = solve_linear_fp(a_sq, rhs).expect("singular square Jacobian during Fp Newton");
+        let Some(dx) = solve_linear_fp(a_sq, rhs) else { break };
         let mut max_dx = Fp::ZERO;
         for (j, &cj) in piv_cols.iter().enumerate() {
             x_fp[cj] += dx[j];

@@ -266,6 +266,10 @@ pub fn inspect(
         if name.is_empty() || name.starts_with("UNCONSTRAINED_") {
             return Ansatz::build_unconstrained(size, target);
         }
+        if name.starts_with("SPLIT_HURW_C3_") {
+            let group = crate::nonmonomial::split_hurwitz_group(target);
+            return crate::nonmonomial::split_hurwitz_rank(&group, size, target).unwrap();
+        }
         if name.starts_with("HURW_C2_NV_") {
             let (groups, _, _) = crate::nonmonomial::build_nonmonomial_catalog(target);
             let group = groups.iter().find(|g| g.name == "HURW_C2_NV").unwrap();
@@ -309,15 +313,19 @@ pub fn inspect(
     if residual < -120. {
         if let Some((k, radius, rows, cols, center, inverse)) = certify(&system, &polished) {
             contraction = Some(k as f64 * 2f64.powi(-56));
-            std::fs::write(format!("work/oct-4090/oct-final/gpu-kraw-{wave}-{index}.txt"),format!("{line}\nk56={k} radius56={radius}\nrows={rows:?}\ncols={cols:?}\ncenter28={center:?}\ninverse20={inverse:?}\n")).unwrap();
+            write_verified(
+                &format!("work/oct-4090/oct-final/gpu-kraw-{wave}-{index}.txt"),
+                format!(
+                    "{line}\nk56={k} radius56={radius}\nrows={rows:?}\ncols={cols:?}\ncenter28={center:?}\ninverse20={inverse:?}\n"
+                ),
+            );
         }
     }
     if let Some((x, q)) = exact {
-        std::fs::write(
-            format!("work/oct-4090/oct-final/gpu-exact-{wave}-{index}.txt"),
+        write_verified(
+            &format!("work/oct-4090/oct-final/gpu-exact-{wave}-{index}.txt"),
             format!("track={track} rank={rank} degree={degree} denominator={q}\n{x:?}\n"),
-        )
-        .unwrap();
+        );
     }
     let k = contraction.map_or("null".into(), |x| format!("{x:.9e}"));
     format!(
@@ -339,22 +347,9 @@ fn certify(
     Vec<i128>,
     Vec<Vec<i128>>,
 )> {
-    use std::collections::BTreeSet;
     let (rows, cols) = system.f64_pivots(&x.iter().map(|v| v.to_f64()).collect::<Vec<_>>());
-    let equations: BTreeSet<_> = rows
-        .iter()
-        .map(|&i| (&system.polys[i], system.rhs[i]))
-        .collect();
-    for (p, &y) in system.polys.iter().zip(&system.rhs) {
-        if p.is_empty() && y == 0 {
-            continue;
-        }
-        if !equations.contains(&(p, y)) {
-            let negative = p.iter().map(|&(i, c)| (i, -c)).collect();
-            if !equations.contains(&(&negative, -y)) {
-                return None;
-            }
-        }
+    if !full_row_span(system, &rows)? {
+        return None;
     }
     let n = rows.len();
     let center: Vec<_> = x.iter().map(|v| v.shl(28).round_i128()).collect();
@@ -457,4 +452,128 @@ fn certify(
         return None;
     }
     Some((k, radius, rows, cols, center, inverse))
+}
+
+pub fn self_check(oct: &OctTables) {
+    // All coefficients are dyadic. This also exercises the retained powers
+    // above the third power of a nonconstant factor.
+    let (split, zorn) = crate::final_campaign::split_control();
+    let group = crate::nonmonomial::split_hurwitz_group(&split);
+    assert!(crate::nonmonomial::split_hurwitz_rank(&group, 21, &split).is_some());
+    let singular = Ansatz::build_unconstrained(2, &split);
+    let regular = Ansatz::build_unconstrained(21, &split);
+    for degree in 1..=3 {
+        let n = (degree + 1) * singular.n_vars;
+        let mut x = vec![0.0; n];
+        for p in 0..=degree {
+            for m in 0..3 {
+                let v = 1.0 / (1 << p) as f64;
+                x[p * singular.n_vars + 8 * m + (m + p) % 8] = v;
+                x[p * singular.n_vars + 24 + 8 * m + (m + p) % 8] = if m == 0 { -v } else { v };
+            }
+        }
+        x.extend(&zorn);
+        let system = System::build(&split, &singular, &regular, degree, false);
+        let integers: Vec<_> = x
+            .iter()
+            .map(|&v| {
+                let scaled = v * 1024.0;
+                assert_eq!(scaled, scaled.round());
+                scaled as i128
+            })
+            .collect();
+        assert!(system.exact(&integers, 1024));
+        let mut wrong = integers;
+        wrong[0] += 1;
+        assert!(!system.exact(&wrong, 1024));
+    }
+    let complex = crate::final_campaign::complex_zorn_seed(&zorn, None);
+    let regular = Ansatz::build_unconstrained(0, oct);
+    let singular = Ansatz::build_unconstrained(21, oct);
+    let system = System::build(oct, &singular, &regular, 1, true);
+    let ints: Vec<_> = complex.iter().map(|&v| (1024. * v) as i128).collect();
+    assert!(system.exact(&ints, 1024));
+
+    let mut system = System {
+        polys: vec![vec![([0, 0, 0], 1 << 24)], vec![([0, 0, 0], -(1 << 24))]],
+        rhs: vec![1, -1],
+    };
+    let sol = system.polish(&[1. + 1e-10]);
+    assert!(sol.2 < -145.);
+    assert!(certify(&system, &sol.0).is_some());
+    system.rhs[1] = -2;
+    assert!(certify(&system, &sol.0).is_none());
+    println!(
+        "Passed exact split Laurent degrees 1–3, complex rank-21 tensor, cubic contraction, and incomplete-row rejection"
+    );
+}
+
+/// Check rational row span via primitive integer elimination. The constant
+/// term participates in elimination, so coverage is an identity of residual
+/// polynomials and holds independently of the polished point.
+fn full_row_span(system: &System, selected: &[usize]) -> Option<bool> {
+    type Row = BTreeMap<[usize; 3], i128>;
+    fn gcd(mut a: u128, mut b: u128) -> u128 {
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        a
+    }
+    fn reduce(mut row: Row, basis: &BTreeMap<[usize; 3], Row>) -> Option<Row> {
+        while let Some((&pivot, &a)) = row.first_key_value() {
+            let Some(other) = basis.get(&pivot) else {
+                break;
+            };
+            let b = other[&pivot];
+            let common = i128::try_from(gcd(a.unsigned_abs(), b.unsigned_abs())).ok()?;
+            let (a, b) = (a / common, b / common);
+            for x in row.values_mut() {
+                *x = x.checked_mul(b)?;
+            }
+            for (&key, &x) in other {
+                let v = row.entry(key).or_default();
+                *v = v.checked_sub(x.checked_mul(a)?)?;
+            }
+            row.retain(|_, v| *v != 0);
+            let d = row
+                .values()
+                .map(|x| x.unsigned_abs())
+                .reduce(gcd)
+                .unwrap_or(1);
+            let d = i128::try_from(d).ok()?;
+            for v in row.values_mut() {
+                *v /= d;
+            }
+        }
+        Some(row)
+    }
+    let make = |i: usize| {
+        let mut row: Row = system.polys[i]
+            .iter()
+            .map(|&(v, c)| (v, i128::from(c)))
+            .collect();
+        if system.rhs[i] != 0 {
+            row.insert([usize::MAX; 3], -system.rhs[i] * (1 << 24));
+        }
+        row
+    };
+    let mut basis = BTreeMap::new();
+    for &i in selected {
+        let row = reduce(make(i), &basis)?;
+        if let Some((&p, _)) = row.first_key_value() {
+            basis.insert(p, row);
+        }
+    }
+    for i in 0..system.polys.len() {
+        if !reduce(make(i), &basis)?.is_empty() {
+            return Some(false);
+        }
+    }
+    Some(true)
+}
+
+pub(crate) fn write_verified(path: &str, text: String) {
+    let temporary = format!("{path}.tmp");
+    std::fs::write(&temporary, text).unwrap();
+    std::fs::rename(temporary, path).unwrap();
 }

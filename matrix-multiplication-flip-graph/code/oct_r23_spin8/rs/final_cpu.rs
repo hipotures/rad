@@ -370,7 +370,8 @@ fn trace(
     let col = fixed[which % fixed.len()];
     let other = fixed[(which / fixed.len() + which + 1) % fixed.len()];
     let sign = if id % 2 == 0 { 1. } else { -1. };
-    let mut step = 0.004 * sign;
+    let phase = (320_000.0 + (wave * 1_000_003 + id * 83) as f64).sin();
+    let mut step = (0.004 + 0.0015 * phase) * sign;
     let mut done = 0;
     let mut high = 0;
     let mut mod3 = usize::MAX;
@@ -383,7 +384,11 @@ fn trace(
     let mut path = Vec::new();
     let mut exact = None;
     for iter in 0..192 {
-        if Instant::now() >= deadline {
+        if Instant::now() >= deadline
+            || (iter % 8 == 0
+                && std::path::Path::new(&format!("work/oct-4090/oct-final/stop-cpu-{wave}"))
+                    .exists())
+        {
             break;
         }
         let old = x.clone();
@@ -438,7 +443,7 @@ fn trace(
         };
         x = next;
         done += 1;
-        step = sign * (step.abs() * 1.04).min(0.055);
+        step = sign * (step.abs() * (1.04 + 0.008 * phase)).min(0.055 + 0.008 * phase);
         let (_, res, tn) = a.full_512_metrics(&x, oct);
         if res > 2e-10 || tn > 64. {
             break;
@@ -450,7 +455,11 @@ fn trace(
             weight_span[1] = weight_span[1].max(inv[0]);
             path.push((x[col], inv, tn));
         }
-        let q = [2, 4, 8, 16, 6, 12, 24, 36, 5, 10, 20, 60][(iter + id) % 12];
+        let q = if (iter + id + wave) % 7 == 0 {
+            (2 + (iter * 53 + id * 71 + wave * 233) % 1007) as i128
+        } else {
+            [2, 4, 8, 16, 6, 12, 24, 36, 5, 10, 20, 60][(iter + id + wave) % 12]
+        };
         let mut test = x.clone();
         if wave < 5 {
             let crossing = (x[col] * q as f64).round() / q as f64;
@@ -509,7 +518,7 @@ fn trace(
             "scheme={} field_d={d} denominator={q} orbit={id} wave={wave}\n{f:?}\n",
             a.name
         );
-        std::fs::write(format!("{dir}/exact-{wave}-{id}.txt"), record).unwrap();
+        crate::final_hits::write_verified(&format!("{dir}/exact-{wave}-{id}.txt"), record);
     }
     let displacement = x
         .iter()

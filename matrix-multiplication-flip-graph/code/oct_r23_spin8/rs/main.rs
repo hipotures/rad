@@ -11,6 +11,8 @@ mod final_campaign;
 mod final_cpu;
 #[cfg(feature = "gpu")]
 mod final_hits;
+#[cfg(feature = "gpu")]
+mod final_report;
 mod m76;
 mod m76_all;
 mod mp;

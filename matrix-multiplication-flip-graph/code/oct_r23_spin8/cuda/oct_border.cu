@@ -36,6 +36,7 @@ struct BorderEqEntry {
 struct BorderSpec {
     int degree;
     bool complex;
+    bool soft_box;
     int s_terms;
     int r_terms;
     int n_vars0;   // vars for x0 (and x1 has the same count n_vars0)
@@ -193,6 +194,12 @@ __device__ T b_compute_obj(
     if (reg_l2 > (T)0) {
         for (int i = tid; i < spec.n_vars; i += B_BLOCK) local += reg_l2 * x[i] * x[i];
     }
+    if (spec.soft_box) {
+        for (int i = tid; i < spec.n_vars; i += B_BLOCK) {
+            T excess = fmax((T)0, fabs(x[i]) - (T)5.75);
+            local += (T)0.001 * excess * excess;
+        }
+    }
     reduction[tid] = local;
     __syncthreads();
     for (int stride = B_BLOCK / 2; stride > 0; stride >>= 1) {
@@ -204,6 +211,46 @@ __device__ T b_compute_obj(
     return objective;
 }
 
+
+template <typename T>
+__device__ void b_fill_jacobian(
+    const BorderSpec& spec, const T* singular, const T* regular,
+    T* J, T* r, int tid
+) {
+    int width = spec.n_vars;
+    int rows = (spec.degree + 1) * spec.n_eqs;
+    for (int i = tid; i < width * rows; i += B_BLOCK) J[i] = (T)0;
+    __syncthreads();
+    for (int i = tid; i < rows; i += B_BLOCK) {
+        r[i] = b_equation<T, true>(spec, singular, regular, i, J + i * width);
+    }
+    __syncthreads();
+}
+
+template <typename T>
+__device__ void b_diagonal_direction(
+    const BorderSpec& spec, const T* singular, const T* regular, const T* x,
+    T reg_l2, T* J, T* r, T* direction, int tid
+) {
+    b_fill_jacobian(spec, singular, regular, J, r, tid);
+    int width = spec.n_vars;
+    int rows = (spec.degree + 1) * spec.n_eqs;
+    for (int i = tid; i < width; i += B_BLOCK) {
+        T g = reg_l2 * x[i], diag = reg_l2 + (T)1e-4;
+        for (int k = 0; k < rows; ++k) {
+            T v = J[k * width + i];
+            g += v * r[k];
+            diag += v * v;
+        }
+        if (spec.soft_box && fabs(x[i]) > (T)5.75) {
+            g += (T)0.001 * (x[i] - copysign((T)5.75, x[i]));
+            diag += (T)0.001;
+        }
+        direction[i] = -g / diag;
+    }
+    __syncthreads();
+}
+
 template <typename T>
 __device__ void b_build_normal_eqs(
     const BorderSpec& spec, const T* singular, const T* regular, const T* x,
@@ -211,18 +258,16 @@ __device__ void b_build_normal_eqs(
 ) {
     int N = spec.n_vars;
     int M2 = (spec.degree + 1) * spec.n_eqs;
-    for (int idx = tid; idx < M2 * N; idx += B_BLOCK) J[idx] = (T)0;
-    __syncthreads();
-    for (int i = tid; i < M2; i += B_BLOCK) {
-        r[i] = b_equation<T, true>(spec, singular, regular, i, J + i * N);
-    }
-    __syncthreads();
+    b_fill_jacobian(spec, singular, regular, J, r, tid);
 
     // g = J^T r + reg_l2 * x
     for (int i = tid; i < N; i += B_BLOCK) {
         T acc = (reg_l2 > (T)0) ? (reg_l2 * x[i]) : (T)0;
         for (int ei = 0; ei < M2; ++ei) {
             acc += J[ei * N + i] * r[ei];
+        }
+        if (spec.soft_box && fabs(x[i]) > (T)5.75) {
+            acc += (T)0.001 * (x[i] - copysign((T)5.75, x[i]));
         }
         g[i] = acc;
     }
@@ -239,6 +284,7 @@ __device__ void b_build_normal_eqs(
             acc += J[ei * N + i] * J[ei * N + j];
         }
         if (i == j && reg_l2 > (T)0) acc += reg_l2;
+        if (i == j && spec.soft_box && fabs(x[i]) > (T)5.75) acc += (T)0.001;
         H[i * N + j] = acc;
         H[j * N + i] = acc;
     }
@@ -348,8 +394,9 @@ __global__ void border_lm_kernel(
     T* x = all_x + (size_t)bid * N;
     T* J = all_J + (size_t)bid * M2 * N;
     T* r = all_r + (size_t)bid * M2;
-    T* H = all_H + (size_t)bid * N * N;
-    T* L = all_L + (size_t)bid * N * N;
+    bool diagonal = all_H == nullptr;
+    T* H = diagonal ? nullptr : all_H + (size_t)bid * N * N;
+    T* L = diagonal ? nullptr : all_L + (size_t)bid * N * N;
     T* g = all_g + (size_t)bid * N;
     T* dx = all_dx + (size_t)bid * N;
     T* xtry = all_xtry + (size_t)bid * N;
@@ -374,9 +421,37 @@ __global__ void border_lm_kernel(
     b_eval_all(spec, x, s_fac, s_facr, tid);
     T cur_obj = b_compute_obj(spec, s_fac, s_facr, x, reg_l2, tid, s_red);
     T lambda = (T)1e-1;
+    T step_scale = (T)0.15;
 
     for (int it = 0; it < n_iters; ++it) {
         if (cur_obj < (T)1e-29) break;
+
+        if (diagonal) {
+            b_diagonal_direction(spec, s_fac, s_facr, x, reg_l2, J, r, dx, tid);
+            bool accepted = false;
+            for (int retry = 0; retry < 10; ++retry) {
+                for (int i = tid; i < N; i += B_BLOCK) {
+                    xtry[i] = fmin(box_bound, fmax(-box_bound, x[i] + step_scale * dx[i]));
+                }
+                __syncthreads();
+                b_eval_all(spec, xtry, s_fac, s_facr, tid);
+                T obj = b_compute_obj(spec, s_fac, s_facr, xtry, reg_l2, tid, s_red);
+                if (obj < cur_obj) {
+                    for (int i = tid; i < N; i += B_BLOCK) x[i] = xtry[i];
+                    __syncthreads();
+                    cur_obj = obj;
+                    step_scale = fmin((T)0.8, (T)1.3 * step_scale);
+                    accepted = true;
+                    break;
+                }
+                step_scale *= (T)0.5;
+            }
+            if (!accepted) {
+                b_eval_all(spec, x, s_fac, s_facr, tid);
+                break;
+            }
+            continue;
+        }
         b_build_normal_eqs(spec, s_fac, s_facr, x, reg_l2, J, r, H, g, tid);
 
         bool accepted = false;
@@ -414,6 +489,7 @@ __global__ void border_lm_kernel(
         }
     }
 
+    spec.soft_box = false;
     T pure = b_compute_obj(spec, s_fac, s_facr, x, (T)0, tid, s_red);
     if (tid == 0) out_res_l2[bid] = sqrt((double)pure);
 }
@@ -460,6 +536,7 @@ extern "C" int oct_gpu_border_batch(
     BorderSpec spec{};
     spec.degree = degree;
     spec.complex = complex;
+    spec.soft_box = !complex && degree > 1;
     spec.s_terms = s_terms;
     spec.r_terms = r_terms;
     spec.n_vars0 = n_vars0;
@@ -487,8 +564,9 @@ extern "C" int oct_gpu_border_batch(
     }
 
     // Stage 1 (FP32) chunked to stay well inside 24 GB VRAM
+    bool diagonal = !initial && (complex || degree > 1) && N >= 250;
     int max_chunk = initial ? 1 : std::min(n_starts, 2048);
-    size_t per_start_f32 = (size_t)(M2 * N + 2 * N * N + 4 * N + M2) * sizeof(float);
+    size_t per_start_f32 = (size_t)(M2 * N + (diagonal ? 0 : 2 * N * N) + 4 * N + M2) * sizeof(float);
     while (max_chunk > 128 && (size_t)max_chunk * per_start_f32 > (size_t)12ULL * 1024 * 1024 * 1024) {
         max_chunk /= 2;
     }
@@ -498,8 +576,11 @@ extern "C" int oct_gpu_border_batch(
     CUDA_CHECK_B(cudaMalloc(&d_x, (size_t)max_chunk * N * sizeof(float)));
     CUDA_CHECK_B(cudaMalloc(&d_J, (size_t)max_chunk * M2 * N * sizeof(float)));
     CUDA_CHECK_B(cudaMalloc(&d_r, (size_t)max_chunk * M2 * sizeof(float)));
-    CUDA_CHECK_B(cudaMalloc(&d_H, (size_t)max_chunk * N * N * sizeof(float)));
-    CUDA_CHECK_B(cudaMalloc(&d_L, (size_t)max_chunk * N * N * sizeof(float)));
+    d_H = d_L = nullptr;
+    if (!diagonal) {
+        CUDA_CHECK_B(cudaMalloc(&d_H, (size_t)max_chunk * N * N * sizeof(float)));
+        CUDA_CHECK_B(cudaMalloc(&d_L, (size_t)max_chunk * N * N * sizeof(float)));
+    }
     CUDA_CHECK_B(cudaMalloc(&d_g, (size_t)max_chunk * N * sizeof(float)));
     CUDA_CHECK_B(cudaMalloc(&d_dx, (size_t)max_chunk * N * sizeof(float)));
     CUDA_CHECK_B(cudaMalloc(&d_xtry, (size_t)max_chunk * N * sizeof(float)));
