@@ -1,0 +1,7 @@
+# rad-agent-runtime managed v1
+[Unit]
+Description=RaD autonomous experiment watchdog
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/rad-agent tick
+TimeoutStartSec=90

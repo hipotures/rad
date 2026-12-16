@@ -12,6 +12,10 @@ Agents working here are research executors. They are given a concrete goal and a
 
 The surrounding ChatGPT project is used for discussion, synthesis, interpretation, and deciding the next research direction. This repository is where those directions are executed and made durable.
 
+## Autonomous Compute and Agent Quota Protection
+
+For explicitly authorized unattended research, use the shared [autonomous compute skill](tools/agent-runtime/skills/rad-autonomous-compute/SKILL.md) and reviewed local runtime when available. Delegate sustained computation, routine telemetry, progress checks, and checkpoint publication to deterministic local software. Verify launch once, then end the active LLM turn. Never hold a turn open to sleep, poll, or stream healthy hardware telemetry. A campaign can continue while its agent is idle. Instructions to continue for hours or never stall apply to the computational workload, not continuous LLM activity. Resume for actionable events and scientific decisions, not empty inboxes or routine health checks. Preserve explicit user authorization, host limits, and existing scientific verification and Git ownership rules.
+
 ## Language
 
 Communication with the user may be in Polish or another language, but all repository artifacts created or modified by agents must be written in English unless the current goal explicitly requires a different language.
