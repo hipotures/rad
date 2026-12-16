@@ -1,6 +1,6 @@
 # Agent 2 (agent-4090)
 
-Completed and verified the dual-lane gate for wave 5 of 8.
+Completed and verified the dual-lane gate for wave 6 of 8.
 
 The campaign report contains the measured utilization and scientific results.
 
