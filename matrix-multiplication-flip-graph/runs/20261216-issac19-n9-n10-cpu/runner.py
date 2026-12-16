@@ -31,8 +31,10 @@ SEARCH_COUNTERS = {
     "rank": "Best verified characteristic-zero rank",
     "flips": "CPU flips across completed walks in this wave",
     "lift_tested": "Completed lift tests in this wave",
+    "lift_ok": "Successful lift tests in this wave",
+    "saved": "Starting rank minus best search rank",
 }
-WALK_RANK = re.compile(r"\[\s*\d+(?:\.\d+)?s\] thread \d+: rank (\d+)")
+WALK_RANK = re.compile(r"\[\s*(\d+(?:\.\d+)?)s\] thread \d+: rank (\d+)")
 
 
 def run(*args, **kwargs):
@@ -58,6 +60,7 @@ def sync_dir(path):
 class Telemetry:
     def __init__(self, spool, validator, prefix, total):
         self.validator = validator
+        self.total = total
         self.id = f"{prefix}-{uuid.uuid4()}"
         self.path = spool / self.id
         self.pending = self.path / "pending"
@@ -69,12 +72,20 @@ class Telemetry:
         sync_dir(spool)
         self.definition = definitions / "00000001.json"
         dims = [{"id": "time", "type": "time", "domain": "temporal"}]
-        for field, label in (("format", "Tensor format"), ("ring", "Search ring")):
+        for field, label in (("format", "Tensor format"), ("ring", "Search ring"),
+                             ("phase", "Search phase"), ("screen_outcome", "Rational screen outcome")):
             dims.append({"id": field, "type": "string", "domain": "categorical",
                          "label": label, "nullable": True})
         for field, label in SEARCH_COUNTERS.items():
             dims.append({"id": field, "type": "integer", "domain": "discrete",
                          "label": label, "min": 0, "nullable": True})
+        for field, label, unit in (("flips_per_s", "Flip rate in last completed walk", "flips/s"),
+                                   ("since_improve_s", "Time since last rank improvement", "s")):
+            dims.append({"id": field, "type": "number", "domain": "continuous",
+                         "label": label, "unit": unit, "min": 0, "nullable": True})
+        for field, label in (("targets_done", "Targets completed"), ("targets_total", "Targets planned")):
+            dims.append({"id": field, "type": "integer", "domain": "discrete",
+                         "label": label, "min": 0, "max": total})
         widgets = []
         for field, title in (("wave", "Wave"), ("waves_done", "Completed waves")):
             dims.append({"id": field, "type": "integer", "domain": "discrete", "min": 0, "max": total})
@@ -94,17 +105,31 @@ class Telemetry:
         self.publish(self.definition, definition)
         self.wave = self.done = 0
         self.next = 0
-        self.metrics = dict.fromkeys(("format", "ring", *SEARCH_COUNTERS))
+        self.metrics = dict.fromkeys(("format", "ring", "phase", "screen_outcome",
+                                      "flips_per_s", *SEARCH_COUNTERS))
+        self.last_improvement = None
 
     def begin_wave(self, wave, format_name, field):
         rank = next(int(line.removeprefix("# rank=")) for line in field.read_text().splitlines()
                     if line.startswith("# rank="))
         self.wave = wave
+        self.last_improvement = time.monotonic()
         self.metrics.update(format=format_name, ring="F2", start_rank=rank, best_rank=rank,
-                            rank=None, flips=None, lift_tested=0)
+                            rank=None, flips=None, flips_per_s=None, lift_tested=0, lift_ok=0,
+                            phase="rational_screen", screen_outcome="running", saved=0)
 
-    def search_rank(self, rank):
-        self.metrics["best_rank"] = min(self.metrics["best_rank"], rank)
+    def search_rank(self, rank, improved_at):
+        if rank < self.metrics["best_rank"]:
+            self.metrics["best_rank"] = rank
+            self.metrics["saved"] = self.metrics["start_rank"] - rank
+            self.last_improvement = max(self.last_improvement, improved_at)
+
+    def exact_rank(self, rank):
+        current = self.metrics["rank"]
+        if current is None or rank < current:
+            self.metrics["rank"] = rank
+            if current is not None:
+                self.last_improvement = time.monotonic()
 
     def publish(self, target, payload, *dependencies):
         data = (json.dumps(payload, separators=(",", ":"), allow_nan=False) + "\n").encode()
@@ -131,8 +156,14 @@ class Telemetry:
         payload = {
             "protocol_version": 1, "experiment_id": self.id, "measurement_id": identifier,
             "definition_version": 1, "observed_at": timestamp, "status": status,
-            "datasets": {"progress": [{"time": timestamp, **self.metrics,
-                                      "wave": self.wave, "waves_done": self.done}]},
+            "datasets": {"progress": [{
+                "time": timestamp, **self.metrics, "wave": self.wave, "waves_done": self.done,
+                "targets_done": self.done, "targets_total": self.total,
+                "since_improve_s": (
+                    None if self.last_improvement is None
+                    else round(max(0, time.monotonic() - self.last_improvement), 3)
+                ),
+            }]},
         }
         self.publish(self.pending / f"{identifier}.json", payload, self.definition)
         self.next = time.monotonic() + PERIOD
@@ -176,7 +207,7 @@ class Telemetry:
                 read_observations()
 
 
-def exact_check(fmm, op, n, file, deadline=None):
+def exact_check(fmm, op, n, file, deadline=None, *, receipt=None):
     def budget():
         remaining = 60 if deadline is None else min(60, deadline - time.monotonic())
         if remaining <= 0:
@@ -187,6 +218,10 @@ def exact_check(fmm, op, n, file, deadline=None):
     python = capture(sys.executable, TOPIC / "catalog/verify.py", op, str(n), file, timeout=budget())
     if "mismatches=0" not in rust or "mismatches=0" not in python:
         raise ValueError(f"{rust}\n{python}")
+    if receipt is not None:
+        with receipt.open("a") as stream:
+            stream.write(rust)
+            stream.write(python)
     result = {key: int(re.search(fr"{key}=(\d+)", python)[1])
               for key in ("rank", "lcmden", "maxden", "nnz")}
     return {**result, "ring": re.search(r"ring=(\S+)", python)[1], "mismatches": 0}
@@ -259,9 +294,11 @@ def checkpoint(telemetry, op, n, seconds, candidate, record):
 
 
 def walk(telemetry, fmm, field, folder, seed, duration, deadline, slack):
+    started = time.monotonic()
+
     def observe_rank(line):
         if match := WALK_RANK.fullmatch(line.strip()):
-            telemetry.search_rank(int(match[1]))
+            telemetry.search_rank(int(match[2]), started + float(match[1]))
 
     summary = folder / "walk.json"
     telemetry.process((fmm, "walk", "--start", field, "--out", folder / "walks",
@@ -271,8 +308,9 @@ def walk(telemetry, fmm, field, folder, seed, duration, deadline, slack):
     stats = json.loads(summary.read_text())
     if stats["start_rank"] != telemetry.metrics["start_rank"]:
         raise ValueError(f"Walk summary start rank differs from the seed: {summary}")
-    telemetry.search_rank(stats["best_rank"])
+    telemetry.search_rank(stats["best_rank"], time.monotonic())
     telemetry.metrics["flips"] = (telemetry.metrics["flips"] or 0) + stats["flips"]
+    telemetry.metrics["flips_per_s"] = stats["flips_per_s"]
     telemetry.sample()
     return sorted((folder / "walks").glob("*.scheme.txt"),
                   key=lambda p: (int(re.search(r"_r(\d+)_", p.name)[1]), p.name))
@@ -289,6 +327,8 @@ def lift(telemetry, fmm, folder, candidates, deadline, rational):
         if "file" not in result or "rank" not in result:
             raise ValueError(f"Unexpected CPU lift result: {result}")
         telemetry.metrics["lift_tested"] += 1
+        if result["lifted"] or (result["hensel"] or "").startswith("lifted_den_"):
+            telemetry.metrics["lift_ok"] += 1
 
     telemetry.process((fmm, "lift", *flags, "--out", lifted, *candidates),
                       folder / "lift.jsonl", deadline, on_line=observe_lift, allow_timeout=True)
@@ -313,7 +353,7 @@ def campaign(fmm, work, telemetry, finite_seeds):
         telemetry.process((fmm, "border", op, str(n), "q", bases[op]), exact, end - 180)
         baseline = exact_check(fmm, op, n, exact, end - 180)
         best, winner = baseline, exact
-        telemetry.metrics["rank"] = baseline["rank"]
+        telemetry.exact_rank(baseline["rank"])
         zt_pattern = re.compile(fr"^{op}{n}_r(\d+)(?:_[a-z0-9]+)?_zt\.scheme\.txt$")
         zt_rank = min((int(match[1]) for file in STORE.glob(f"{op}{n}_r*_zt.scheme.txt")
                        if (match := zt_pattern.fullmatch(file.name))), default=baseline["rank"])
@@ -327,10 +367,13 @@ def campaign(fmm, work, telemetry, finite_seeds):
                 result = exact_check(fmm, op, n, file, screen_end)
                 if result["rank"] < min(best["rank"], zt_rank):
                     best, winner = result, file
-                    telemetry.metrics["rank"] = best["rank"]
+                    telemetry.exact_rank(best["rank"])
         except (TimeoutError, sp.TimeoutExpired):
             pass
         screen_hit = winner != exact
+        telemetry.metrics.update(phase="zt_fallback",
+                                 screen_outcome="improved" if screen_hit else "timeout_fallback")
+        telemetry.sample()
 
         standard = folder / "standard"
         standard.mkdir()
@@ -343,12 +386,13 @@ def campaign(fmm, work, telemetry, finite_seeds):
             key = ("rank", "lcmden", "maxden", "nnz")
             if tuple(result[k] for k in key) < tuple(best[k] for k in key):
                 best, winner = result, file
-                telemetry.metrics["rank"] = best["rank"]
+                telemetry.exact_rank(best["rank"])
         if n == 9:
             bases[op] = exact
         checkpoint(telemetry, op, n, seconds, winner,
                    {**best, "baseline_rank": baseline["rank"], "rational_screen_hit": screen_hit})
         telemetry.done = wave
+        telemetry.metrics["screen_outcome"] = "done"
         telemetry.sample("completed" if wave == len(PLAN) else "running")
 
 
@@ -370,6 +414,47 @@ def readiness(fmm, work):
                 if probe["hensel"] is None:
                     raise RuntimeError(f"Hensel did not run for {op}{n}")
     return finite_seeds
+
+
+def smoke_test(fmm, work, telemetry, format_name):
+    n = int(format_name[2:])
+    receipt = work / "exact-verification.log"
+    baseline = seed_paths()["ul"]
+    for size in range(9, n + 1):
+        extended = work / f"ul{size}_border_q.scheme.txt"
+        with extended.open("x") as stream:
+            run(fmm, "border", "ul", str(size), "q", baseline, stdout=stream, timeout=5)
+        baseline = extended
+    verified = exact_check(fmm, "ul", n, baseline, receipt=receipt)
+    field = work / "start_f2.scheme.txt"
+    run(fmm, "naive", format_name, field, timeout=3)
+    telemetry.begin_wave(1, format_name, field)
+    telemetry.exact_rank(verified["rank"])
+    telemetry.sample()
+
+    deadline = time.monotonic() + 21
+    candidates = walk(telemetry, fmm, field, work, 26121600, 16, deadline - 3, 2)
+    rational = work / "rational"
+    rational.mkdir()
+    rational_outputs = list(lift(telemetry, fmm, rational, [field], deadline - 2, True))
+    for candidate in rational_outputs:
+        verified = exact_check(fmm, "ul", n, candidate, deadline, receipt=receipt)
+        telemetry.exact_rank(verified["rank"])
+    if not rational_outputs:
+        raise RuntimeError(f"No exact Hensel lift verified in {format_name} smoke test")
+    telemetry.metrics.update(phase="zt_fallback", screen_outcome="timeout_fallback")
+    telemetry.sample()
+    standard = work / "standard"
+    standard.mkdir()
+    ternary_outputs = list(lift(telemetry, fmm, standard, [field, *candidates[:1]], deadline - 0.5, False))
+    for candidate in ternary_outputs:
+        verified = exact_check(fmm, "ul", n, candidate, deadline, receipt=receipt)
+        telemetry.exact_rank(verified["rank"])
+    if not ternary_outputs:
+        raise RuntimeError(f"No exact ternary lift verified in {format_name} smoke test")
+    telemetry.done = 1
+    telemetry.metrics["screen_outcome"] = "done"
+    telemetry.sample("completed")
 
 
 def main():
@@ -414,25 +499,7 @@ def main():
     signal.signal(signal.SIGTERM, interrupt)
     try:
         if smoke:
-            deadline = time.monotonic() + 19.5
-            field = args.work / "start_f2.scheme.txt"
-            run(args.fmm, "naive", args.smoke_format, field, timeout=2)
-            telemetry.begin_wave(1, args.smoke_format, field)
-            if args.smoke_format == "ul8":
-                verified = exact_check(args.fmm, "ul", 8, seed_paths()["ul"], deadline - 16)
-                telemetry.metrics["rank"] = verified["rank"]
-            telemetry.sample()
-            candidates = walk(telemetry, args.fmm, field, args.work, 26121600, 16, deadline - 1, 2)
-            for candidate in lift(telemetry, args.fmm, args.work, [field, *candidates[:1]],
-                                  min(deadline - 0.5, time.monotonic() + 2), False):
-                try:
-                    verified = exact_check(args.fmm, "ul", int(args.smoke_format[2:]), candidate, deadline)
-                except (TimeoutError, sp.TimeoutExpired):
-                    break
-                current = telemetry.metrics["rank"]
-                telemetry.metrics["rank"] = verified["rank"] if current is None else min(current, verified["rank"])
-            telemetry.done = 1
-            telemetry.sample("completed")
+            smoke_test(args.fmm, args.work, telemetry, args.smoke_format)
         else:
             campaign(args.fmm, args.work, telemetry, seeds)
     except BaseException as error:

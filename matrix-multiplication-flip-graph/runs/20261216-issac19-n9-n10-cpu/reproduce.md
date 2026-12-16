@@ -12,45 +12,39 @@ Use the host's configured `MV_SPOOL`. The configured spool on this host was `$HO
 
 The input schema and semantic validator come from [Machina Visualis protocol v1](https://github.com/hipotures/machina-visualis/tree/f0a29d4/protocol), including `schemas/definition.schema.json` and `schemas/measurement.schema.json`. Envelope fields are `protocol_version`, `experiment_id`, `measurement_id`, `definition_version`, `observed_at`, `datasets`, and optional `status` and `resources`. The CPU `progress` dataset uses the [4090 runner's v1 definition](../20261216-issac19-n9-n10-4090/evidence/preflight-20261216/control/telemetry/definition.json.gz) for `time`, `format`, `ring`, `start_rank`, `best_rank`, `rank`, `flips` and `lift_tested`, with CPU `wave` and `waves_done`. The current search ring is F2. The seed header supplies `start_rank`. Worker stderr rank events and the final walk summary supply `best_rank` in F2. `rank` is the best independently verified characteristic-zero rank retained in the wave. `flips` sums exact Rust summary counters for completed walks in the wave and stays null until the first walk finishes. While a walk is in flight, it only includes previously completed walks. `lift_tested` counts complete per-candidate output rows from the CPU lifter across both phases of the wave. The CPU producer has no CUDA launch counter.
 
-Each document is validated before same-directory atomic publication using Linux `renameat2(RENAME_NOREPLACE)` and file and directory fsync. The short smoke uses an isolated spool and a 16-second walk followed by a bounded ternary lift. For `ul8`, it independently checks the tracked exact catalog scheme to supply a characteristic-zero reference rank.
+Each document is validated before same-directory atomic publication using Linux `renameat2(RENAME_NOREPLACE)` and file and directory fsync. The smoke uses an isolated spool and a 16-second walk followed by bounded Hensel and ternary lifts. Rust and Python both verify the exact baseline and the resulting lifts.
 
-## Readiness and required shared changes
+The diagnostic dimensions distinguish `rational_screen` from `zt_fallback`. The `screen_outcome` moves from `running` to `improved` after a retained exact screen hit or `timeout_fallback` after the screen closes without one, and to `done` after the target checkpoint. `lift_ok` counts candidate assessments with at least one successful engine lift; publication still requires independent exact verification. `flips_per_s` is the latest completed Rust walk rate. `since_improve_s` uses monotonic elapsed time from a wave's start or the latest F2 or independently verified exact rank improvement. `saved` compares the current F2 best with its starting rank. `targets_done` counts completed targets and `targets_total` is fixed for the experiment. Host utilization stays in the source-managed resource fields.
 
-CPU-only `cargo build --locked --release --no-default-features` fails at the preflight base because unconditional `Harvester::new` refers to GPU-gated `scheme_nnz`. The smoke binary was built after temporarily removing that attribute from the helper only, then restoring the shared file. The call site for `fmm gpu`, CUDA module and default GPU Cargo feature are independent. A coordinated patch can instead gate the GPU-only harvester and its related implementation consistently. No shared Rust changes are in this preparation.
+## Engine readiness
 
-For CPU widths of 81 and 100 the following changes still require coordination and verification:
-
-1. In `scheme.rs`, give structured CPU formats up to 128 coordinates a wide representation. Cover `Format::parse_struct`, `Format::masks`, `Term` and signed planes, `Scheme::naive_in`, `Scheme::parse`, text round-trips, tensor verification, and fingerprints. Full-width masks must handle 128 without shifting by 128. Include the high half in hash and equality and preserve the narrow serialization and fingerprint behavior.
-2. In `walk.rs`, use full-width mode-index keys and hash both halves. Check all flips, reductions and plus transitions with bits above 63. Keep time budgets, independent thread seeds and the 16-worker integration in `main.rs`.
-3. In `lift.rs`, widen coordinate masks and set-bit/term loops in ternary lifting, Brent-system construction and exact reconstruction verification. Keep the existing 64-bit packed elimination words and 2-adic residue precision as separate representations. Update `structcheck.rs::border_main` and conversions used by the CPU pipeline to emit wide F2/ternary seeds. The standalone rational `verify-struct` and Python exact verifier already pass at both widths.
-4. Keep a checked narrow boundary for GPU uploads, downloads and CUDA dispatch. If the shared `Term` changes, adapt narrow consumers in `gpu.rs`, `orbit.rs`, `f3lift.rs` and other typed callers, or isolate the wide CPU type. Test the GPU build and existing narrow formats without changing GPU family ownership.
-5. Exercise high-bit scheme round-trips, flip invariant checks after moves, real Hensel reconstruction and exact verification with the full dimensions. Repeat the smoke on `ul9` and `ul10` with 16 threads and run the complete readiness gate. The preparatory test used `ul8` because both wide entry points currently reject all assigned formats.
+Commit `0acdfc681` widens the CPU factor masks, mode index, Hensel support and seed conversion to 128 coordinates and gates the GPU harvest code in CPU-only builds. See the [shared engine notes](../20261216-issac19-n9-n10-4090/engine-u128.md). The initial 64-bit blocker is preserved in the first preflight evidence. There are no shared engine edits in this run.
 
 ## Commands
 
-From the topic directory, using the reviewed CPU build and the Machina Visualis validator:
+From the topic directory:
 
 ```bash
 run=runs/20261216-issac19-n9-n10-cpu
-scratch=work/issac19-n9-n10-cpu
+scratch=work/issac19-n9-n10-cpu/u128-0acdfc681
 mkdir -p "$scratch"
-fmm="$scratch/build/release/fmm"
+export CARGO_TARGET_DIR="$PWD/$scratch/build"
+cargo test --locked --no-default-features --manifest-path code/fmm/Cargo.toml
+cargo build --locked --release --no-default-features --manifest-path code/fmm/Cargo.toml
+fmm="$CARGO_TARGET_DIR/release/fmm"
 validator=../../machina-visualis/target/release/mv-protocol
 
-python3 "$run/runner.py" preflight --fmm "$fmm" --work "$scratch/preflight-repeat"
-python3 "$run/runner.py" smoke --fmm "$fmm" --validator "$validator" \
-  --work "$scratch/smoke-repeat" --spool "$scratch/smoke-repeat/spool"
+for format in ul9 ul10; do
+  out="$scratch/smoke-$format-repeat"
+  python3 "$run/runner.py" smoke --smoke-format "$format" --fmm "$fmm" \
+    --validator "$validator" --work "$out" --spool "$out/spool"
+  experiment=$(find "$out/spool" -mindepth 1 -maxdepth 1 -type d)
+  "$validator" "$experiment/definitions/00000001.json" "$experiment"/pending/*.json
+done
 python3 "$run/runner.py" gate --fmm "$fmm" --work "$scratch/gate-repeat"
 ```
 
-To reproduce the narrow-path inspection build at the preflight base, copy the tracked `code/fmm` crate to a fresh `$scratch/fmm-preflight`, remove only the `#[cfg(feature = "gpu")]` directly above `fn scheme_nnz` in the copy, and run:
-
-```bash
-CARGO_TARGET_DIR="$PWD/$scratch/build" cargo build --locked --release --no-default-features \
-  --manifest-path "$scratch/fmm-preflight/Cargo.toml"
-```
-
-With the current engine the gate fails before live telemetry or repository publication. After verification of a coordinated engine patch, repeat smoke with `--smoke-format ul9` and `--smoke-format ul10`, using separate work and spool paths. Run the gate again. The host command below is reserved for explicit operator approval after those checks. Pass the configured spool via `MV_SPOOL`; the runner does not need the source token. The runtime limit leaves 15 minutes above the 12-hour wave budget for its startup gate and finalization.
+The host command below is reserved for explicit operator approval after those checks. Pass the configured spool via `MV_SPOOL`; the runner does not need the source token. The runtime limit leaves 15 minutes above the 12-hour wave budget for its startup gate and finalization.
 
 ```bash
 rad-agent launch issac-n9-n10-cpu --timeout 44100 --resources cpu-only --min-cpu 0.75 -- \
