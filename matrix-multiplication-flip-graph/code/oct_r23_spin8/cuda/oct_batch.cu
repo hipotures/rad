@@ -22,7 +22,7 @@
 } while (0)
 
 constexpr int BLOCK_SIZE = 128;
-constexpr int MAX_RANK = 32;
+constexpr int MAX_RANK = 64;
 
 struct EqEntry {
     int32_t a, b, c;

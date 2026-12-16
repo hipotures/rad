@@ -2,6 +2,7 @@
 //! sweep, calibration (M_89 / M_77), anti-swamp norm-capped continuation, and
 //! Branch-B Rank-24 stratum scan.
 
+mod border;
 mod census;
 mod m76;
 mod mp;
@@ -949,6 +950,195 @@ fn cmd_nonmonomial_sweep(oct: &OctTables, starts: usize, seed_base: u64, wave_na
     }
 }
 
+#[cfg(feature = "gpu")]
+fn cmd_border_sweep(oct: &OctTables, mode: &str, starts: usize, seed_base: u64, wave_name: &str) {
+    let t_wave = Instant::now();
+    let groups = build_candidate_groups(oct);
+    let (cal_r24, r23_all, r22_all) = border::build_border_catalog(&groups, oct);
+
+    let targets: Vec<&border::BorderTemplate> = match mode {
+        "cal" => cal_r24.iter().collect(),
+        "r23_sym" => r23_all.iter().filter(|t| t.ans.group_order >= 2).collect(),
+        "r23_unc" => r23_all.iter().filter(|t| t.ans.group_order == 1).collect(),
+        "r22" => r22_all.iter().collect(),
+        other => {
+            eprintln!("Unknown border mode: {} (use cal|r23_sym|r23_unc|r22)", other);
+            std::process::exit(2);
+        }
+    };
+
+    println!(
+        "=== Track 3 Border-Rank Attack [wave={}, mode={}, templates={}, starts={}, seed={}] ===",
+        wave_name,
+        mode,
+        targets.len(),
+        starts,
+        seed_base
+    );
+
+    let log_path = format!(
+        "runs/20261216-octonion-m76-census-border/results/border_{}_{}.jsonl",
+        mode, wave_name
+    );
+    let mut log_f = fs::File::create(&log_path).unwrap();
+    let mut total_starts = 0usize;
+    let mut total_gpu_s = 0.0f64;
+    let mut n_exact_hits = 0usize;
+
+    for (idx, tmpl) in targets.iter().enumerate() {
+        let ans = &tmpl.ans;
+        let (chunk_sz, n_chunks, s1, topk, s2) = if ans.n_vars <= 200 {
+            (2048usize, (starts / 2048).max(1), 320, 256, 500)
+        } else if ans.n_vars <= 320 {
+            (2048usize, (starts / 2048).max(1), 280, 256, 380)
+        } else {
+            (1024usize, (starts / 1024).max(1), 240, 128, 260)
+        };
+
+        let mut best_x = Vec::new();
+        let mut best_l2 = f64::INFINITY;
+        let mut best_linf = f64::INFINITY;
+        let mut best_tn = f64::INFINITY;
+        let mut hits = 0usize;
+        let mut gpu_s = 0.0f64;
+
+        for ch in 0..n_chunks {
+            let seed = seed_base + (idx as u64) * 100_000 + (ch as u64) * 10_000;
+            let init_scale = if ch % 2 == 0 { 0.65 } else { 1.0 };
+            let (surv, gs) = run_gpu_batch_survivors(
+                ans, chunk_sz, s1, topk, s2, 10.0, 1e-5, init_scale, seed,
+            );
+            total_starts += chunk_sz;
+            total_gpu_s += gs;
+            gpu_s += gs;
+            for xi in &surv {
+                if xi.iter().any(|v| !v.is_finite()) {
+                    continue;
+                }
+                let (l2, linf, tn) = ans.full_512_metrics(xi, oct);
+                if linf < 1e-9 && tn < 25.0 {
+                    hits += 1;
+                }
+                if l2 < best_l2 {
+                    best_l2 = l2;
+                    best_linf = linf;
+                    best_tn = tn;
+                    best_x = xi.clone();
+                }
+            }
+        }
+
+        let is_hit = best_linf < 1e-9 && best_tn < 25.0;
+        if is_hit {
+            n_exact_hits += 1;
+        }
+        let status = if is_hit {
+            "EXACT_BORDER_HIT"
+        } else if best_l2 < 1e-2 {
+            "NEAR_BOUNDARY"
+        } else {
+            "POSITIVE_FLOOR"
+        };
+
+        println!(
+            "  [{:2}/{}] {:<34} br={:2} d={} s={:2} eqs={:3} vars={:3} dim={:+4} starts={:4} hits={:3} l2={:.3e} linf={:.3e} tn={:5.2} -> {} ({:.1}s)",
+            idx + 1,
+            targets.len(),
+            ans.name,
+            tmpl.border_rank,
+            tmpl.border_deg,
+            tmpl.n_singular_terms,
+            ans.active_eqs.len(),
+            ans.n_vars,
+            ans.expected_dim,
+            chunk_sz * n_chunks,
+            hits,
+            best_l2,
+            best_linf,
+            best_tn,
+            status,
+            gpu_s
+        );
+
+        let mut cert_note = String::new();
+        if is_hit && mode != "cal" {
+            let hit_path = format!(
+                "runs/20261216-octonion-m76-census-border/results/BORDER_HIT_{}.json",
+                ans.name
+            );
+            let xs: Vec<String> = best_x.iter().map(|v| format!("{:.17e}", v)).collect();
+            let jtxt = format!(
+                "{{\"name\":\"{}\",\"border_rank\":{},\"border_deg\":{},\"n_singular\":{},\"res_l2\":{:.6e},\"res_linf\":{:.6e},\"max_tn\":{:.6},\"x\":[{}]}}\n",
+                ans.name, tmpl.border_rank, tmpl.border_deg, tmpl.n_singular_terms, best_l2, best_linf, best_tn, xs.join(",")
+            );
+            fs::write(&hit_path, jtxt).unwrap();
+            println!("    *** BREAKTHROUGH HIT SAVED: {} ***", hit_path);
+
+            // Auto 150-digit polish + Krawczyk certification if n_vars <= 300!
+            if ans.n_vars <= 300 {
+                let sol = m76::polish_150_digits(ans, &best_x, oct);
+                println!(
+                    "    [CERT] 150-digit polish: red_J_rk={}/{} | full_512_err = 10^({:.2})",
+                    sol.reduced_rank,
+                    ans.active_eqs.len(),
+                    sol.full_512_log10_err
+                );
+                cert_note = format!("polish_err=10^{:.1},red_rk={}/{}", sol.full_512_log10_err, sol.reduced_rank, ans.active_eqs.len());
+                if sol.reduced_rank == ans.active_eqs.len() {
+                    let cpath = format!(
+                        "runs/20261216-octonion-m76-census-border/results/BORDER_KRAWCZYK_{}.txt",
+                        ans.name
+                    );
+                    let cert = m76::build_and_verify_krawczyk_cert(ans, &sol, &cpath);
+                    println!(
+                        "    [CERT] Exact checked_i128 Krawczyk: VERIFIED={} | dim={} | K={:.3e} -> {}",
+                        cert.verified, cert.r_dim, cert.k_bound_f64, cpath
+                    );
+                    cert_note.push_str(&format!(",krawczyk_verified={},K={:.3e}", cert.verified, cert.k_bound_f64));
+                }
+            }
+        }
+
+        writeln!(
+            log_f,
+            "{{\"name\":\"{}\",\"br\":{},\"deg\":{},\"s\":{},\"eqs\":{},\"vars\":{},\"dim\":{},\"starts\":{},\"hits\":{},\"res_l2\":{:.6e},\"res_linf\":{:.6e},\"max_tn\":{:.4},\"status\":\"{}\",\"gpu_s\":{:.2},\"cert\":\"{}\"}}",
+            ans.name,
+            tmpl.border_rank,
+            tmpl.border_deg,
+            tmpl.n_singular_terms,
+            ans.active_eqs.len(),
+            ans.n_vars,
+            ans.expected_dim,
+            chunk_sz * n_chunks,
+            hits,
+            best_l2,
+            best_linf,
+            best_tn,
+            status,
+            gpu_s,
+            cert_note
+        )
+        .unwrap();
+    }
+
+    let wall_s = t_wave.elapsed().as_secs_f64();
+    let mut wf = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open("runs/20261216-octonion-m76-census-border/waves.jsonl")
+        .unwrap();
+    writeln!(
+        wf,
+        "{{\"wave\":\"{}\",\"mode\":\"border_{}\",\"starts\":{},\"exact_hits\":{},\"templates\":{},\"gpu_s\":{:.1},\"wall_s\":{:.1}}}",
+        wave_name, mode, total_starts, n_exact_hits, targets.len(), total_gpu_s, wall_s
+    )
+    .unwrap();
+    println!(
+        "\n=== Border Wave {} ({}) Complete: {} starts, {}/{} templates hit exact bounded | gpu={:.1}s wall={:.1}s ===",
+        wave_name, mode, total_starts, n_exact_hits, targets.len(), total_gpu_s, wall_s
+    );
+}
+
 fn cmd_m76_analyze(oct: &OctTables) {
     let (_groups, _cal, _r23, b24) = build_all_catalog(oct);
     let ans_s123 = b24
@@ -977,6 +1167,14 @@ fn main() {
             let seed = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(340_000);
             let wave = args.get(4).map(|s| s.as_str()).unwrap_or("wave03_nonmonomial");
             cmd_nonmonomial_sweep(&oct, starts, seed, wave);
+        }
+        #[cfg(feature = "gpu")]
+        "border-sweep" => {
+            let mode = args.get(2).map(|s| s.as_str()).unwrap_or("cal");
+            let starts = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(2048);
+            let seed = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(360_000);
+            let wave = args.get(5).map(|s| s.as_str()).unwrap_or("wave04_border");
+            cmd_border_sweep(&oct, mode, starts, seed, wave);
         }
         "m76-analyze" => cmd_m76_analyze(&oct),
         #[cfg(feature = "gpu")]
