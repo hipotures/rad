@@ -37,8 +37,10 @@ cat > "$tmp/bin/herdr" <<'MOCK'
 #!/usr/bin/env bash
 panes_file="$MOCK_DIR/panes.json"
 case "$1 $2" in
+  'agent list')
+    jq '{result:{agents:.}}' "$MOCK_DIR/agents.json";;
   'agent '*)
-    # Runtime must never call any herdr agent subcommand.
+    # Runtime must never call agent get/rename/prompt.
     exit 99;;
   'tab create')
     n=$(( $(cat "$MOCK_DIR/tab-seq" 2>/dev/null || echo 1) + 1 ))
@@ -112,6 +114,22 @@ if "$runtime" launch forbidden 60 cpu-only --min-cpu 5 -- /bin/true; then exit 1
 "$runtime" disable
 if "$runtime" launch blocked 60 cpu-only -- /bin/true; then exit 1; fi
 "$runtime" enable
+
+# init: 0 agents -> error; 1 agent -> auto-rename; >1 agents -> numbered prompt / --pane selection.
+echo '[]' > "$MOCK_DIR/agents.json"
+if "$runtime" init; then exit 1; fi
+jq -n '[{pane_id:"w1:p1",agent:"agy",cwd:"/repo1"}]' > "$MOCK_DIR/agents.json"
+"$runtime" init | grep -q 'Named pane w1:p1 as agent-4070.'
+jq -e 'map(select(.pane_id=="w1:p1"))[0].label=="agent-4070"' "$MOCK_DIR/panes.json" >/dev/null
+jq -n '[{pane_id:"w1:p1",agent:"agy",cwd:"/repo1"},{pane_id:"w1:p9",agent:"codex",cwd:"/repo2"}]' > "$MOCK_DIR/agents.json"
+init_out=$("$runtime" init worker-2 </dev/null 2>&1 || true)
+grep -q '\[1\] w1:p1' <<<"$init_out"
+grep -q '\[2\] w1:p9' <<<"$init_out"
+"$runtime" init worker-2 --pane w1:p9 | grep -q 'Named pane w1:p9 as worker-2.'
+jq -e 'map(select(.pane_id=="w1:p9"))[0].label=="worker-2"' "$MOCK_DIR/panes.json" >/dev/null
+# Reset pane labels to test auto-naming on launch too.
+jq 'map(del(.label))' "$MOCK_DIR/panes.json" > "$MOCK_DIR/panes.tmp"
+mv -f "$MOCK_DIR/panes.tmp" "$MOCK_DIR/panes.json"
 
 # Launch from unnamed pane auto-names it to host_profile (agent-4070).
 unit active running success

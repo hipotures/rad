@@ -1,6 +1,6 @@
 # Herdr integration boundary
 
-`rad-agent` uses only Herdr's pane and tab APIs (`herdr pane get`, `herdr pane list`, `herdr pane rename`, `herdr pane process-info --pane`, `herdr tab create`, `herdr pane run`). It does not depend on Herdr agent detection, agent status polling, or metadata reporting.
+`rad-agent` uses Herdr's pane/tab APIs (`herdr pane get`, `herdr pane list`, `herdr pane rename`, `herdr pane process-info --pane`, `herdr tab create`, `herdr pane run`) plus `herdr agent list` during `rad-agent init` to discover live agent panes. It never calls `herdr agent prompt` or `herdr agent rename`, and does not poll agent idle/working state.
 
 - **Launch:** `rad-agent launch` ensures the calling pane has a unique `pane.label` (existing label, `--pane-name NAME`, or `host_profile` by default via `herdr pane rename`), creates an isolated `run-<label>` tab via `herdr tab create --no-focus`, confirms shell readiness via `herdr pane process-info --pane`, and submits the foreground `systemd-run --user --scope` wrapper via `herdr pane run`.
 - **Delivery:** When a job emits an event (`COMPLETED`, `FAILED`, `INACTIVITY`, `TELEMETRY_UNAVAILABLE`), `rad-agent tick` queries `herdr pane list` and resolves the target pane strictly by unique `.label == caller_label`. If the user closes a pane and opens a new one with the same name, automatic delivery resumes seamlessly. If 0 or >1 panes share the label, delivery is safely skipped until unique.

@@ -20,7 +20,18 @@ Use `agent-4090` on the GPU compute server and `agent-4070` on the desktop. The 
 | `agent-4090` | unrestricted | unrestricted | yes |
 | `agent-4070` | 400% | 900 seconds | no (`--desktop-gpu` to opt in) |
 
-## Launch and verify
+## Name an agent pane (`init`) and launch
+
+To assign a unique pane label (`host_profile` by default, e.g., `agent-cpu`, or a custom name):
+
+```bash
+rad-agent init [NAME] [--pane PANE_ID]
+```
+
+`rad-agent init` inspects `herdr agent list`:
+- **0 live agents:** fails with an error.
+- **1 live agent:** automatically names that agent's pane (`herdr pane rename`).
+- **>1 live agents:** displays a numbered list (`[1] ...`, `[2] ...`) and prompts you to choose which pane to name (or accepts `--pane <PANE_ID>` non-interactively).
 
 From any repository or working directory inside any Herdr pane:
 

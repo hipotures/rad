@@ -337,6 +337,68 @@ resolve_single_active_job() {
 [[ -f "$cfg" ]] || die "Run the installer first."
 
 case "${1:-help}" in
+init)
+    lock -x
+    shift
+    target_name=""; target_pane=""
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --pane) target_pane=${2:?pane ID}; shift 2;;
+            -*) die "Unknown init option: $1";;
+            *)
+                [[ -z "$target_name" ]] || die "Usage: rad-agent init [NAME] [--pane PANE_ID]"
+                target_name=$1; shift;;
+        esac
+    done
+    target_name=${target_name:-$(get .host_profile)}
+    valid_id "$target_name" || die "Invalid pane name: $target_name"
+    socket="${HERDR_SOCKET_PATH:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr/herdr.sock}"
+    herdr_bin=$(command -v herdr) || die "Herdr missing."
+    [[ -S "$socket" ]] || die "Herdr socket not found: $socket"
+    agents_json=$(herdr_call "$socket" "$herdr_bin" agent list) || die "Could not list Herdr agents."
+    panes_json=$(herdr_call "$socket" "$herdr_bin" pane list) || die "Could not list Herdr panes."
+    merged=$(jq -cn --argjson a "$agents_json" --argjson p "$panes_json" '
+        ($p.result.panes // [] | map({(.pane_id): (.label // "")}) | add // {}) as $labels
+        | [($a.result.agents // [])[] | {pane_id, agent:(.agent // "unknown"), cwd:(.cwd // ""), label:($labels[.pane_id] // "")}]
+    ')
+    count=$(jq 'length' <<<"$merged")
+    if (( count == 0 )); then
+        die "No live agents found in Herdr."
+    elif (( count == 1 )); then
+        chosen=$(jq -er '.[0].pane_id' <<<"$merged")
+        if [[ -n "$target_pane" && "$target_pane" != "$chosen" ]]; then
+            die "Pane $target_pane is not in the live agent list."
+        fi
+        target_pane="$chosen"
+    else
+        if [[ -n "$target_pane" ]]; then
+            jq -e --arg p "$target_pane" 'any(.[]; .pane_id==$p)' <<<"$merged" >/dev/null || die "Pane $target_pane is not in the live agent list."
+        else
+            printf 'Multiple live agents found in Herdr. Choose which pane to name %s:\n' "$target_name"
+            for (( i=0; i<count; i++ )); do
+                row_pane=$(jq -r ".[$i].pane_id" <<<"$merged")
+                row_label=$(jq -r ".[$i].label" <<<"$merged")
+                row_agent=$(jq -r ".[$i].agent" <<<"$merged")
+                row_cwd=$(jq -r ".[$i].cwd" <<<"$merged")
+                printf '  [%d] %s  label=%s  agent=%s  cwd=%s\n' "$((i+1))" "$row_pane" "${row_label:-<none>}" "$row_agent" "$row_cwd"
+            done
+            if [[ -t 0 ]]; then
+                printf 'Select [1-%d]: ' "$count"
+                IFS= read -r choice || die "Selection aborted."
+                [[ "$choice" =~ ^[0-9]+$ ]] && (( choice>=1 && choice<=count )) || die "Invalid selection: $choice"
+                target_pane=$(jq -er ".[$((choice-1))].pane_id" <<<"$merged")
+            else
+                die "Non-interactive session with $count live agents. Re-run with: rad-agent init $target_name --pane <PANE_ID>"
+            fi
+        fi
+    fi
+    if jq -e --arg label "$target_name" --arg me "$target_pane" \
+        '[.result.panes[]? | select((.label // "")==$label and .pane_id!=$me)] | length > 0' <<<"$panes_json" >/dev/null; then
+        die "Another live pane already uses label $target_name. Choose a unique name or rename that pane first."
+    fi
+    herdr_call "$socket" "$herdr_bin" pane rename "$target_pane" "$target_name" >/dev/null || die "Could not rename pane $target_pane to $target_name."
+    printf 'Named pane %s as %s.\n' "$target_pane" "$target_name"
+    ;;
 launch)
     lock -x
     [[ $(jq -r '.enabled // false' "$cfg") == true ]] || die "Runtime is disabled. Run rad-agent enable first."
@@ -533,6 +595,7 @@ disable|enable)
     ;;
 help|--help)
     cat <<'HELP'
+rad-agent init [NAME] [--pane PANE_ID]
 rad-agent launch LABEL SECONDS cpu-only|gpu-only|cpu-or-gpu|dual-lane [--backend herdr|systemd] [--min-cpu CORES] [--min-gpu PERCENT] [--pane-name NAME] -- COMMAND [ARGS...]
 rad-agent verify-start [JOB_ID]
 rad-agent status [JOB_ID]

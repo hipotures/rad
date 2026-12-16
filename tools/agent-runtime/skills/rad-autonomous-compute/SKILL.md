@@ -11,7 +11,7 @@ Use for authorized long-running scientific or engineering experiments, not ordin
 
 ## Start
 
-- Inspect the repository's instructions and identify the intended research root. No `init`, `bind`, or agent-naming step is needed: `rad-agent` is multi-job, repo-agnostic, and pane-addressed.
+- Inspect the repository's instructions and identify the intended research root. If the agent pane is not yet named, run `rad-agent init [NAME]` (with 1 live agent it auto-names the pane; with >1 live agents it lists `[1]`, `[2]`, ... so the user selects which pane to name). `rad-agent` is multi-job, repo-agnostic, and pane-label-addressed.
 - Run `rad-agent status` and `rad-agent next` once when starting or resuming to check for active jobs or unacknowledged events.
 - If `rad-agent` is unavailable, use a detached deterministic supervisor and a compact handoff, and disclose the missing automatic wakeup.
 
