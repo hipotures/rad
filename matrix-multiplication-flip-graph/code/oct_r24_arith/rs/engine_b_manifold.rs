@@ -443,9 +443,9 @@ fn try_exact_snap(ctx: &OctCtx, x: &[f64; NV]) -> Option<(Scheme, SchemeStats)> 
 fn build_seed_pool(ctx: &OctCtx, ec: &EquivCtx, seed_base: u64) -> Vec<[f64; NV]> {
     let mut seeds = Vec::new();
 
-    // Seed 0: our Wave-3 record octonion_r24_d8_Z1_6_D48 (Z[1/6], D=48, max_abs=8, nnz=354)
+    // Seed 0: our Wave-6a record octonion_r24_d8_Z1_6_D24 (Z[1/6], D=24, max_abs=8, nnz=338)
     if let Ok(txt) = fs::read_to_string(
-        "runs/20261216-octonion-r24-m89-deep-campaign/results/octonion_r24_d8_Z1_6_D48.txt",
+        "runs/20261216-octonion-r24-m89-deep-campaign/results/octonion_r24_d8_Z1_6_D24.txt",
     ) {
         if let Ok(sc) = Scheme::parse_text(&txt) {
             let mut x = [0.0f64; NV];
@@ -612,8 +612,8 @@ pub fn run_engine_b_wave(ctx: &OctCtx, cfg: &EngineBConfig) {
     let best_snap_tot = AtomicUsize::new(0);
     let best_winner: Mutex<Option<(Scheme, SchemeStats)>> = Mutex::new(None);
 
-    // Current record to beat: Z[1/6], D=48, max_abs=8, nnz=354
-    let base_key = ((3usize, 6i128), 48i128, 8i128, 354usize);
+    // Current record to beat: Z[1/6], D=24, max_abs=8, nnz=338
+    let base_key = ((3usize, 6i128), 24i128, 8i128, 338usize);
 
     pool.install(|| {
         (0..cfg.num_trajs).into_par_iter().for_each(|tid| {
@@ -642,7 +642,7 @@ pub fn run_engine_b_wave(ctx: &OctCtx, cfg: &EngineBConfig) {
                 }
                 project_kernel(&jmat, &l, &g, &mut d);
                 let dn: f64 = d.iter().map(|v| v * v).sum::<f64>().sqrt().max(1e-12);
-                let kick = 0.05 + 0.6 * rng.next_f64();
+                let kick = 0.8 + 1.4 * rng.next_f64();
                 for i in 0..NV {
                     x[i] += (kick / dn) * d[i];
                 }
