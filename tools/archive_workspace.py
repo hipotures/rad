@@ -165,6 +165,10 @@ def reason(path, data=None):
     if parts[0] == "research":
         # Authored mathematical proof sources follow the ordinary text budget.
         extensions = extensions | {".tex"}
+    if parts[:2] == ("tools", "agent-runtime"):
+        # Authored agent runtime CLI and user systemd unit definitions.
+        names = names | {"rad-agent"}
+        extensions = extensions | {".service", ".timer"}
     if path.name not in names and path.suffix not in extensions:
         return "non-durable-format"
     if path.suffix == ".png" and not ({"plots", "figures"} & set(parts)):

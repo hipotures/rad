@@ -1,0 +1,10 @@
+# rad-agent-runtime managed v1
+[Unit]
+Description=RaD local watchdog and inbox timer
+[Timer]
+OnStartupSec=30s
+OnUnitInactiveSec=30s
+AccuracySec=5s
+Unit=rad-agent-watch.service
+[Install]
+WantedBy=timers.target
