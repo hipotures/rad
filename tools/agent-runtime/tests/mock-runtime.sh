@@ -15,8 +15,14 @@ cat > "$tmp/bin/systemctl" <<'MOCK'
 if [[ "$*" == *" show "* ]]; then
     cat "$MOCK_DIR/unit"
 elif [[ "$*" == *" stop "* ]]; then
-    echo stop >> "$MOCK_DIR/stops"; exit 1
+    printf '%s\n' "$*" >> "$MOCK_DIR/stops"
 fi
+MOCK
+cat > "$tmp/bin/stdbuf" <<'MOCK'
+#!/usr/bin/env bash
+printf '%s\n' "$@" > "$MOCK_DIR/stdbuf-args"
+while [[ $# -gt 0 && "$1" == -* ]]; do shift; done
+"$@"
 MOCK
 cat > "$tmp/bin/nvidia-smi" <<'MOCK'
 #!/usr/bin/env bash
@@ -153,6 +159,9 @@ bash -c "$(cat "$MOCK_DIR/command")"
 "$runtime" verify-start
 jq -e '.state=="running"' "$state/current.json" >/dev/null
 grep -qx -- '--scope' "$MOCK_DIR/systemd-args"
+grep -Fq 'export XDG_CONFIG_HOME=' "$state/jobs/$id/launch.sh"
+grep -qx -- '-oL' "$MOCK_DIR/stdbuf-args"
+grep -qx -- '-eL' "$MOCK_DIR/stdbuf-args"
 grep -Fx 'literal $HOME ; "quote"' "$state/jobs/$id/worker.log"
 unit inactive dead success
 "$runtime" tick
@@ -167,6 +176,22 @@ bash -c "$(cat "$MOCK_DIR/command")"
 unit inactive dead success
 "$runtime" tick
 "$runtime" ack "$id2-completed"
+# Rebind names an unnamed calling pane and fails on a live name conflict.
+rm -f "$MOCK_DIR/agent-name"
+touch "$MOCK_DIR/name-conflict"
+if "$runtime" rebind; then exit 1; fi
+rm "$MOCK_DIR/name-conflict"
+"$runtime" rebind | grep -q 'Rebound agent-4070'
+test "$(cat "$MOCK_DIR/agent-name")" == agent-4070
+# Finished empty systemd services are stopped to reclaim RemainAfterExit units.
+mkdir -p "$state/jobs/svc-done"
+jq -n --arg cwd "$PWD" --argjson last "$(date +%s)" '{id:"svc-done",label:"svc-done",unit:"mock-svc.service",backend:"systemd",resources:"cpu-only",cwd:$cwd,state:"running",last_active:$last,sample_time:0,cpu_sample:0,min_cpu:0.25,min_gpu:5}' > "$state/current.json"
+jq -n --argjson ts "$(date +%s)" '{exit_code:0,finished:$ts}' > "$state/jobs/svc-done/exit.json"
+unit active exited success
+"$runtime" tick
+"$runtime" next | jq -e 'select(.id=="svc-done-completed" and .kind=="COMPLETED")' >/dev/null
+grep -q 'stop mock-svc.service' "$MOCK_DIR/stops"
+"$runtime" ack svc-done-completed
 # Git baseline ignores historical tasks; new immutable tasks are delivered once.
 git init -q -b main "$tmp/repo"
 cd "$tmp/repo"

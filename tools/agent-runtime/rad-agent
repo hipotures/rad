@@ -108,8 +108,10 @@ worker() {
     if [[ "$backend" == herdr ]]; then
         # The foreground wrapper and its child inherit the runtime terminal.
         # tee keeps a durable copy without hiding progress from the operator.
+        local -a cmd=("$@")
+        if command -v stdbuf >/dev/null; then cmd=(stdbuf -oL -eL "$@"); fi
         set +e
-        "$@" 2>&1 | tee -a "$dir/worker.log"
+        "${cmd[@]}" 2>&1 | tee -a "$dir/worker.log"
         local -a codes=("${PIPESTATUS[@]}")
         set -e
         rc=${codes[0]}
@@ -308,7 +310,11 @@ inspect_job() {
         fi
         close_campaign_advisories "$id"
         set_job --argjson rc "$rc" '.state="finished" | .exit_code=$rc'
-        # No stop: the scope is already drained; an exited empty service is harmless.
+        if [[ "$backend" == systemd ]]; then
+            # Reclaim the empty RemainAfterExit=yes service after exit.json and
+            # empty cgroup checks; never stop a live cgroup or a herdr scope.
+            timeout 8 systemctl --user stop "$unit" >/dev/null 2>&1 || true
+        fi
         return 0
     fi
     if [[ "$props" == *"LoadState=not-found"* || "$status" == failed || "$status" == inactive || "$substate" == exited ]]; then
@@ -482,10 +488,8 @@ init|bind)
 rebind)
     lock -x
     [[ $(get .bound) == true ]] || die "Bind a project first."
-    [[ "${HERDR_ENV:-}" == 1 && -S "${HERDR_SOCKET_PATH:-}" && -n "${HERDR_PANE_ID:-}" ]] || die "Rebind from the intended Herdr pane."
-    bin=$(command -v herdr) || die "Herdr missing."
-    info=$("$bin" agent get "$HERDR_PANE_ID" | jq -ce '.result.agent')
-    [[ $(jq -r .name <<<"$info") == "$name" ]] || die "Name this live Herdr agent $name first."
+    caller_info
+    name_caller
     jq --arg socket "$HERDR_SOCKET_PATH" --arg bin "$bin" --argjson info "$info" '.socket=$socket | .herdr=$bin | .terminal=$info.terminal_id | .pane=$info.pane_id | .session=($info.agent_session.value // "")' "$cfg" | atomic "$cfg"
     echo "Rebound $name; existing campaign and task scope preserved."
     ;;
@@ -543,6 +547,9 @@ launch)
         {
             printf '#!/usr/bin/env bash\nset -euo pipefail\n'
             printf 'export XDG_STATE_HOME=%q\n' "${XDG_STATE_HOME:-$HOME/.local/state}"
+            if [[ -n "${XDG_CONFIG_HOME:-}" ]]; then
+                printf 'export XDG_CONFIG_HOME=%q\n' "$XDG_CONFIG_HOME"
+            fi
             printf 'cd -- %q\n' "$PWD"
             printf 'set +e\n%q ' "$(command -v systemd-run)"
             printf '%q ' "${args[@]}" --scope -- "$self" worker "$id" "$@"
