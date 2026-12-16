@@ -62,3 +62,32 @@ seeded sample of quotient lines and extensions. The later waves merge
 recent bounded rank-489 endpoints in `points-merged.jsonl` within the
 ignored scratch directory. The warm-start sets after time-budgeted
 waves are regenerable from the worker implementation and run inputs.
+
+## Live telemetry
+
+The M87 Rust worker can publish directly into the spool configured for
+Machina Visualis. In the campaign scratch directory, create the untracked
+`mv-telemetry.json` before the worker starts. Use one unique experiment ID
+for the whole campaign and keep it when resuming that campaign.
+
+| Field | Value |
+| --- | --- |
+| `experiment_id` | Unique protocol identifier, for example one derived from the RaD job ID |
+| `spool` | Absolute path to the configured mv-source spool |
+| `checkpoint_log` | Path to this run's `waves.jsonl` |
+| `last_wave` | Last planned arithmetic wave, 8 for this campaign |
+
+The worker emits initial, periodic and final observations. The live counters
+combine completed wave checkpoints with each worker's recent field checks,
+compatible field systems, accepted tangent steps and exact sieve hits. Worker
+counters are copied at batch boundaries, with a 30-second publishing interval
+during arithmetic search. The final row uses the exact wave summary. A
+completed status refers to the arithmetic search, including early stops after
+a certified record. The existing supervisor owns certification and Git
+publication.
+
+The supervisor rebuilds before each wave, so an already running binary picks
+up the instrumentation at the next wave boundary. The worker keeps computing
+if publishing fails, with errors on stderr. When mv-source can read the spool,
+it transfers pending measurements through the configured Machina Visualis
+collector.

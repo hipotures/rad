@@ -1,4 +1,5 @@
 use super::{arithmetic, geometry, models, native_n1, tangent, OctCtx, Rng, Solver, NV};
+use super::telemetry::{Counts, Telemetry};
 use rayon::prelude::*;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
@@ -187,6 +188,10 @@ pub fn run(ctx: &OctCtx, wave: &str, path: &str, scratch: &Path, seed: u64, seco
     let input_points = points.len();
     assert!(!points.is_empty());
     let best = Mutex::new(((3, 6), 24, 8, 338));
+    let telemetry = Telemetry::open(scratch, wave);
+    if let Some(telemetry) = &telemetry {
+        telemetry.start();
+    }
     let now = Instant::now();
     let duration = Duration::from_secs(seconds);
     let results: Vec<_> = (0..16)
@@ -211,6 +216,7 @@ pub fn run(ctx: &OctCtx, wave: &str, path: &str, scratch: &Path, seed: u64, seco
             let mut charts = 0;
             let mut retained: [Vec<Point>; 4] = std::array::from_fn(|_| Vec::new());
             let cpu = crate::thread_cpu_sec();
+            let mut last_telemetry = now;
             while now.elapsed() < duration && !scratch.join("stop-after-record").exists() {
                 for batch in 0..64 {
                     if !pilot && worker >= 14 && batch % 2 == 0 {
@@ -441,6 +447,18 @@ pub fn run(ctx: &OctCtx, wave: &str, path: &str, scratch: &Path, seed: u64, seco
                         }
                     }
                 }
+                if let Some(telemetry) = &telemetry {
+                    if last_telemetry.elapsed() >= Duration::from_secs(2) {
+                        let fields = counts.iter().flatten();
+                        telemetry.update(worker as usize, Counts {
+                            checks: fields.clone().map(|field| field.attempts).sum(),
+                            consistent: fields.map(|field| field.consistent).sum(),
+                            steps: accepted_steps as u64,
+                            exact: exact_sieves,
+                        });
+                        last_telemetry = Instant::now();
+                    }
+                }
             }
             (
                 counts,
@@ -557,11 +575,15 @@ pub fn run(ctx: &OctCtx, wave: &str, path: &str, scratch: &Path, seed: u64, seco
         writer.flush().unwrap();
         std::fs::rename(pending, checkpoint_path).unwrap();
     }
-    json!({"wave":wave,"seed":seed,"planned_seconds":seconds,"real_starts":real_starts,"real_hits":real_hits,
+    let summary = json!({"wave":wave,"seed":seed,"planned_seconds":seconds,"real_starts":real_starts,"real_hits":real_hits,
         "exact_sieve_hits":exact,"wall_sec":wall,"sum_cpu_sec":cpu,"eff_par":cpu/wall,"groups":groups,
         "tangent":{"dimensions":dimensions,"scales":[1,2,4,8,16,32,6,12],"scale_histogram":scale_histogram,
         "accepted_steps":steps,"max_snapped":snapped,"max_pinned":pinned,"final_rank_489":full_rank,
         "refinements":refinements,"refined_linf":refined_linf,"projective_charts":projective_charts},
         "native_n1_binary":{"pin_counts":binary_seeds,"completion":binary.json(2)},
-        "input_points":input_points,"retained_point_counts":checkpoint_counts})
+        "input_points":input_points,"retained_point_counts":checkpoint_counts});
+    if let Some(telemetry) = &telemetry {
+        telemetry.finish(Counts::from_summary(&summary), scratch.join("stop-after-record").exists());
+    }
+    summary
 }

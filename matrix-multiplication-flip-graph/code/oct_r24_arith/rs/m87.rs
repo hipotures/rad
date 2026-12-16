@@ -3,6 +3,7 @@ pub mod geometry;
 pub mod planes;
 mod precision;
 mod tangent;
+mod telemetry;
 pub mod wave;
 use crate::{cd_mul, inv_mat, mm, OctCtx, Q};
 use rayon::prelude::*;
