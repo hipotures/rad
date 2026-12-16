@@ -496,8 +496,8 @@ pub fn run_engine_b_d8_wave(
     let exact_snaps = AtomicUsize::new(0);
     let better_hits = AtomicUsize::new(0);
     let cpu_acc = Mutex::new(0.0f64);
-    // Current record to beat: Z[1/6], D=48, max_abs=8, nnz=338
-    let best_key = Mutex::new(((3usize, 6i128), 48i128, 8i128, 338usize));
+    // Current record to beat: Z[1/6], D=24, max_abs=8, nnz=338
+    let best_key = Mutex::new(((3usize, 6i128), 24i128, 8i128, 338usize));
 
     pool.install(|| {
         (0..16usize).into_par_iter().for_each(|tid| {
