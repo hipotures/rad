@@ -1210,6 +1210,25 @@ mod tests {
     const STRASSEN_ZT: &str = "field=ZT\nshape=2x2x2\n0: +00+ +00+ +00+\n1: 00++ +000 00+-\n2: +000 0+0- 0+0+\n3: 000+ -0+0 +0+0\n4: ++00 000+ -+00\n5: -0+0 ++00 000+\n6: 0+0- 00++ +000\n";
 
     #[test]
+    fn reconstructs_dyadic_terms_on_high_coordinates() {
+        let mut s = Scheme::naive_in(Format::parse("1x1x128").unwrap(), Ring::F3);
+        let a = 1u128 << 126;
+        let b = 1u128 << 127;
+        // The last two diagonal products use a two-point Hadamard basis.
+        // Each exact term has coefficient 1/2, represented here as -1 mod 3.
+        s.terms[126] = [0, a | b, a | b];
+        s.neg[126] = [1, 0, 0];
+        s.terms[127] = [0, a, a];
+        s.neg[127] = [1, b, b];
+        s.verify().unwrap();
+        assert_ne!(s.residual_z(), 0);
+        let lift = f3_support_lift(&s);
+        let exact = lift.rational.expect("high-coordinate dyadic reconstruction");
+        assert_eq!(lift.max_den, 2);
+        assert!(verify_rational(&s, &exact));
+    }
+
+    #[test]
     fn oct_naive_lifts_exact_zt() {
         let s = Scheme::naive_in(Format::Octonion, Ring::F3);
         let r = f3_support_lift(&s);
@@ -1219,7 +1238,7 @@ mod tests {
 
     #[test]
     fn dyadic_strassen_lifts_mod3() {
-        let m = |v: &[usize]| v.iter().fold(0u64, |a, &i| a | 1u64 << i);
+        let m = |v: &[usize]| v.iter().fold(0u128, |a, &i| a | 1u128 << i);
         let z = |p: &[usize], n: &[usize]| (m(p), m(n));
         let pairs = vec![
             [z(&[0, 1], &[]), z(&[0, 2], &[]), z(&[], &[0])],
@@ -1265,7 +1284,7 @@ mod tests {
         // Look at exact check:
         //   4*1/4 = 1, 3*1/4 - 3/4 = 0, a1*b2 = 1.
         // Now test full lift directly on `dyadic_strassen_lifts_mod3` via `f3_full_lift` as well!
-        let m = |v: &[usize]| v.iter().fold(0u64, |a, &i| a | 1u64 << i);
+        let m = |v: &[usize]| v.iter().fold(0u128, |a, &i| a | 1u128 << i);
         let z = |p: &[usize], n: &[usize]| (m(p), m(n));
         let pairs = vec![
             [z(&[0, 1], &[]), z(&[0, 2], &[]), z(&[], &[0])],
@@ -1289,7 +1308,7 @@ mod tests {
     fn pivot_order_sorted_and_f5_dyadic_lifts() {
         // Construct a <2,2,2> Z[1/2] scheme whose mod-5 image has +-2 entries (representing +-1/2)
         // and whose lightest-first rows produce out-of-column-order pivots; must lift cleanly mod 5 and mod 3.
-        let m = |v: &[usize]| v.iter().fold(0u64, |a, &i| a | 1u64 << i);
+        let m = |v: &[usize]| v.iter().fold(0u128, |a, &i| a | 1u128 << i);
         let z = |p: &[usize], n: &[usize]| (m(p), m(n));
         let pairs = vec![
             [z(&[0, 1], &[]), z(&[0, 2], &[]), z(&[], &[0])],
@@ -1302,9 +1321,9 @@ mod tests {
             [z(&[3], &[]), z(&[3], &[]), z(&[3], &[])],
         ];
         // Mod 5: 1/2 = -2 (neg + two), so the first two terms carry +-1/2 on C[0].
-        let terms: Vec<[u64; 3]> = pairs.iter().map(|t| [t[0].0, t[1].0, t[2].0]).collect();
-        let neg: Vec<[u64; 3]> = pairs.iter().map(|t| [t[0].1, t[1].1, t[2].1]).collect();
-        let mut two = vec![[0u64; 3]; pairs.len()];
+        let terms: Vec<[u128; 3]> = pairs.iter().map(|t| [t[0].0, t[1].0, t[2].0]).collect();
+        let neg: Vec<[u128; 3]> = pairs.iter().map(|t| [t[0].1, t[1].1, t[2].1]).collect();
+        let mut two = vec![[0u128; 3]; pairs.len()];
         two[0][2] = 1;
         two[1][2] = 1;
         // Scale term 0 A by 2 and C by 3=-2 (so 2*3=1 mod 5 -> -1/2 * 2 * 3 = 1/2 mod 5 -> -2).

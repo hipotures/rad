@@ -854,26 +854,26 @@ pub fn block6_main(args: &[String]) -> i32 {
         let mut terms = Vec::with_capacity(out.len());
         let mut neg = if ring.is_signed() { Vec::with_capacity(out.len()) } else { Vec::new() };
         for [a, b, c] in &out {
-            let (mut tp, mut tn) = ([0u64; 3], [0u64; 3]);
+            let (mut tp, mut tn) = ([0u128; 3], [0u128; 3]);
             for (d, v) in [a, b, c].iter().enumerate() {
                 for (i, &q) in v.iter().enumerate() {
                     if q.n == 0 { continue; }
                     match ring {
                         fmm::scheme::Ring::F2 => {
                             if q.d % 2 == 0 { return Err(format!("even denominator {} for F2", q.d)); }
-                            if q.n.rem_euclid(2) != 0 { tp[d] |= 1u64 << i; }
+                            if q.n.rem_euclid(2) != 0 { tp[d] |= 1u128 << i; }
                         }
                         fmm::scheme::Ring::ZT => {
                             if q.d != 1 || q.n.abs() > 1 { return Err(format!("non-ternary entry {}/{} for ZT", q.n, q.d)); }
-                            if q.n > 0 { tp[d] |= 1u64 << i; } else { tn[d] |= 1u64 << i; }
+                            if q.n > 0 { tp[d] |= 1u128 << i; } else { tn[d] |= 1u128 << i; }
                         }
                         fmm::scheme::Ring::F5 => return Err("block6 does not emit F5 schemes".into()),
                         fmm::scheme::Ring::F3 => {
                             let dd = q.d.rem_euclid(3);
                             if dd == 0 { return Err(format!("denominator {} divisible by 3", q.d)); }
                             match (q.n * dd).rem_euclid(3) {
-                                1 => tp[d] |= 1u64 << i,
-                                2 => tn[d] |= 1u64 << i,
+                                1 => tp[d] |= 1u128 << i,
+                                2 => tn[d] |= 1u128 << i,
                                 _ => {}
                             }
                         }
@@ -991,15 +991,15 @@ pub fn mpl_to_f3_main(args: &[String]) -> i32 {
         let fmt = fmm::scheme::Format::new(m, n, p)?;
         let (mut terms, mut neg) = (Vec::with_capacity(raw.len()), Vec::with_capacity(raw.len()));
         for [a, b, c] in &raw {
-            let (mut tp, mut tn) = ([0u64; 3], [0u64; 3]);
+            let (mut tp, mut tn) = ([0u128; 3], [0u128; 3]);
             for (d, v) in [a, b, c].iter().enumerate() {
                 for (i, &q) in v.iter().enumerate() {
                     if q.n == 0 { continue; }
                     let dd = q.d.rem_euclid(3);
                     if dd == 0 { return Err(format!("denominator {} divisible by 3", q.d)); }
                     match (q.n * dd).rem_euclid(3) {
-                        1 => tp[d] |= 1u64 << i,
-                        2 => tn[d] |= 1u64 << i,
+                        1 => tp[d] |= 1u128 << i,
+                        2 => tn[d] |= 1u128 << i,
                         _ => {}
                     }
                 }
@@ -1118,15 +1118,15 @@ pub fn block6_s40_main(args: &[String]) -> i32 {
             let fmt = fmm::scheme::Format::parse(&format!("{op}6"))?;
             let (mut terms, mut neg) = (Vec::with_capacity(out.len()), Vec::with_capacity(out.len()));
             for [a, b, c] in &out {
-                let (mut tp, mut tn) = ([0u64; 3], [0u64; 3]);
+                let (mut tp, mut tn) = ([0u128; 3], [0u128; 3]);
                 for (d, v) in [a, b, c].iter().enumerate() {
                     for (i, &q) in v.iter().enumerate() {
                         if q.n == 0 { continue; }
                         let dd = q.d.rem_euclid(3);
                         if dd == 0 { return Err(format!("den {} div by 3", q.d)); }
                         match (q.n * dd).rem_euclid(3) {
-                            1 => tp[d] |= 1u64 << i,
-                            2 => tn[d] |= 1u64 << i,
+                            1 => tp[d] |= 1u128 << i,
+                            2 => tn[d] |= 1u128 << i,
                             _ => {}
                         }
                     }
@@ -1329,12 +1329,12 @@ pub fn block8_main(args: &[String]) -> i32 {
             let fmt = fmm::scheme::Format::parse(&format!("{op}{n}"))?;
             let mut terms = Vec::with_capacity(out.len());
             for [a, b, c] in &out {
-                let mut tp = [0u64; 3];
+                let mut tp = [0u128; 3];
                 for (d, v) in [a, b, c].iter().enumerate() {
                     for (i, &q) in v.iter().enumerate() {
                         if q.n == 0 { continue; }
                         if q.d % 2 == 0 { return Err(format!("even den {}", q.d)); }
-                        if q.n.rem_euclid(2) != 0 { tp[d] |= 1u64 << i; }
+                        if q.n.rem_euclid(2) != 0 { tp[d] |= 1u128 << i; }
                     }
                 }
                 if tp[0] != 0 && tp[1] != 0 && tp[2] != 0 { terms.push(tp); }
@@ -1347,15 +1347,15 @@ pub fn block8_main(args: &[String]) -> i32 {
             let fmt = fmm::scheme::Format::parse(&format!("{op}{n}"))?;
             let (mut terms, mut neg) = (Vec::with_capacity(out.len()), Vec::with_capacity(out.len()));
             for [a, b, c] in &out {
-                let (mut tp, mut tn) = ([0u64; 3], [0u64; 3]);
+                let (mut tp, mut tn) = ([0u128; 3], [0u128; 3]);
                 for (d, v) in [a, b, c].iter().enumerate() {
                     for (i, &q) in v.iter().enumerate() {
                         if q.n == 0 { continue; }
                         let dd = q.d.rem_euclid(3);
                         if dd == 0 { return Err(format!("den {} div by 3", q.d)); }
                         match (q.n * dd).rem_euclid(3) {
-                            1 => tp[d] |= 1u64 << i,
-                            2 => tn[d] |= 1u64 << i,
+                            1 => tp[d] |= 1u128 << i,
+                            2 => tn[d] |= 1u128 << i,
                             _ => {}
                         }
                     }
@@ -1484,12 +1484,12 @@ pub fn border_main(args: &[String]) -> i32 {
             let fmt = fmm::scheme::Format::parse(&format!("{op}{n}"))?;
             let mut terms = Vec::with_capacity(out.len());
             for [a, b_v, c] in &out {
-                let mut tp = [0u64; 3];
+                let mut tp = [0u128; 3];
                 for (d, v) in [a, b_v, c].iter().enumerate() {
                     for (i, &q) in v.iter().enumerate() {
                         if q.n == 0 { continue; }
                         if q.d % 2 == 0 { return Err(format!("even den {}", q.d)); }
-                        if q.n.rem_euclid(2) != 0 { tp[d] |= 1u64 << i; }
+                        if q.n.rem_euclid(2) != 0 { tp[d] |= 1u128 << i; }
                     }
                 }
                 if tp[0] != 0 && tp[1] != 0 && tp[2] != 0 { terms.push(tp); }
@@ -1502,19 +1502,19 @@ pub fn border_main(args: &[String]) -> i32 {
             let fmt = fmm::scheme::Format::parse(&format!("{op}{n}"))?;
             let (mut terms, mut neg) = (Vec::with_capacity(out.len()), Vec::with_capacity(out.len()));
             for [a, b_v, c] in &out {
-                let (mut tp, mut tn) = ([0u64; 3], [0u64; 3]);
+                let (mut tp, mut tn) = ([0u128; 3], [0u128; 3]);
                 for (d, v) in [a, b_v, c].iter().enumerate() {
                     for (i, &q) in v.iter().enumerate() {
                         if q.n == 0 { continue; }
                         if mode == "zt" {
                             if q.d != 1 || q.n.abs() != 1 { return Err(format!("non-ternary entry {}/{}", q.n, q.d)); }
-                            if q.n == 1 { tp[d] |= 1u64 << i; } else { tn[d] |= 1u64 << i; }
+                            if q.n == 1 { tp[d] |= 1u128 << i; } else { tn[d] |= 1u128 << i; }
                         } else {
                             let dd = q.d.rem_euclid(3);
                             if dd == 0 { return Err(format!("den {} div by 3", q.d)); }
                             match (q.n * dd).rem_euclid(3) {
-                                1 => tp[d] |= 1u64 << i,
-                                2 => tn[d] |= 1u64 << i,
+                                1 => tp[d] |= 1u128 << i,
+                                2 => tn[d] |= 1u128 << i,
                                 _ => {}
                             }
                         }
@@ -1741,12 +1741,12 @@ pub fn block8_wide_main(args: &[String]) -> i32 {
             let fmt = fmm::scheme::Format::parse(&format!("{op}8"))?;
             let mut terms = Vec::with_capacity(out.len());
             for [a, b, c] in &out {
-                let mut tp = [0u64; 3];
+                let mut tp = [0u128; 3];
                 for (d, v) in [a, b, c].iter().enumerate() {
                     for (i, &q) in v.iter().enumerate() {
                         if q.n == 0 { continue; }
                         if q.d % 2 == 0 { return Err(format!("even den {}", q.d)); }
-                        if q.n.rem_euclid(2) != 0 { tp[d] |= 1u64 << i; }
+                        if q.n.rem_euclid(2) != 0 { tp[d] |= 1u128 << i; }
                     }
                 }
                 if tp[0] != 0 && tp[1] != 0 && tp[2] != 0 { terms.push(tp); }
@@ -1759,15 +1759,15 @@ pub fn block8_wide_main(args: &[String]) -> i32 {
             let fmt = fmm::scheme::Format::parse(&format!("{op}8"))?;
             let (mut terms, mut neg) = (Vec::with_capacity(out.len()), Vec::with_capacity(out.len()));
             for [a, b, c] in &out {
-                let (mut tp, mut tn) = ([0u64; 3], [0u64; 3]);
+                let (mut tp, mut tn) = ([0u128; 3], [0u128; 3]);
                 for (d, v) in [a, b, c].iter().enumerate() {
                     for (i, &q) in v.iter().enumerate() {
                         if q.n == 0 { continue; }
                         let dd = q.d.rem_euclid(3);
                         if dd == 0 { return Err(format!("den {} div by 3", q.d)); }
                         match (q.n * dd).rem_euclid(3) {
-                            1 => tp[d] |= 1u64 << i,
-                            2 => tn[d] |= 1u64 << i,
+                            1 => tp[d] |= 1u128 << i,
+                            2 => tn[d] |= 1u128 << i,
                             _ => {}
                         }
                     }
@@ -2401,12 +2401,12 @@ pub fn rect_seed_main(args: &[String]) -> i32 {
         if mode == "f2" {
             let mut f2_terms = Vec::with_capacity(terms.len());
             for [a, b, c] in &terms {
-                let mut tp = [0u64; 3];
+                let mut tp = [0u128; 3];
                 for (d, v) in [a, b, c].iter().enumerate() {
                     for (i, &q) in v.iter().enumerate() {
                         if q.n == 0 { continue; }
                         if q.d % 2 == 0 { return Err(format!("even den {} cannot reduce mod 2", q.d)); }
-                        if q.n.rem_euclid(2) != 0 { tp[d] |= 1u64 << i; }
+                        if q.n.rem_euclid(2) != 0 { tp[d] |= 1u128 << i; }
                     }
                 }
                 if tp[0] != 0 && tp[1] != 0 && tp[2] != 0 { f2_terms.push(tp); }
@@ -2418,15 +2418,15 @@ pub fn rect_seed_main(args: &[String]) -> i32 {
         if mode == "f3" {
             let (mut pos, mut neg) = (Vec::with_capacity(terms.len()), Vec::with_capacity(terms.len()));
             for [a, b, c] in &terms {
-                let (mut tp, mut tn) = ([0u64; 3], [0u64; 3]);
+                let (mut tp, mut tn) = ([0u128; 3], [0u128; 3]);
                 for (d, v) in [a, b, c].iter().enumerate() {
                     for (i, &q) in v.iter().enumerate() {
                         if q.n == 0 { continue; }
                         let dd = q.d.rem_euclid(3);
                         if dd == 0 { return Err(format!("den {} div by 3", q.d)); }
                         match (q.n * dd).rem_euclid(3) {
-                            1 => tp[d] |= 1u64 << i,
-                            2 => tn[d] |= 1u64 << i,
+                            1 => tp[d] |= 1u128 << i,
+                            2 => tn[d] |= 1u128 << i,
                             _ => {}
                         }
                     }
@@ -2443,12 +2443,12 @@ pub fn rect_seed_main(args: &[String]) -> i32 {
         if mode == "zt" {
             let (mut pos, mut neg) = (Vec::with_capacity(terms.len()), Vec::with_capacity(terms.len()));
             for [a, b, c] in &terms {
-                let (mut tp, mut tn) = ([0u64; 3], [0u64; 3]);
+                let (mut tp, mut tn) = ([0u128; 3], [0u128; 3]);
                 for (d, v) in [a, b, c].iter().enumerate() {
                     for (i, &q) in v.iter().enumerate() {
                         if q.n == 0 { continue; }
                         if q.d != 1 || q.n.abs() > 1 { return Err(format!("non-ZT entry {}/{}", q.n, q.d)); }
-                        if q.n > 0 { tp[d] |= 1u64 << i; } else { tn[d] |= 1u64 << i; }
+                        if q.n > 0 { tp[d] |= 1u128 << i; } else { tn[d] |= 1u128 << i; }
                     }
                 }
                 pos.push(tp);

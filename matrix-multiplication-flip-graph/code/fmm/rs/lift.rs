@@ -284,12 +284,12 @@ pub fn ternary_lift(s: &Scheme, budget: u64, seed: u64) -> LiftReport {
         let mut terms = Vec::with_capacity(s.rank());
         let mut negs = Vec::with_capacity(s.rank());
         for (t, term) in s.terms.iter().enumerate() {
-            let (mut out_p, mut out_n) = ([0u64; 3], [0u64; 3]);
+            let (mut out_p, mut out_n) = ([0u128; 3], [0u128; 3]);
             for d in 0..3 {
-                let (mut p, mut q) = (0u64, 0u64);
+                let (mut p, mut q) = (0u128, 0u128);
                 for e in bits(term[d]) {
                     let is_neg = var.get(&(t, d, e)).is_some_and(|&v| x[v]);
-                    if is_neg { q |= 1u64 << e } else { p |= 1u64 << e }
+                    if is_neg { q |= 1u128 << e } else { p |= 1u128 << e }
                 }
                 out_p[d] = p;
                 out_n[d] = q;
@@ -1925,11 +1925,11 @@ pub fn hensel_quad_lift(
 }
 
 /// Index of the lowest set bit (usize::MAX for 0): the frozen entry of the 2R scaling gauge.
-fn first_bit(m: u64) -> usize {
+fn first_bit(m: u128) -> usize {
     if m == 0 { usize::MAX } else { m.trailing_zeros() as usize }
 }
 
-fn bits(mut m: u64) -> impl Iterator<Item = usize> {
+fn bits(mut m: u128) -> impl Iterator<Item = usize> {
     std::iter::from_fn(move || {
         (m != 0).then(|| {
             let i = m.trailing_zeros() as usize;
@@ -1954,6 +1954,23 @@ mod tests {
     }
 
     #[test]
+    fn high_bit_ternary_and_hensel_lifts() {
+        let mut s = Scheme::naive(Format::parse("1x1x128").unwrap());
+        let a = 1u128 << 126;
+        let b = 1u128 << 127;
+        // A characteristic-two flip on the final two coordinates, with a sign
+        // change needed when the same support is reconstructed over Z.
+        s.terms[126] = [1, a | b, a];
+        s.terms[127] = [1, b, a | b];
+        s.verify().unwrap();
+        ternary_lift(&s, 1 << 16, 1).lifted.unwrap().verify().unwrap();
+        assert!(general_mod4(&s));
+        for h in [hensel_support_rational(&s, 2, 1), hensel_rational(&s, 2, 1)] {
+            assert!(matches!(h, HenselOutcome::Lifted { den: 1, .. }), "{h:?}");
+        }
+    }
+
+    #[test]
     fn naive_lifts() {
         let s = Scheme::naive(Format::new(3, 4, 5).unwrap());
         let r = ternary_lift(&s, 1 << 16, 1);
@@ -1966,7 +1983,7 @@ mod tests {
     #[test]
     fn strassen_image_lifts() {
         // F2 image of a ternary Strassen scheme must lift back.
-        let m = |v: &[usize]| v.iter().fold(0u64, |a, &i| a | 1u64 << i);
+        let m = |v: &[usize]| v.iter().fold(0u128, |a, &i| a | 1u128 << i);
         let zz = |p: &[usize], n: &[usize]| (m(p), m(n));
         let pairs = vec![
             [zz(&[0, 3], &[]), zz(&[0, 3], &[]), zz(&[0, 3], &[])],

@@ -7,10 +7,9 @@
 //! The scheme is valid over F2 iff `sum_t a_t (x) b_t (x) c_t` equals the tensor with ones at
 //! `(i*n+j, j*p+k, i*p+k)` for all i, j, k. (No transposition of C.)
 //!
-//! Ring `ZT` (coefficients in {-1,0,1}, schemes valid over Z): each factor is packed into one
-//! u64 as `pos | neg << 32` (bit i of pos / neg: coefficient +1 / -1 at entry i), so every matrix
-//! must have at most 32 entries. Validity is the exact integer Brent check. Text form: each factor
-//! is a string over {+,-,0} of the matrix length (row-major), with a `field=ZT` header line.
+//! Each factor uses one `u128` per sign plane, for up to 128 coordinates per mode.
+//! ZT validity is the exact integer Brent check. Text uses one hexadecimal mask per F2 factor
+//! or one character per coordinate for signed rings.
 
 use std::fmt;
 
@@ -398,8 +397,8 @@ impl Format {
         if m == 0 || n == 0 || p == 0 {
             return Err(format!("format {f} has a zero dimension"));
         }
-        if f.dims().iter().any(|&d| d > 64) {
-            return Err(format!("format {f}: each matrix must have at most 64 entries (u64 masks)"));
+        if [(m, n), (n, p), (m, p)].iter().any(|&(a, b)| a > 128 / b) {
+            return Err(format!("format {f}: each matrix must have at most 128 entries (u128 masks)"));
         }
         Ok(f)
     }
@@ -540,8 +539,8 @@ impl Format {
         } else {
             return None;
         };
-        if op.dims().iter().any(|&d| d > 64) {
-            return Some(Err(format!("bad format {t:?}: a mode has more than 64 entries (u64 masks)")));
+        if op.dims().iter().any(|&d| d > 128) {
+            return Some(Err(format!("bad format {t:?}: a mode has more than 128 entries (u128 masks)")));
         }
         Some(Ok(Format::Rect(op)))
     }
@@ -567,8 +566,8 @@ impl Format {
             StructOp::Mul(Kind::G, Kind::G) => return Some(Format::new(n, n, n)),
             _ => {}
         }
-        if op.dims(n).iter().any(|&d| d > 64) {
-            return Some(Err(format!("bad format {t:?}: a mode has more than 64 entries (u64 masks)")));
+        if op.dims(n).iter().any(|&d| d > 128) {
+            return Some(Err(format!("bad format {t:?}: a mode has more than 128 entries (u128 masks)")));
         }
         Some(Ok(Format::Struct(op, n)))
     }
@@ -591,8 +590,8 @@ impl Format {
         }
     }
 
-    pub fn masks(&self) -> [u64; 3] {
-        self.dims().map(|d| if d == 64 { u64::MAX } else { (1u64 << d) - 1 })
+    pub fn masks(&self) -> Term {
+        self.dims().map(|d| u128::MAX >> (128 - d))
     }
 
     pub fn naive_rank(&self) -> usize {
@@ -660,7 +659,7 @@ impl fmt::Display for Format {
     }
 }
 
-pub type Term = [u64; 3];
+pub type Term = [u128; 3];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum Ring {
@@ -729,51 +728,51 @@ impl Scheme {
     }
 }
 
-/// Signed ternary factor helpers (up to 64 entries per mode: separate `pos` and `neg` u64 masks).
+/// Signed ternary factor helpers (up to 128 entries per mode: separate `pos` and `neg` u128 masks).
 pub mod zt {
     /// Coefficient at entry i (-1, 0 or 1).
     #[inline]
-    pub fn coef(p: u64, n: u64, i: usize) -> i32 {
+    pub fn coef(p: u128, n: u128, i: usize) -> i32 {
         ((p >> i) & 1) as i32 - ((n >> i) & 1) as i32
     }
-    pub fn to_string(p: u64, n: u64, len: usize) -> String {
+    pub fn to_string(p: u128, n: u128, len: usize) -> String {
         (0..len).map(|i| match coef(p, n, i) { 1 => '+', -1 => '-', _ => '0' }).collect()
     }
     /// F5 coefficient (-2..2) at entry i from sign masks and the |x| = 2 mask.
     #[inline]
-    pub fn coef5(p: u64, n: u64, t: u64, i: usize) -> i32 {
+    pub fn coef5(p: u128, n: u128, t: u128, i: usize) -> i32 {
         coef(p, n, i) * (1 + ((t >> i) & 1) as i32)
     }
     /// F5 text: `+`/`-` = +-1, `P`/`M` = +-2, `0`.
-    pub fn to_string5(p: u64, n: u64, t: u64, len: usize) -> String {
+    pub fn to_string5(p: u128, n: u128, t: u128, len: usize) -> String {
         (0..len).map(|i| match coef5(p, n, t, i) { 1 => '+', -1 => '-', 2 => 'P', -2 => 'M', _ => '0' }).collect()
     }
-    pub fn from_str5(s: &str) -> Option<(u64, u64, u64)> {
-        let (mut p, mut n, mut t) = (0u64, 0u64, 0u64);
+    pub fn from_str5(s: &str) -> Option<(u128, u128, u128)> {
+        let (mut p, mut n, mut t) = (0u128, 0u128, 0u128);
         for (i, ch) in s.chars().enumerate() {
-            if i >= 64 {
+            if i >= 128 {
                 return None;
             }
             match ch {
-                '+' => p |= 1u64 << i,
-                '-' => n |= 1u64 << i,
-                'P' => { p |= 1u64 << i; t |= 1u64 << i; }
-                'M' => { n |= 1u64 << i; t |= 1u64 << i; }
+                '+' => p |= 1u128 << i,
+                '-' => n |= 1u128 << i,
+                'P' => { p |= 1u128 << i; t |= 1u128 << i; }
+                'M' => { n |= 1u128 << i; t |= 1u128 << i; }
                 '0' => {}
                 _ => return None,
             }
         }
         Some((p, n, t))
     }
-    pub fn from_str(s: &str) -> Option<(u64, u64)> {
-        let (mut p, mut n) = (0u64, 0u64);
+    pub fn from_str(s: &str) -> Option<(u128, u128)> {
+        let (mut p, mut n) = (0u128, 0u128);
         for (i, ch) in s.chars().enumerate() {
-            if i >= 64 {
+            if i >= 128 {
                 return None;
             }
             match ch {
-                '+' => p |= 1u64 << i,
-                '-' => n |= 1u64 << i,
+                '+' => p |= 1u128 << i,
+                '-' => n |= 1u128 << i,
                 '0' => {}
                 _ => return None,
             }
@@ -782,7 +781,7 @@ pub mod zt {
     }
 }
 
-fn bits(mut x: u64) -> impl Iterator<Item = usize> {
+fn bits(mut x: u128) -> impl Iterator<Item = usize> {
     std::iter::from_fn(move || {
         if x == 0 {
             None
@@ -809,7 +808,7 @@ impl Scheme {
                 for i in 0..m {
                     for j in 0..n {
                         for k in 0..p {
-                            terms.push([1u64 << (i * n + j), 1u64 << (j * p + k), 1u64 << (i * p + k)]);
+                            terms.push([1u128 << (i * n + j), 1u128 << (j * p + k), 1u128 << (i * p + k)]);
                             if ring.is_signed() {
                                 neg.push([0, 0, 0]);
                             }
@@ -823,14 +822,14 @@ impl Scheme {
                         let k = i ^ j;
                         if ring.is_signed() {
                             if OCTO_SIGN[i][j] > 0 {
-                                terms.push([1u64 << i, 1u64 << j, 1u64 << k]);
+                                terms.push([1u128 << i, 1u128 << j, 1u128 << k]);
                                 neg.push([0, 0, 0]);
                             } else {
-                                terms.push([1u64 << i, 1u64 << j, 0]);
-                                neg.push([0, 0, 1u64 << k]);
+                                terms.push([1u128 << i, 1u128 << j, 0]);
+                                neg.push([0, 0, 1u128 << k]);
                             }
                         } else {
-                            terms.push([1u64 << i, 1u64 << j, 1u64 << k]);
+                            terms.push([1u128 << i, 1u128 << j, 1u128 << k]);
                         }
                     }
                 }
@@ -839,7 +838,7 @@ impl Scheme {
                 for i in 0..n {
                     for j in i..n {
                         for k in j..n {
-                            terms.push([1u64 << ut_idx(n, i, j), 1u64 << ut_idx(n, j, k), 1u64 << ut_idx(n, i, k)]);
+                            terms.push([1u128 << ut_idx(n, i, j), 1u128 << ut_idx(n, j, k), 1u128 << ut_idx(n, i, k)]);
                             if ring.is_signed() {
                                 neg.push([0, 0, 0]);
                             }
@@ -851,14 +850,14 @@ impl Scheme {
                 for (a, b, c, sg) in op.entries(n) {
                     if ring.is_signed() {
                         if sg > 0 {
-                            terms.push([1u64 << a, 1u64 << b, 1u64 << c]);
+                            terms.push([1u128 << a, 1u128 << b, 1u128 << c]);
                             neg.push([0, 0, 0]);
                         } else {
-                            terms.push([1u64 << a, 1u64 << b, 0]);
-                            neg.push([0, 0, 1u64 << c]);
+                            terms.push([1u128 << a, 1u128 << b, 0]);
+                            neg.push([0, 0, 1u128 << c]);
                         }
                     } else {
-                        terms.push([1u64 << a, 1u64 << b, 1u64 << c]);
+                        terms.push([1u128 << a, 1u128 << b, 1u128 << c]);
                     }
                 }
             }
@@ -866,14 +865,14 @@ impl Scheme {
                 for (a, b, c, sg) in op.entries() {
                     if ring.is_signed() {
                         if sg > 0 {
-                            terms.push([1u64 << a, 1u64 << b, 1u64 << c]);
+                            terms.push([1u128 << a, 1u128 << b, 1u128 << c]);
                             neg.push([0, 0, 0]);
                         } else {
-                            terms.push([1u64 << a, 1u64 << b, 0]);
-                            neg.push([0, 0, 1u64 << c]);
+                            terms.push([1u128 << a, 1u128 << b, 0]);
+                            neg.push([0, 0, 1u128 << c]);
                         }
                     } else {
-                        terms.push([1u64 << a, 1u64 << b, 1u64 << c]);
+                        terms.push([1u128 << a, 1u128 << b, 1u128 << c]);
                     }
                 }
             }
@@ -881,19 +880,19 @@ impl Scheme {
                 for (a, b, c, sg) in lie_entries(n) {
                     if ring.is_signed() {
                         if sg > 0 {
-                            terms.push([1u64 << a, 1u64 << b, 1u64 << c]);
+                            terms.push([1u128 << a, 1u128 << b, 1u128 << c]);
                             neg.push([0, 0, 0]);
                         } else {
-                            terms.push([1u64 << a, 1u64 << b, 0]);
-                            neg.push([0, 0, 1u64 << c]);
+                            terms.push([1u128 << a, 1u128 << b, 0]);
+                            neg.push([0, 0, 1u128 << c]);
                         }
                     } else {
-                        terms.push([1u64 << a, 1u64 << b, 1u64 << c]);
+                        terms.push([1u128 << a, 1u128 << b, 1u128 << c]);
                     }
                 }
             }
         }
-        let two = if ring == Ring::F5 { vec![[0u64; 3]; terms.len()] } else { Vec::new() };
+        let two = if ring == Ring::F5 { vec![[0u128; 3]; terms.len()] } else { Vec::new() };
         Scheme { fmt, ring, terms, neg, two }
     }
 
@@ -906,7 +905,7 @@ impl Scheme {
     pub fn residual(&self) -> usize {
         let [da, db, _] = self.fmt.dims();
         // t[a * db + b] = mask over C-indices
-        let mut t = vec![0u64; da * db];
+        let mut t = vec![0u128; da * db];
         for &[a, b, c] in &self.terms {
             for ia in bits(a) {
                 for ib in bits(b) {
@@ -919,7 +918,7 @@ impl Scheme {
                 for i in 0..m {
                     for j in 0..n {
                         for k in 0..p {
-                            t[(i * n + j) * db + j * p + k] ^= 1u64 << (i * p + k);
+                            t[(i * n + j) * db + j * p + k] ^= 1u128 << (i * p + k);
                         }
                     }
                 }
@@ -927,7 +926,7 @@ impl Scheme {
             Format::Octonion => {
                 for i in 0..8 {
                     for j in 0..8 {
-                        t[i * db + j] ^= 1u64 << (i ^ j);
+                        t[i * db + j] ^= 1u128 << (i ^ j);
                     }
                 }
             }
@@ -935,24 +934,24 @@ impl Scheme {
                 for i in 0..n {
                     for j in i..n {
                         for k in j..n {
-                            t[ut_idx(n, i, j) * db + ut_idx(n, j, k)] ^= 1u64 << ut_idx(n, i, k);
+                            t[ut_idx(n, i, j) * db + ut_idx(n, j, k)] ^= 1u128 << ut_idx(n, i, k);
                         }
                     }
                 }
             }
             Format::Struct(op, n) => {
                 for (ia, ib, ic, _) in op.entries(n) {
-                    t[ia * db + ib] ^= 1u64 << ic;
+                    t[ia * db + ib] ^= 1u128 << ic;
                 }
             }
             Format::Rect(op) => {
                 for (ia, ib, ic, _) in op.entries() {
-                    t[ia * db + ib] ^= 1u64 << ic;
+                    t[ia * db + ib] ^= 1u128 << ic;
                 }
             }
             Format::LieBracket(n) => {
                 for (ia, ib, ic, _) in lie_entries(n) {
-                    t[ia * db + ib] ^= 1u64 << ic;
+                    t[ia * db + ib] ^= 1u128 << ic;
                 }
             }
         }
@@ -1112,14 +1111,14 @@ impl Scheme {
             }
             match ring {
                 Ring::F2 => {
-                    let mut t = [0u64; 3];
+                    let mut t = [0u128; 3];
                     for (d, h) in parts.iter().enumerate() {
-                        t[d] = u64::from_str_radix(h, 16).map_err(|e| format!("line {}: {e}", ln + 1))?;
+                        t[d] = u128::from_str_radix(h, 16).map_err(|e| format!("line {}: {e}", ln + 1))?;
                     }
                     terms.push(t);
                 }
                 Ring::ZT | Ring::F3 => {
-                    let (mut tp, mut tn) = ([0u64; 3], [0u64; 3]);
+                    let (mut tp, mut tn) = ([0u128; 3], [0u128; 3]);
                     for (d, h) in parts.iter().enumerate() {
                         let (p, n) = zt::from_str(h).ok_or(format!("line {}: bad signed factor {h:?}", ln + 1))?;
                         tp[d] = p;
@@ -1129,7 +1128,7 @@ impl Scheme {
                     neg.push(tn);
                 }
                 Ring::F5 => {
-                    let (mut tp, mut tn, mut tt) = ([0u64; 3], [0u64; 3], [0u64; 3]);
+                    let (mut tp, mut tn, mut tt) = ([0u128; 3], [0u128; 3], [0u128; 3]);
                     for (d, h) in parts.iter().enumerate() {
                         let (p, n, t) = zt::from_str5(h).ok_or(format!("line {}: bad F5 factor {h:?}", ln + 1))?;
                         tp[d] = p;
@@ -1188,6 +1187,20 @@ impl Scheme {
     /// Order-independent 64-bit fingerprint (for file names / deduplication of identical term sets).
     pub fn fingerprint(&self) -> u64 {
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let wide = self.fmt.dims().iter().any(|&d| d > 64);
+        let mut hash_mask = |v: u128| {
+            const PRIME: u64 = 0x0000_0100_0000_01B3;
+            if wide {
+                for word in [v as u64, (v >> 64) as u64] {
+                    let z = h ^ word;
+                    let z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                    let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+                    h = z ^ (z >> 31);
+                }
+            } else {
+                h = (h ^ v as u64).wrapping_mul(PRIME).rotate_left(17);
+            }
+        };
         if self.ring.is_signed() {
             let mut pairs: Vec<(Term, Term, Term)> =
                 (0..self.terms.len()).map(|k| (self.terms[k], self.neg[k], self.two_at(k))).collect();
@@ -1196,14 +1209,14 @@ impl Scheme {
                 // F5 also hashes the |x| = 2 masks; ZT/F3 fingerprints are unchanged.
                 let k = if self.ring == Ring::F5 { 3 } else { 0 };
                 for v in p.into_iter().chain(n).chain(t.into_iter().take(k)) {
-                    h = (h ^ v).wrapping_mul(0x0000_0100_0000_01B3).rotate_left(17);
+                    hash_mask(v);
                 }
             }
         } else {
             let mut terms = self.terms.clone();
             terms.sort_unstable();
             for t in terms.iter().flatten() {
-                h = (h ^ t).wrapping_mul(0x0000_0100_0000_01B3).rotate_left(17);
+                hash_mask(*t);
             }
         }
         h
@@ -1213,6 +1226,34 @@ impl Scheme {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wide_scheme_roundtrips_and_hashes_both_halves() {
+        assert!(Format::new(1, 1, 129).is_err());
+        assert!(Format::new(1, usize::MAX, usize::MAX).is_err());
+        let fmt = Format::parse("1x1x128").unwrap();
+        assert_eq!(fmt.masks(), [1, u128::MAX, u128::MAX]);
+        for fmt in [Format::parse("ug9").unwrap(), Format::parse("ug10").unwrap(), fmt] {
+            for ring in [Ring::F2, Ring::F3, Ring::ZT] {
+                let scheme = Scheme::naive_in(fmt, ring);
+                let mut decoded = Scheme::parse(&scheme.to_text("wide", "test")).unwrap();
+                assert_eq!(decoded, scheme);
+                decoded.verify().unwrap();
+                let last = decoded.rank() - 1;
+                let top = fmt.dims()[2] - 1;
+                decoded.terms[last][2] ^= 1u128 << top;
+                assert_ne!(decoded.fingerprint(), scheme.fingerprint());
+                assert!(decoded.verify().is_err());
+            }
+        }
+        let narrow = Scheme::naive(Format::new(2, 2, 2).unwrap());
+        let mut terms = narrow.terms.clone();
+        terms.sort_unstable();
+        let legacy = terms.iter().flatten().fold(0xcbf2_9ce4_8422_2325u64, |h, &m| {
+            (h ^ m as u64).wrapping_mul(0x0000_0100_0000_01B3).rotate_left(17)
+        });
+        assert_eq!(narrow.fingerprint(), legacy);
+    }
 
     #[test]
     fn naive_is_valid() {
@@ -1227,7 +1268,7 @@ mod tests {
     fn strassen_is_valid() {
         // A = [a0 a1; a2 a3], B = [b0 b1; b2 b3], C = [c0 c1; c2 c3] (row-major bits)
         let t = |a: &[usize], b: &[usize], c: &[usize]| {
-            let m = |v: &[usize]| v.iter().fold(0u64, |acc, &i| acc | 1 << i);
+            let m = |v: &[usize]| v.iter().fold(0u128, |acc, &i| acc | 1 << i);
             [m(a), m(b), m(c)]
         };
         let s = Scheme {
@@ -1254,7 +1295,7 @@ mod tests {
     /// Strassen with its true signs is valid over Z; flipping one sign breaks it over Z but not mod 2.
     #[test]
     fn strassen_over_z() {
-        let m = |v: &[usize]| v.iter().fold(0u64, |a, &i| a | 1u64 << i);
+        let m = |v: &[usize]| v.iter().fold(0u128, |a, &i| a | 1u128 << i);
         let z = |p: &[usize], n: &[usize]| (m(p), m(n));
         // M1=(A11+A22)(B11+B22) M2=(A21+A22)B11 M3=A11(B12-B22) M4=A22(B21-B11)
         // M5=(A11+A12)B22 M6=(A21-A11)(B11+B12) M7=(A12-A22)(B21+B22)

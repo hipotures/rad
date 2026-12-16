@@ -41,6 +41,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <cuda_runtime.h>
 #include <type_traits>
 
@@ -182,6 +183,66 @@ __device__ __forceinline__ uint32_t match_f(uint32_t mask, S64 v) {
   return __match_any_sync(mask, v.p) & __match_any_sync(mask, v.n);
 }
 
+// ABI order is low, high for F2 and positive low/high, negative low/high for signed rings.
+struct alignas(16) U128 {
+  uint64_t lo, hi;
+  __host__ __device__ constexpr U128(uint64_t lo = 0, uint64_t hi = 0) : lo(lo), hi(hi) {}
+  __device__ bool operator==(U128 v) const { return lo == v.lo && hi == v.hi; }
+  __device__ bool operator!=(U128 v) const { return !(*this == v); }
+  __device__ U128 operator^(U128 v) const { return {lo ^ v.lo, hi ^ v.hi}; }
+  __device__ U128& operator^=(U128 v) { lo ^= v.lo; hi ^= v.hi; return *this; }
+};
+
+struct alignas(16) S128 {
+  U128 p, n;
+};
+
+static_assert(sizeof(U128) == 2 * sizeof(uint64_t));
+static_assert(sizeof(S128) == 4 * sizeof(uint64_t));
+
+template <>
+__device__ __forceinline__ S128 zero_f<S128>() { return {}; }
+
+__device__ __forceinline__ bool is_zero(U128 v) { return (v.lo | v.hi) == 0; }
+__device__ __forceinline__ bool is_zero(S128 v) { return is_zero(v.p) && is_zero(v.n); }
+
+__device__ __forceinline__ bool any_nz(U128 a, U128 b, U128 c) {
+  return (a.lo | a.hi | b.lo | b.hi | c.lo | c.hi) != 0;
+}
+__device__ __forceinline__ bool any_nz(S128 a, S128 b, S128 c) {
+  return any_nz(a.p, b.p, c.p) || any_nz(a.n, b.n, c.n);
+}
+__device__ __forceinline__ U128 shfl_f(uint32_t mask, U128 v, int lane) {
+  return {shfl_f(mask, v.lo, lane), shfl_f(mask, v.hi, lane)};
+}
+__device__ __forceinline__ S128 shfl_f(uint32_t mask, S128 v, int lane) {
+  return {shfl_f(mask, v.p, lane), shfl_f(mask, v.n, lane)};
+}
+__device__ __forceinline__ U128 shfl_xor_f(uint32_t mask, U128 v, int lane) {
+  return {shfl_xor_f(mask, v.lo, lane), shfl_xor_f(mask, v.hi, lane)};
+}
+__device__ __forceinline__ S128 shfl_xor_f(uint32_t mask, S128 v, int lane) {
+  return {shfl_xor_f(mask, v.p, lane), shfl_xor_f(mask, v.n, lane)};
+}
+__device__ __forceinline__ uint32_t match_f(uint32_t mask, U128 v) {
+  return match_f(mask, v.lo) & match_f(mask, v.hi);
+}
+__device__ __forceinline__ uint32_t match_f(uint32_t mask, S128 v) {
+  return match_f(mask, v.p) & match_f(mask, v.n);
+}
+
+template <typename F>
+__device__ __forceinline__ bool factor_bit(F v, int bit) { return (v >> bit) & 1; }
+__device__ __forceinline__ bool factor_bit(U128 v, int bit) {
+  return bit < 64 ? factor_bit(v.lo, bit) : factor_bit(v.hi, bit - 64);
+}
+
+__device__ __forceinline__ int high_bit(uint32_t v) { return 31 - __clz(v); }
+__device__ __forceinline__ int high_bit(uint64_t v) { return 63 - __clzll(v); }
+__device__ __forceinline__ int high_bit(U128 v) {
+  return v.hi ? 64 + high_bit(v.hi) : high_bit(v.lo);
+}
+
 template <typename F>
 struct Tri {
   F a, b, c;
@@ -250,7 +311,7 @@ __device__ __forceinline__ F getc(const F (&t)[S][3], int s, int c) {
 
 template <typename F, int S>
 __device__ __forceinline__ void xorc(F (&t)[S][3], int s, int c, F v) {
-  if constexpr (!std::is_same_v<F, S64>) {
+  if constexpr (!std::is_same_v<F, S64> && !std::is_same_v<F, S128>) {
 #pragma unroll
     for (int i = 0; i < S; ++i)
 #pragma unroll
@@ -322,6 +383,23 @@ __device__ __forceinline__ S64 f3add(S64 u, S64 v) {
   return S64{((u.p | v.p) & ~(cancel | pp)) | nn, ((u.n | v.n) & ~(cancel | nn)) | pp};
 }
 
+__device__ __forceinline__ S128 zneg(S128 u) { return {u.n, u.p}; }
+__device__ __forceinline__ int znnz(S128 u) {
+  return __popcll(u.p.lo) + __popcll(u.p.hi) + __popcll(u.n.lo) + __popcll(u.n.hi);
+}
+__device__ __forceinline__ bool zadd(S128 u, S128 v, S128& r) {
+  S64 lo, hi;
+  if (!zadd(S64{u.p.lo, u.n.lo}, S64{v.p.lo, v.n.lo}, lo) ||
+      !zadd(S64{u.p.hi, u.n.hi}, S64{v.p.hi, v.n.hi}, hi)) return false;
+  r = {{lo.p, hi.p}, {lo.n, hi.n}};
+  return true;
+}
+__device__ __forceinline__ S128 f3add(S128 u, S128 v) {
+  const S64 lo = f3add(S64{u.p.lo, u.n.lo}, S64{v.p.lo, v.n.lo});
+  const S64 hi = f3add(S64{u.p.hi, u.n.hi}, S64{v.p.hi, v.n.hi});
+  return {{lo.p, hi.p}, {lo.n, hi.n}};
+}
+
 template <bool kF3, typename F>
 __device__ __forceinline__ bool sadd(F u, F v, F& r) {
   if constexpr (kF3) {
@@ -334,6 +412,9 @@ __device__ __forceinline__ bool sadd(F u, F v, F& r) {
 
 __device__ __forceinline__ int f2dist(uint32_t a, uint32_t b) { return __popc(a ^ b); }
 __device__ __forceinline__ int f2dist(uint64_t a, uint64_t b) { return __popcll(a ^ b); }
+__device__ __forceinline__ int f2dist(U128 a, U128 b) {
+  return f2dist(a.lo, b.lo) + f2dist(a.hi, b.hi);
+}
 
 template <bool kF3, typename F>
 __device__ __forceinline__ int zdist(F a, F b) {
@@ -366,6 +447,20 @@ __device__ __forceinline__ bool zsplit(uint32_t a, uint32_t b, uint32_t& u, uint
   return u != 0 && v != 0;
 }
 
+__device__ __forceinline__ bool zsplit(S128 a, S128 b, S128& u, S128& v) {
+  const S128 mp{{a.p.lo & b.p.lo, a.p.hi & b.p.hi}, {a.n.lo & b.n.lo, a.n.hi & b.n.hi}};
+  const S128 mn{{a.p.lo & b.n.lo, a.p.hi & b.n.hi}, {a.n.lo & b.p.lo, a.n.hi & b.p.hi}};
+  u = znnz(mp) >= znnz(mn) ? mp : mn;
+  v = {a.p ^ u.p, a.n ^ u.n};
+  return !is_zero(u) && !is_zero(v);
+}
+
+__device__ __forceinline__ bool zsplit(U128 a, U128 b, U128& u, U128& v) {
+  u = {a.lo & b.lo, a.hi & b.hi};
+  v = a ^ u;
+  return !is_zero(u) && !is_zero(v);
+}
+
 // Sign-canonical form (lowest non-zero coefficient +1); sgn = +1/-1 with u = sgn * key.
 __device__ __forceinline__ uint64_t zcanon(uint64_t u, int& sgn) {
   const uint32_t pp = static_cast<uint32_t>(u), nn = static_cast<uint32_t>(u >> 32);
@@ -386,6 +481,16 @@ __device__ __forceinline__ S64 zcanon(S64 u, int& sgn) {
 __device__ __forceinline__ int zeq(uint64_t u, uint64_t v) { return u == v ? 1 : (u == zneg(v) ? -1 : 0); }
 __device__ __forceinline__ int zeq(S64 u, S64 v) {
   return (u.p == v.p && u.n == v.n) ? 1 : ((u.p == v.n && u.n == v.p) ? -1 : 0);
+}
+
+__device__ __forceinline__ S128 zcanon(S128 u, int& sgn) {
+  if (u.p.lo | u.n.lo) zcanon(S64{u.p.lo, u.n.lo}, sgn);
+  else zcanon(S64{u.p.hi, u.n.hi}, sgn);
+  return sgn < 0 ? zneg(u) : u;
+}
+
+__device__ __forceinline__ int zeq(S128 u, S128 v) {
+  return u.p == v.p && u.n == v.n ? 1 : (u.p == v.n && u.n == v.p ? -1 : 0);
 }
 
 // v19.1: u * k for the +-1 rings (k = +-1); the F5V overload above reduces k mod 5.
@@ -549,11 +654,16 @@ struct SmemStore {
   __device__ __forceinline__ void put(int i, int c, F v) { r(i, c) = v; }
   __device__ __forceinline__ F col(int i, int c) const { return r(i, c); }
   __device__ __forceinline__ F get(int s, int c) const { return r(s, c); }
-  __device__ __forceinline__ void xr(int s, int c, F v) { if constexpr (!std::is_same_v<F, S64>) r(s, c) ^= v; }
+  __device__ __forceinline__ void xr(int s, int c, F v) { if constexpr (!std::is_same_v<F, S64> && !std::is_same_v<F, S128>) r(s, c) ^= v; }
   __device__ __forceinline__ void set(int s, int c, F v) { r(s, c) = v; }
   __device__ __forceinline__ Tri<F> term(int s) const { return Tri<F>{r(s, 0), r(s, 1), r(s, 2)}; }
   __device__ __forceinline__ void put_term(int s, Tri<F> v) { r(s, 0) = v.a; r(s, 1) = v.b; r(s, 2) = v.c; }
 };
+
+// The two-limb kernels keep the same warp-planar layout in global memory.
+// At 1024 terms, a signed walk alone needs 96 KiB before accounting for other warps.
+template <typename F>
+constexpr bool kGlobalTerms = std::is_same_v<F, U128> || std::is_same_v<F, S128>;
 
 template <typename F, int S, bool kFullSettle, bool kUseGroups, bool kZT = false, bool kSm = false, bool kF3 = false>
 __global__ void FMM_BOUNDS
@@ -572,11 +682,16 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
 #endif
   using Store = typename std::conditional<kSm, SmemStore<F, S>, RegStore<F, S>>::type;
   Store t;
-  if constexpr (kSm) t.p = reinterpret_cast<F*>(fg_smem) + (threadIdx.x >> 5) * (S * 3 * 32) + lane;
+  if constexpr (kGlobalTerms<F>) {
+    static_assert(kSm);
+    t.p = st.terms + base + lane;
+  } else {
+    if constexpr (kSm) t.p = reinterpret_cast<F*>(fg_smem) + (threadIdx.x >> 5) * (S * 3 * 32) + lane;
 #pragma unroll
-  for (int s = 0; s < S; ++s)
+    for (int s = 0; s < S; ++s)
 #pragma unroll
-    for (int c = 0; c < 3; ++c) t.put(s, c, st.terms[base + (s * 3 + c) * 32 + lane]);
+      for (int c = 0; c < 3; ++c) t.put(s, c, st.terms[base + (s * 3 + c) * 32 + lane]);
+  }
   // Live-slot mask: probes and plus transitions only sample occupied slots.
   uint32_t live = live_mask<F, S>(t);
   if constexpr (kCompact) {
@@ -588,7 +703,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       live = (live | (1u << hole)) & ~(1u << last);
     }
   }
-  constexpr uint32_t kAllSlots = (S >= 32) ? 0xffffffffu : ((1u << S) - 1u);
+  constexpr uint32_t kAllSlots = 0xffffffffu >> (32 - S);
 
   unsigned long long ls = st.lane_rng[w * 32 + lane];
 #ifdef FMM_LEAN_LANE
@@ -882,7 +997,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
           if (k < g) {
             const int l = __ffs(rem2) - 1;
             rem2 &= rem2 - 1;
-            const F v = __shfl_sync(kFull, mine, l);
+            const F v = shfl_f(kFull, mine, l);
             if ((lane >> k) & 1) acc ^= v;
           }
         }
@@ -908,16 +1023,16 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
         if (k < g && kdep < 0) {
           const int l = __ffs(rem) - 1;
           rem &= rem - 1;
-          F v = __shfl_sync(kFull, mine, l);
+          F v = shfl_f(kFull, mine, l);
           uint32_t mk = 1u << k;
 #pragma unroll
           for (int j = 0; j < kMaxGroup; ++j)
-            if (j < nb && ((v >> piv[j]) & 1)) { v ^= bv[j]; mk ^= bm[j]; }
+            if (j < nb && factor_bit(v, piv[j])) { v ^= bv[j]; mk ^= bm[j]; }
           if (v == 0) {
             dep = mk;
             kdep = k;
           } else {
-            const int pv = (sizeof(F) == 8 ? 63 - __clzll(static_cast<long long>(v)) : 31 - __clz(static_cast<int>(v)));
+            const int pv = high_bit(v);
 #pragma unroll
             for (int j = 0; j < kMaxGroup; ++j)
               if (j == nb) { bv[j] = v; bm[j] = mk; piv[j] = pv; }
@@ -929,7 +1044,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
 #endif
       if (kdep >= 0) {
         const int lk = nth_bit(G, kdep);
-        const F wk = __shfl_sync(kFull, t.get(s_own, f), lk);
+        const F wk = shfl_f(kFull, t.get(s_own, f), lk);
         const bool in_g = (G >> lane) & 1u;
         const int my_idx = __popc(G & ((1u << lane) - 1u));
         const bool upd = in_g && lane != lk && ((dep >> my_idx) & 1u);
@@ -1516,7 +1631,7 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
       } else {
       // One shuffle serves both sides: x needs y[e], y needs x[f].
       const bool is_x = lane == x;
-      const F got = __shfl_sync(kFull, t.get(s, is_x ? f : e), is_x ? y : x);
+      const F got = shfl_f(kFull, t.get(s, is_x ? f : e), is_x ? y : x);
       if (is_x) t.xr(s, e, got);
       if (lane == y) t.xr(s, f, got);
       ++cnt.flips;
@@ -1526,12 +1641,12 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
         // and y only in mode f, so a new reducible pair needs a term equal to x in mode e or to
         // y in mode f. Without such a hit (and with no zero factor) settle would do nothing.
         const F nv = t.get(s, is_x ? e : f);
-        const F qx = __shfl_sync(kFull, nv, x), qy = __shfl_sync(kFull, nv, y);
+        const F qx = shfl_f(kFull, nv, x), qy = shfl_f(kFull, nv, y);
 #ifdef FMM_F2_EXACT
         // Exact test: a pair (x, u) is reducible only if u agrees with x in two modes; y[d] = x[d],
         // x[f] and y[e] are unchanged (y received x[f], x received y[e]). (x, y) agree only in d.
-        const F xd = __shfl_sync(kFull, t.get(s, d), x);
-        const F xf = __shfl_sync(kFull, got, y), ye = __shfl_sync(kFull, got, x);
+        const F xd = shfl_f(kFull, t.get(s, d), x);
+        const F xf = shfl_f(kFull, got, y), ye = shfl_f(kFull, got, x);
 #endif
         bool hit = false;
 #pragma unroll
@@ -1603,10 +1718,12 @@ walk_kernel(FgParams p, DevState<F> st, unsigned long long steps) {
     if (best <= target) break;
   }
 
+  if constexpr (!kGlobalTerms<F>) {
 #pragma unroll
-  for (int s = 0; s < S; ++s)
+    for (int s = 0; s < S; ++s)
 #pragma unroll
-    for (int c = 0; c < 3; ++c) st.terms[base + (s * 3 + c) * 32 + lane] = t.at(s, c);
+      for (int c = 0; c < 3; ++c) st.terms[base + (s * 3 + c) * 32 + lane] = t.at(s, c);
+  }
 #ifdef FMM_LEAN_LANE
   ls = (ls & 0xFFFFFFFF00000000ULL) | ls32;
 #endif
@@ -1693,8 +1810,8 @@ template <typename F, int S, bool A, bool B, bool Z, bool M, bool F3 = false>
 void run(const Handle* h, unsigned long long steps) {
   const int threads = 32 * kWarpsPerBlock;
   const int blocks = (h->p.walks + kWarpsPerBlock - 1) / kWarpsPerBlock;
-  const size_t sm = M ? size_t(kWarpsPerBlock) * S * 3 * 32 * sizeof(F) : 0;
-  if (M) {
+  const size_t sm = (M && !kGlobalTerms<F>) ? size_t(kWarpsPerBlock) * S * 3 * 32 * sizeof(F) : 0;
+  if constexpr (M && !kGlobalTerms<F>) {
     cudaFuncSetAttribute(walk_kernel<F, S, A, B, Z, M, F3>, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sm));
     cudaFuncSetAttribute(walk_kernel<F, S, A, B, Z, M, F3>, cudaFuncAttributePreferredSharedMemoryCarveout,
                          cudaSharedmemCarveoutMaxShared);
@@ -1775,7 +1892,30 @@ void launch_f3_wide(const Handle* h, unsigned long long steps) {
   run<S64, S, true, false, true, true, true>(h, steps);
 }
 
+constexpr int kSlots128 = 32;
+
+template <bool kF3>
+void launch_signed128(const Handle* h, unsigned long long steps) {
+  if (h->p.flags & kGroupReduce) return run<S128, kSlots128, true, true, true, true, kF3>(h, steps);
+  run<S128, kSlots128, true, false, true, true, kF3>(h, steps);
+}
+
+void launch128(const Handle* h, unsigned long long steps) {
+  if (h->p.ring == 1) return launch_signed128<false>(h, steps);
+  if (h->p.ring == 2) return launch_signed128<true>(h, steps);
+  switch (h->p.flags & (kSettle | kGroupReduce)) {
+    case kSettle: return run<U128, kSlots128, true, false, false, true>(h, steps);
+    case kGroupReduce: return run<U128, kSlots128, false, true, false, true>(h, steps);
+    case kSettle | kGroupReduce: return run<U128, kSlots128, true, true, false, true>(h, steps);
+    default: return run<U128, kSlots128, false, false, false, true>(h, steps);
+  }
+}
+
 bool dispatch(const Handle* h, unsigned long long steps) {
+  if (h->p.wide == 2) {
+    launch128(h, steps);
+    return true;
+  }
   if (h->p.ring == 3) {
     switch (h->S) {
 #define CASE(n) case n: launch_f5<n>(h, steps); return true;
@@ -1834,6 +1974,7 @@ bool dispatch(const Handle* h, unsigned long long steps) {
 
 int max_slots(const FgParams& p) { return p.ring == 3 ? 8 : (p.wide ? (p.ring ? 14 : 17) : 8); }
 size_t word_bytes(const FgParams& p) {
+  if (p.wide == 2) return p.ring == 0 ? sizeof(U128) : sizeof(S128);
   if (p.ring == 3) return 32;
   return (p.wide && p.ring) ? 16 : ((p.wide || p.ring) ? 8 : 4);
 }
@@ -1846,6 +1987,7 @@ const char* fg_last_error() { return g_err; }
 
 // Smallest supported slot count with 32*S >= need, or -1.
 int fg_slots_for(const FgParams& p, uint32_t need) {
+  if (p.wide == 2) return need <= 32 * kSlots128 ? kSlots128 : -1;
   for (int s = (p.wide || p.ring == 3) ? 2 : 1; s <= max_slots(p); ++s)
     if (32u * s >= need) return s;
   return -1;
@@ -1853,6 +1995,14 @@ int fg_slots_for(const FgParams& p, uint32_t need) {
 
 int fg_create(const FgParams* params, const uint64_t* starts, const uint32_t* start_ranks,
               const uint32_t* start_offsets, uint32_t n_starts, void** out) {
+  if (params->wide > 2 || params->ring > 3 || (params->wide == 2 && params->ring == 3)) {
+    snprintf(g_err, sizeof g_err, "unsupported CUDA width/ring combination");
+    return 1;
+  }
+  if (params->walks == 0) {
+    snprintf(g_err, sizeof g_err, "fg_create requires at least one walk");
+    return 1;
+  }
   if (n_starts == 0) {
     snprintf(g_err, sizeof g_err, "fg_create requires at least one start scheme");
     return 1;
@@ -1865,18 +2015,19 @@ int fg_create(const FgParams* params, const uint64_t* starts, const uint32_t* st
     if (start_ranks[k] > max_rank) max_rank = start_ranks[k];
   Handle* h = new Handle{};
   h->p = *params;
-  h->S = fg_slots_for(h->p, max_rank + h->p.slack + 1);
+  const uint64_t need = uint64_t(max_rank) + h->p.slack + 1;
+  h->S = need > UINT32_MAX ? -1 : fg_slots_for(h->p, static_cast<uint32_t>(need));
   if (h->S < 0) {
     snprintf(g_err, sizeof g_err, "rank %u + slack %u exceeds the largest build capacity", max_rank, h->p.slack);
     delete h;
     return 1;
   }
-  if (h->p.ring == 1 && ((h->p.flags & kSettle) == 0 || ((h->p.flags & kGroupReduce) && !(h->p.flags & kSmem)))) {
+  if (h->p.ring == 1 && ((h->p.flags & kSettle) == 0 || (h->p.wide != 2 && (h->p.flags & kGroupReduce) && !(h->p.flags & kSmem)))) {
     snprintf(g_err, sizeof g_err, "ZT kernels require kSettle (bit 0); ZT group reductions (bit 1) also require kSmem (bit 3)");
     delete h;
     return 1;
   }
-  if (h->p.ring == 2 && ((h->p.flags & kSettle) == 0 || ((h->p.flags & kGroupReduce) && !(h->p.flags & kSmem)))) {
+  if (h->p.ring == 2 && ((h->p.flags & kSettle) == 0 || (h->p.wide != 2 && (h->p.flags & kGroupReduce) && !(h->p.flags & kSmem)))) {
     snprintf(g_err, sizeof g_err, "F3 kernels require kSettle (bit 0); F3 group reductions (bit 1) also require kSmem (bit 3)");
     delete h;
     return 1;
@@ -1886,7 +2037,7 @@ int fg_create(const FgParams* params, const uint64_t* starts, const uint32_t* st
     delete h;
     return 1;
   }
-  if (h->p.wide && h->p.ring && (h->p.flags & kSmem) == 0) {
+  if (h->p.wide == 1 && h->p.ring && (h->p.flags & kSmem) == 0) {
     snprintf(g_err, sizeof g_err, "wide signed kernels require kSmem (bit 3)");
     delete h;
     return 1;
@@ -1918,7 +2069,9 @@ int fg_create(const FgParams* params, const uint64_t* starts, const uint32_t* st
       for (int c = 0; c < 3; ++c) {
         const size_t lane = i % 32, slot = i / 32;
         const size_t idx = w * S * 3 * 32 + (slot * 3 + c) * 32 + lane;
-        if (word == 32) {
+        if (h->p.wide == 2) {
+          std::memcpy(host + idx * word, start + (word / 8) * (3 * i + c), word);
+        } else if (word == 32) {
           const uint64_t* q = start + 4 * (3 * i + c);
           reinterpret_cast<F5V*>(host)[idx] = F5V{q[0], q[1], q[2], q[3]};
         } else if (word == 16) {
@@ -2039,8 +2192,7 @@ int fg_step(void* handle, unsigned long long steps, int* best_rank, int* best_wa
   return 0;
 }
 
-// Copies the best scheme of `walk` (non-empty terms only) into out (capacity 3*cap words, 6*cap u64s when word==16,
-// 12*cap u64s when word==32: per factor +1, -1, +2, -2 masks).
+// Copies non-empty terms into 3*cap factors, each using max(1,word/8) ABI u64s.
 int fg_get_best(void* handle, int walk, uint64_t* out, uint32_t cap, uint32_t* n) {
   Handle* h = static_cast<Handle*>(handle);
   const size_t S = h->S, word = word_bytes(h->p), per = S * 3 * 32;
@@ -2050,7 +2202,18 @@ int fg_get_best(void* handle, int walk, uint64_t* out, uint32_t cap, uint32_t* n
   uint32_t k = 0;
   for (size_t slot = 0; slot < S; ++slot)
     for (size_t lane = 0; lane < 32; ++lane) {
-      if (word == 32) {
+      if (h->p.wide == 2) {
+        uint64_t v[12];
+        const size_t limbs = word / sizeof(uint64_t);
+        bool nz = false;
+        for (int c = 0; c < 3; ++c) {
+          std::memcpy(v + c * limbs, buf + ((slot * 3 + c) * 32 + lane) * word, word);
+          for (size_t j = 0; j < limbs; ++j) nz |= v[c * limbs + j] != 0;
+        }
+        if (!nz) continue;
+        if (k < cap) std::memcpy(out + 3 * k * limbs, v, 3 * word);
+        ++k;
+      } else if (word == 32) {
         F5V v[3];
         for (int c = 0; c < 3; ++c) v[c] = reinterpret_cast<F5V*>(buf)[(slot * 3 + c) * 32 + lane];
         bool nz = false;
@@ -2120,7 +2283,9 @@ int fg_copy_walks(void* handle, const int* pairs, int n) {
   CK(cudaMalloc(&d, n * sizeof(int2)));
   CK(cudaMemcpy(d, pairs, n * sizeof(int2), cudaMemcpyHostToDevice));
   const size_t word = word_bytes(h->p);
-  if (word == 32) copy_walks_kernel<F5V><<<n, 128>>>(dev_state<F5V>(h), h->S, d, n);
+  if (h->p.wide == 2 && h->p.ring == 0) copy_walks_kernel<U128><<<n, 128>>>(dev_state<U128>(h), h->S, d, n);
+  else if (h->p.wide == 2) copy_walks_kernel<S128><<<n, 128>>>(dev_state<S128>(h), h->S, d, n);
+  else if (word == 32) copy_walks_kernel<F5V><<<n, 128>>>(dev_state<F5V>(h), h->S, d, n);
   else if (word == 16) copy_walks_kernel<S64><<<n, 128>>>(dev_state<S64>(h), h->S, d, n);
   else if (word == 8) copy_walks_kernel<uint64_t><<<n, 128>>>(dev_state<uint64_t>(h), h->S, d, n);
   else copy_walks_kernel<uint32_t><<<n, 128>>>(dev_state<uint32_t>(h), h->S, d, n);

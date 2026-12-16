@@ -9,7 +9,7 @@
 
 use fmm::lift::{HenselOutcome, general_mod4, general_mod4_and_hensel, hensel_quad_lift, hensel_support_rational, ternary_lift};
 use fmm::rng::Rng;
-use fmm::scheme::{Format, Kind, Ring, Scheme, StructOp};
+use fmm::scheme::{Format, Kind, Ring, Scheme, StructOp, Term};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -150,29 +150,29 @@ impl GroupAction {
     }
 
     #[inline]
-    fn apply(&self, s: usize, mode: usize, mut mask: u64) -> u64 {
+    fn apply(&self, s: usize, mode: usize, mut mask: u128) -> u128 {
         if s == 0 {
             return mask;
         }
         let mp = &self.pow_map[s][0][mode];
-        let mut out = 0u64;
+        let mut out = 0u128;
         while mask != 0 {
             let b = mask.trailing_zeros() as usize;
             mask &= mask - 1;
-            out |= 1u64 << mp[b];
+            out |= 1u128 << mp[b];
         }
         out
     }
 
     #[inline]
-    fn apply_term(&self, s: usize, t: [u64; 3]) -> [u64; 3] {
+    fn apply_term(&self, s: usize, t: Term) -> Term {
         [self.apply(s, 0, t[0]), self.apply(s, 1, t[1]), self.apply(s, 2, t[2])]
     }
 
     /// Canonical representative of a single-mode vector `v`: returns `(min_img, s_star, stab_period)`
     /// where `apply(s_star, mode, v) == min_img` and `stab_period` is the smallest `d >= 1` with `apply(d, mode, v) == v`.
     #[inline]
-    fn canon_vec(&self, mode: usize, v: u64) -> (u64, u8, u8) {
+    fn canon_vec(&self, mode: usize, v: u128) -> (u128, u8, u8) {
         let mut best = v;
         let mut bs = 0u8;
         let mut stab = self.g as u8;
@@ -190,7 +190,7 @@ impl GroupAction {
     }
 
     /// Period (orbit size) of a term `t`.
-    fn term_orbit_size(&self, t: [u64; 3]) -> usize {
+    fn term_orbit_size(&self, t: Term) -> usize {
         for s in 1..self.g {
             if self.apply_term(s, t) == t {
                 return s;
@@ -200,7 +200,7 @@ impl GroupAction {
     }
 
     /// Expand free orbits (size g) + fixed terms (size 1) into a full F2 Scheme.
-    fn expand(&self, fmt: Format, orbits: &[[u64; 3]], fixed: &[[u64; 3]]) -> Scheme {
+    fn expand(&self, fmt: Format, orbits: &[Term], fixed: &[Term]) -> Scheme {
         let mut terms = Vec::with_capacity(orbits.len() * self.g + fixed.len());
         for &t in orbits {
             for s in 0..self.g {
@@ -213,9 +213,9 @@ impl GroupAction {
 }
 
 /// Decompose naive F2 scheme into free orbits (size g) and fixed terms (size 1).
-fn naive_orbits(fmt: Format, act: &GroupAction) -> Result<(Vec<[u64; 3]>, Vec<[u64; 3]>), String> {
+fn naive_orbits(fmt: Format, act: &GroupAction) -> Result<(Vec<Term>, Vec<Term>), String> {
     let naive = Scheme::naive(fmt);
-    let mut used: HashSet<[u64; 3]> = HashSet::new();
+    let mut used: HashSet<Term> = HashSet::new();
     let mut orbits = Vec::new();
     let mut fixed = Vec::new();
     for &t in &naive.terms {
@@ -239,19 +239,19 @@ fn naive_orbits(fmt: Format, act: &GroupAction) -> Result<(Vec<[u64; 3]>, Vec<[u
     Ok((orbits, fixed))
 }
 
-type CanonTriple = [(u64, u8, u8); 3];
+type CanonTriple = [(u128, u8, u8); 3];
 
 /// Fast O(R) settle using cached canonical vectors: removes zero/short terms and merges any
 /// orbits sharing 2 modes under the same shift.
 fn settle_fast(
     act: &GroupAction,
-    orbits: &mut Vec<[u64; 3]>,
+    orbits: &mut Vec<Term>,
     canon: &mut Vec<CanonTriple>,
-    fixed: &mut Vec<[u64; 3]>,
+    fixed: &mut Vec<Term>,
     dirty: &mut Vec<usize>,
 ) {
     let g = act.g;
-    let recache = |idx: usize, orbits: &[[u64; 3]], canon: &mut [CanonTriple]| {
+    let recache = |idx: usize, orbits: &[Term], canon: &mut [CanonTriple]| {
         let t = orbits[idx];
         canon[idx] = [act.canon_vec(0, t[0]), act.canon_vec(1, t[1]), act.canon_vec(2, t[2])];
     };
@@ -364,9 +364,9 @@ fn settle_fast(
 /// Fast zero-allocation O(R) random-probe orbit flip. Returns true if a flip happened.
 fn step_orbit_fast(
     act: &GroupAction,
-    orbits: &mut Vec<[u64; 3]>,
+    orbits: &mut Vec<Term>,
     canon: &mut Vec<CanonTriple>,
-    fixed: &mut Vec<[u64; 3]>,
+    fixed: &mut Vec<Term>,
     dirty: &mut Vec<usize>,
     rng: &mut Rng,
 ) -> bool {
@@ -400,7 +400,7 @@ fn step_orbit_fast(
                         np[m1] ^= fixed[f][m1];
                         let ok_p = np[m1] == 0 || { let sz = act.term_orbit_size(np); sz == g || sz == 1 };
                         if !ok_p { continue; }
-                        let mut orb_sum = 0u64;
+                        let mut orb_sum = 0u128;
                         for k in 0..g {
                             orb_sum ^= act.apply(k, m2, orbits[p][m2]);
                         }
@@ -472,9 +472,9 @@ fn step_orbit_fast(
 /// Orbit plus transition: pick two distinct free orbits p != q and random shift s, split into 3 orbits (+g rank).
 fn plus_orbit(
     act: &GroupAction,
-    orbits: &mut Vec<[u64; 3]>,
+    orbits: &mut Vec<Term>,
     canon: &mut Vec<CanonTriple>,
-    fixed: &mut Vec<[u64; 3]>,
+    fixed: &mut Vec<Term>,
     dirty: &mut Vec<usize>,
     rng: &mut Rng,
 ) -> bool {
@@ -605,7 +605,7 @@ pub fn main(args: &[String]) -> i32 {
             let group = group_arc.clone();
             let mut orbits = init_orbits.clone();
             let mut fixed = init_fixed.clone();
-    let build_canon = |act: &GroupAction, orbs: &[[u64; 3]]| -> Vec<CanonTriple> {
+    let build_canon = |act: &GroupAction, orbs: &[Term]| -> Vec<CanonTriple> {
         orbs.iter().map(|&t| [act.canon_vec(0, t[0]), act.canon_vec(1, t[1]), act.canon_vec(2, t[2])]).collect()
     };
     let mut canon = build_canon(&act, &orbits);
@@ -879,36 +879,36 @@ impl Znx2Action {
     }
 
     #[inline]
-    fn inv_ab(&self, mut mask: u64) -> u64 {
+    fn inv_ab(&self, mut mask: u128) -> u128 {
         let Some(mp) = &self.ab_inv else { return mask; };
-        let mut out = 0u64;
+        let mut out = 0u128;
         while mask != 0 {
             let b = mask.trailing_zeros() as usize;
             mask &= mask - 1;
-            out |= 1u64 << mp[b];
+            out |= 1u128 << mp[b];
         }
         out
     }
 
     #[inline]
-    fn trans_c(&self, mut mask: u64) -> u64 {
-        let mut out = 0u64;
+    fn trans_c(&self, mut mask: u128) -> u128 {
+        let mut out = 0u128;
         while mask != 0 {
             let b = mask.trailing_zeros() as usize;
             mask &= mask - 1;
-            out |= 1u64 << self.c_trans[b];
+            out |= 1u128 << self.c_trans[b];
         }
         out
     }
 
     #[inline]
-    fn apply_g(&self, s: usize, sw: bool, t: [u64; 3]) -> [u64; 3] {
+    fn apply_g(&self, s: usize, sw: bool, t: Term) -> Term {
         let u = self.zn.apply_term(s, t);
         if sw { [self.inv_ab(u[1]), self.inv_ab(u[0]), self.trans_c(u[2])] } else { u }
     }
 
     #[inline]
-    fn orbit_size_2n(&self, t: [u64; 3]) -> usize {
+    fn orbit_size_2n(&self, t: Term) -> usize {
         let mut stab = 0usize;
         for sw in [false, true] {
             for s in 0..self.g {
@@ -922,7 +922,7 @@ impl Znx2Action {
 
     /// Canonical rep of mode 0/1 under Z_g x Z_2: (min_img, s_star, sw_star).
     #[inline]
-    fn canon_ab(&self, v: u64) -> (u64, u8, bool) {
+    fn canon_ab(&self, v: u128) -> (u128, u8, bool) {
         let mut best = v;
         let mut bs = 0u8;
         let mut bsw = false;
@@ -938,7 +938,7 @@ impl Znx2Action {
 
     /// Canonical rep of mode 2 under Z_g x Z_2: (min_img, s_star, sw_star).
     #[inline]
-    fn canon_c(&self, c: u64) -> (u64, u8, bool) {
+    fn canon_c(&self, c: u128) -> (u128, u8, bool) {
         let mut best = c;
         let mut bs = 0u8;
         let mut bsw = false;
@@ -952,7 +952,7 @@ impl Znx2Action {
         (best, bs, bsw)
     }
 
-    fn expand(&self, fmt: Format, free: &[[u64; 3]], sym: &[[u64; 3]]) -> Scheme {
+    fn expand(&self, fmt: Format, free: &[Term], sym: &[Term]) -> Scheme {
         let mut terms = Vec::with_capacity(free.len() * 2 * self.g + sym.len() * self.g);
         for &t in free {
             for sw in [false, true] {
@@ -969,9 +969,9 @@ impl Znx2Action {
         Scheme { fmt, ring: Ring::F2, terms, neg: Vec::new(), two: Vec::new() }
     }
 
-    fn naive_decomp(&self, fmt: Format) -> Result<(Vec<[u64; 3]>, Vec<[u64; 3]>), String> {
+    fn naive_decomp(&self, fmt: Format) -> Result<(Vec<Term>, Vec<Term>), String> {
         let naive = Scheme::naive(fmt);
-        let mut used = HashSet::<[u64; 3]>::new();
+        let mut used = HashSet::<Term>::new();
         let mut free = Vec::new();
         let mut sym = Vec::new();
         for &t in &naive.terms {
@@ -1004,18 +1004,18 @@ impl Znx2Action {
     }
 }
 
-type Znx2Canon = ((u64, u8, bool), (u64, u8, bool), (u64, u8, bool));
+type Znx2Canon = ((u128, u8, bool), (u128, u8, bool), (u128, u8, bool));
 
 #[inline]
-fn znx2_canon_of(act: &Znx2Action, t: [u64; 3]) -> Znx2Canon {
+fn znx2_canon_of(act: &Znx2Action, t: Term) -> Znx2Canon {
     (act.canon_ab(t[0]), act.canon_ab(t[1]), act.canon_c(t[2]))
 }
 
 fn znx2_settle(
     act: &Znx2Action,
-    free: &mut Vec<[u64; 3]>,
+    free: &mut Vec<Term>,
     fcanon: &mut Vec<Znx2Canon>,
-    sym: &mut Vec<[u64; 3]>,
+    sym: &mut Vec<Term>,
     dirty: &mut Vec<usize>,
 ) {
     let n = act.g;
@@ -1106,9 +1106,9 @@ fn znx2_settle(
 
 fn znx2_step(
     act: &Znx2Action,
-    free: &mut Vec<[u64; 3]>,
+    free: &mut Vec<Term>,
     fcanon: &mut Vec<Znx2Canon>,
-    sym: &mut Vec<[u64; 3]>,
+    sym: &mut Vec<Term>,
     dirty: &mut Vec<usize>,
     rng: &mut Rng,
 ) -> bool {
@@ -1232,9 +1232,9 @@ fn znx2_step(
 
 fn znx2_plus(
     act: &Znx2Action,
-    free: &mut Vec<[u64; 3]>,
+    free: &mut Vec<Term>,
     fcanon: &mut Vec<Znx2Canon>,
-    sym: &mut Vec<[u64; 3]>,
+    sym: &mut Vec<Term>,
     dirty: &mut Vec<usize>,
     rng: &mut Rng,
 ) -> bool {

@@ -1,5 +1,7 @@
 # GPU and telemetry preflight
 
+This report describes the original preflight base. See the [128-coordinate engine gate](engine-u128.md) for the subsequent implementation and validation.
+
 The catalog lacks the 16 assigned cells. The 14 search targets have
 characteristic-zero ternary border seeds that passed both exact verifiers.
 The two additional `gt` cells follow from `ug` by mode A/C exchange.

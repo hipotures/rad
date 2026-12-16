@@ -1,8 +1,9 @@
 # ISSAC structured N=9 and N=10 on agent-4090
 
-Preparation only. The existing GPU engine rejects 81- and 100-coordinate
-modes. Exact border schemes and the narrow CUDA telemetry control passed.
-The 12-hour campaign requires the full-width gate and explicit approval.
+The shared 128-coordinate engine passed the CPU-only and GPU release
+suites. Both `ug9` and `ug10` passed the F3 lift, ZT and Machina Visualis
+width smoke. The host is idle pending explicit approval for the 12-hour
+campaign.
 
 [Campaign](../runs/20261216-issac19-n9-n10-4090/README.md) ·
-[Preflight](../runs/20261216-issac19-n9-n10-4090/report.md)
+[Engine and width gate](../runs/20261216-issac19-n9-n10-4090/engine-u128.md)

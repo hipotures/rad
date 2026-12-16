@@ -19,14 +19,15 @@ use crate::scheme::{Scheme, Term};
 const NIL: u32 = u32::MAX;
 
 #[inline]
-fn mix(x: u64) -> u64 {
+fn mix(key: u128) -> u64 {
+    let x = key as u64 ^ ((key >> 64) as u64).rotate_left(19);
     let z = (x ^ (x >> 29)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z ^ (z >> 32)
 }
 
 #[derive(Clone, Copy)]
 struct Slot {
-    key: u64,
+    key: u128,
     head: u32, // NIL = empty slot
     len: u32,
 }
@@ -58,7 +59,7 @@ impl ModeIndex {
 
     /// Slot holding `key`, or the empty slot where it would go.
     #[inline]
-    fn find(&self, key: u64) -> usize {
+    fn find(&self, key: u128) -> usize {
         let mut i = mix(key) as usize & self.mask;
         loop {
             let s = &self.slots[i];
@@ -70,13 +71,13 @@ impl ModeIndex {
     }
 
     #[inline]
-    fn get(&self, key: u64) -> Option<&Slot> {
+    fn get(&self, key: u128) -> Option<&Slot> {
         let s = &self.slots[self.find(key)];
         (s.head != NIL).then_some(s)
     }
 
     #[inline]
-    fn insert(&mut self, key: u64, t: u32) {
+    fn insert(&mut self, key: u128, t: u32) {
         let i = self.find(key);
         let s = &mut self.slots[i];
         if s.head == NIL {
@@ -93,7 +94,7 @@ impl ModeIndex {
     }
 
     #[inline]
-    fn remove(&mut self, key: u64, t: u32) {
+    fn remove(&mut self, key: u128, t: u32) {
         let i = self.find(key);
         debug_assert!(self.slots[i].head != NIL, "index out of sync");
         let (p, n) = (self.prev[t as usize], self.next[t as usize]);
@@ -133,7 +134,7 @@ impl ModeIndex {
 
     /// Term `from` (holding `key`) now lives at index `to`; `to` must be unlinked.
     #[inline]
-    fn rename(&mut self, key: u64, from: u32, to: u32) {
+    fn rename(&mut self, key: u128, from: u32, to: u32) {
         let (p, n) = (self.prev[from as usize], self.next[from as usize]);
         self.prev[to as usize] = p;
         self.next[to as usize] = n;
@@ -223,7 +224,7 @@ impl Walker {
     }
 
     #[inline]
-    fn set_factor(&mut self, i: u32, d: usize, new: u64) {
+    fn set_factor(&mut self, i: u32, d: usize, new: u128) {
         let old = self.terms[i as usize][d];
         self.idx[d].remove(old, i);
         self.terms[i as usize][d] = new;
@@ -477,6 +478,16 @@ impl Walker {
 mod tests {
     use super::*;
     use crate::scheme::Format;
+
+    #[test]
+    fn walk_preserves_high_coordinate_bits() {
+        let start = Scheme::naive(crate::scheme::Format::parse("ug10").unwrap());
+        let mut walker = Walker::new(&start, 261216);
+        let mut best = walker.terms.clone();
+        walker.run(2000, &WalkParams::default(), &mut best, 0, |_| {});
+        assert!(walker.stats.flips > 0);
+        Scheme { terms: best, ..start }.verify().unwrap();
+    }
 
     #[test]
     fn walk_preserves_validity() {

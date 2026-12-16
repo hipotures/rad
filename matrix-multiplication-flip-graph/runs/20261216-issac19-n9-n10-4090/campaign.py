@@ -21,7 +21,7 @@ STORE = TOPIC / "runs/20261129T1003Z-structured-formats-n6/results"
 STATUS = TOPIC / "collab/STATUS_ISSAC_4090.md"
 CONFIG = json.loads((RUN / "protocol.json").read_text())
 FAMILIES = CONFIG["families"]
-WIDTH_CASES = (("ug", 9), ("ss", 9), ("sg", 10), ("ww", 10))
+WIDTH_CASES = (("ug", 9), ("ug", 10), ("ss", 9), ("sg", 10), ("ww", 10))
 sys.path.insert(0, str(TOPIC / "catalog"))
 from verify import verify_scheme  # noqa: E402
 
@@ -184,9 +184,12 @@ def search(fmm, publisher, family, n, ring, start, exact, directory, seed, secon
         "--flags", str(flags), "--slack", str(CONFIG["slack"]), "--seed", str(seed),
         "--trace", trace, "--trace-sample", "0", "--launch-steps", str(CONFIG["launch_steps"]),
     ]
+    if smoke:
+        command += ["--save-best", "--launch-ramp", "128"]
     if ring == "F3":
         command += [
-            "--harvest", str(cap), "--harvest-every", "5",
+            "--harvest", str(cap), "--harvest-every", ("1" if smoke else "5"),
+            "--harvest-drain", ("0" if smoke else "32"),
             "--lift-threads", str(2 if smoke else CONFIG["lift_threads"]),
             "--hensel-attempts", "2", "--max-lifted-files", "32", "--max-mod4-files", "16",
         ]
@@ -267,6 +270,13 @@ def search(fmm, publisher, family, n, ring, start, exact, directory, seed, secon
             if not timed_out:
                 raise
             print(f"Rejected a candidate from the interrupted batch: {path.name}: {exc}", flush=True)
+    if smoke:
+        final = list(output.glob("*_best.scheme.txt"))
+        if len(final) != 1:
+            raise RuntimeError(f"Expected one CUDA final scheme in {output}")
+        call([fmm, "verify", final[0]])
+        if ring == "ZT" and not any(path == final[0] for path, _ in verified):
+            raise RuntimeError(f"CUDA final scheme lacks independent exact verification: {final[0]}")
     metrics["rank"] = min([exact] + [info["rank"] for _, info in verified])
     publisher.sample("completed" if terminal else "running", metrics)
     return gpu, verified
@@ -291,11 +301,15 @@ def smoke_run(fmm, publisher, work, wide):
         lifted = json.loads(call([fmm, "lift-f3", "--out", seed_dir, f3]))
         if not lifted["lifted"]:
             raise RuntimeError(f"Controlled F3 lift failed for {family}{n}")
-        for path in sorted(seed_dir.glob("*_q.txt")):
-            checked(fmm, family, n, path)
+        lifts = sorted(seed_dir.glob("*_q.txt"))
+        if not lifts:
+            raise RuntimeError(f"No rational output from lift-f3 for {family}{n}")
+        verified = [checked(fmm, family, n, path) for path in lifts]
+        atomic_json(seed_dir / "verification.json", {"lift": lifted, "verified": verified})
         for ring in ("F3", "ZT"):
             gpu, _ = search(fmm, publisher, family, n, ring, start, start[1]["rank"],
-                            directory / ring, CONFIG["seed"] + n, 4 if wide else 15, smoke=True,
+                            directory / ring, CONFIG["seed"] + n, (11 if family == "ug" else 4) if wide else 15,
+                            smoke=True,
                             cap=start[1]["rank"], terminal=(family, n) == pairs[-1] and ring == "ZT")
             if ring == "F3" and not gpu.get("lift_tested"):
                 raise RuntimeError(f"GPU harvester did not test a candidate for {family}{n}")

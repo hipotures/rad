@@ -15,6 +15,7 @@
 //!   launch up to --launch-steps); --plateau 0 disables plateau-triggered plus;
 //!   --ring F2|ZT|F3 (naive start in that ring; a start file carries its own field=);
 //!   --launches N: stop after N kernel launches (deterministic runs for A/B identity checks);
+//!   --save-best: verify and save the final device best into --out, even without a rank drop.
 //!   --flags F: bit 0 full settle after every move (default 1), bit 1 group reductions, bit 2
 //!   cyclic probe modes (one random mode per step, then d+1, d+2, ...), bit 3 terms in shared
 //!   memory instead of registers (all F2 flag combinations and ZT), bit 4 lane shuffle (every
@@ -26,6 +27,7 @@
 //!   --harvest R (F2 only, needs --out): every --harvest-every launches, the current scheme of every
 //!   walk with rank <= R is deduplicated and tested for a ternary lift to Z by --lift-threads CPU
 //!   workers (budget --lift-budget); one JSON line per scheme in OUT/lift.jsonl, lifts in OUT/lifted/.
+//!   --harvest-drain N: test at most N further queued candidates after the GPU stops (default 32).
 //!   --hensel-rank H: schemes of rank <= H that pass the general mod-4 test also get a full Hensel
 //!   lift with rational reconstruction (exact rational lifts written as OUT/lifted/*_q.txt).
 //!   v18: one gauged factorization serves the mod-4 test and the Hensel lift; --hensel-attempts N
@@ -53,6 +55,7 @@ mod structcheck;
 
 /// Background ternary-lift testing of harvested F2 schemes. Lower ranks are tested first; each rank
 /// holds at most `PER_RANK` queued schemes (the rest are counted as skipped and may be offered again).
+#[cfg(feature = "gpu")]
 struct Harvester {
     shared: Arc<(Mutex<HarvestQueue>, std::sync::Condvar)>,
     workers: Vec<std::thread::JoinHandle<()>>,
@@ -61,6 +64,7 @@ struct Harvester {
 }
 
 #[derive(Default)]
+#[cfg(feature = "gpu")]
 struct HarvestQueue {
     /// Per-rank FIFO queues enabling anti-starvation scheduling across rank buckets.
     buckets: std::collections::BTreeMap<usize, std::collections::VecDeque<u64>>,
@@ -74,6 +78,7 @@ struct HarvestQueue {
     drain_left: usize,
 }
 
+#[cfg(feature = "gpu")]
 impl Harvester {
     const PER_RANK: usize = 4000;
 
@@ -418,13 +423,13 @@ impl Harvester {
     }
 
     /// Stops: queued schemes of rank <= `keep_rank` are still tested, the rest are dropped (counted).
-    fn finish(mut self, keep_rank: usize) -> String {
+    fn finish(mut self, keep_rank: usize, drain: usize) -> String {
         {
             let (m, cv) = &*self.shared;
             let mut q = m.lock().unwrap();
             q.closed = true;
             q.keep_rank = keep_rank;
-            q.drain_left = 32;
+            q.drain_left = drain;
             cv.notify_all();
         }
         for w in self.workers.drain(..) {
@@ -509,6 +514,8 @@ struct Opts {
     harvest: usize,
     harvest_min: usize,
     harvest_every: u64,
+    #[cfg(feature = "gpu")]
+    harvest_drain: usize,
     lift_threads: usize,
     lift_budget: u64,
     hensel_rank: usize,
@@ -520,6 +527,8 @@ struct Opts {
     lift_as: Vec<(Format, Option<usize>)>,
     trace: Option<std::path::PathBuf>,
     trace_sample: usize,
+    #[cfg(feature = "gpu")]
+    save_best: bool,
 }
 
 fn parse_opts(args: &[String]) -> Opts {
@@ -546,6 +555,8 @@ fn parse_opts(args: &[String]) -> Opts {
         harvest: 0,
         harvest_min: 0,
         harvest_every: 1,
+        #[cfg(feature = "gpu")]
+        harvest_drain: 32,
         lift_threads: 4,
         lift_budget: 1 << 20,
         hensel_rank: 0,
@@ -557,6 +568,8 @@ fn parse_opts(args: &[String]) -> Opts {
         lift_as: Vec::new(),
         trace: None,
         trace_sample: 32,
+        #[cfg(feature = "gpu")]
+        save_best: false,
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -587,6 +600,8 @@ fn parse_opts(args: &[String]) -> Opts {
             "--harvest" => o.harvest = num(val()) as usize,
             "--harvest-min" => o.harvest_min = num(val()) as usize,
             "--harvest-every" => o.harvest_every = num(val()).max(1),
+            #[cfg(feature = "gpu")]
+            "--harvest-drain" => o.harvest_drain = num(val()) as usize,
             "--lift-threads" => o.lift_threads = num(val()).max(1) as usize,
             "--lift-budget" => o.lift_budget = num(val()),
             "--hensel-rank" => o.hensel_rank = num(val()) as usize,
@@ -614,6 +629,8 @@ fn parse_opts(args: &[String]) -> Opts {
             "--out" => o.out = Some(val().into()),
             "--trace" => o.trace = Some(val().into()),
             "--trace-sample" => o.trace_sample = num(val()) as usize,
+            #[cfg(feature = "gpu")]
+            "--save-best" => o.save_best = true,
             "--start" => o.start = Some(val()),
             "--format" => o.format = Some(Format::parse(&val()).unwrap_or_else(|e| die(e))),
             _ => die(format!("unknown option {a}")),
@@ -622,6 +639,7 @@ fn parse_opts(args: &[String]) -> Opts {
     o
 }
 
+#[cfg(feature = "gpu")]
 fn load_starts(spec: &str, ring: Ring) -> Vec<Scheme> {
     let p = std::path::Path::new(spec);
     if p.is_dir() {
@@ -1098,6 +1116,9 @@ impl Trace {
 fn gpu_main(args: &[String]) {
     use fmm::gpu::{GpuParams, GpuSearch};
     let o = parse_opts(args);
+    if o.save_best && o.out.is_none() {
+        die("--save-best requires --out");
+    }
     let starts = match (&o.start, o.format) {
         (Some(s), _) => load_starts(s, o.ring),
         (None, Some(f)) => vec![Scheme::naive_in(f, o.ring)],
@@ -1296,7 +1317,20 @@ fn gpu_main(args: &[String]) {
         tr.line(format!(r#"{{"k":"end","t":{:.3},"l":{launches},"best":{best}}}"#, t0.elapsed().as_secs_f64()));
         tr.w.flush().unwrap_or_else(|e| die(format!("trace: {e}")));
     }
-    let harvest_json = harvester.map_or(String::new(), |h| h.finish(best));
+    if o.save_best {
+        let ranks = g.best_ranks().unwrap_or_else(|e| die(e));
+        let (walk, _) = ranks.iter().enumerate().min_by_key(|(_, rank)| **rank).unwrap();
+        let scheme = g.best_scheme(walk as i32).unwrap_or_else(|e| die(e));
+        scheme.verify().unwrap_or_else(|e| die(format!("GPU final scheme: {e}")));
+        if scheme.rank() != best {
+            die(format!("GPU final scheme has rank {}, expected {best}", scheme.rank()));
+        }
+        let name = format!("{}_r{best}_{:016x}_best", scheme.fmt, scheme.fingerprint());
+        let path = o.out.as_ref().unwrap().join(format!("{name}.scheme.txt"));
+        std::fs::write(path, scheme.to_text(&name, "fmm gpu verified final best"))
+            .unwrap_or_else(|e| die(e.to_string()));
+    }
+    let harvest_json = harvester.map_or(String::new(), |h| h.finish(best, o.harvest_drain));
     let el = t0.elapsed().as_secs_f64();
     let c = last;
     let ks = kernel_ms / 1e3;
