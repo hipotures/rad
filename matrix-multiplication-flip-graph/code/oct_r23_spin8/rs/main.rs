@@ -3,6 +3,7 @@
 //! Branch-B Rank-24 stratum scan.
 
 mod border;
+mod border_joint;
 mod census;
 mod m76;
 mod mp;
@@ -1175,6 +1176,14 @@ fn main() {
             let seed = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(360_000);
             let wave = args.get(5).map(|s| s.as_str()).unwrap_or("wave04_border");
             cmd_border_sweep(&oct, mode, starts, seed, wave);
+        }
+        #[cfg(feature = "gpu")]
+        "border-joint" => {
+            let mode = args.get(2).map(|s| s.as_str()).unwrap_or("cal");
+            let starts = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(2048);
+            let seed = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(380_000);
+            let wave = args.get(5).map(|s| s.as_str()).unwrap_or("wave05_joint");
+            border_joint::cmd_border_joint(&oct, mode, starts, seed, wave);
         }
         "m76-analyze" => cmd_m76_analyze(&oct),
         #[cfg(feature = "gpu")]
