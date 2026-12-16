@@ -71,10 +71,12 @@ pub fn fingerprint_rel_dist(a: &F64Fingerprint, b: &F64Fingerprint) -> f64 {
             md = d;
         }
     }
-    let dg = ((a.tr_gu2 - b.tr_gu2).abs()
-        + (a.tr_gv2 - b.tr_gv2).abs()
-        + (a.tr_gw2 - b.tr_gw2).abs())
-        / (1.0 + a.tr_gu2 + a.tr_gv2 + a.tr_gw2);
+    let mut ga = [a.tr_gu2, a.tr_gv2, a.tr_gw2];
+    let mut gb = [b.tr_gu2, b.tr_gv2, b.tr_gw2];
+    ga.sort_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
+    gb.sort_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
+    let dg = ((ga[0] - gb[0]).abs() + (ga[1] - gb[1]).abs() + (ga[2] - gb[2]).abs())
+        / (1.0 + ga[0] + ga[1] + ga[2]);
     md.max(dg)
 }
 

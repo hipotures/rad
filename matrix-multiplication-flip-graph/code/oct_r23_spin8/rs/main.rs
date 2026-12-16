@@ -614,6 +614,7 @@ fn cmd_census_r24(
 
     // Select ansatze for this wave
     let mut targets: Vec<Ansatz> = Vec::new();
+    let mut custom_plan: Vec<(usize, usize, usize, usize, usize, f64)> = Vec::new();
     if mode == "weak" {
         for g in &groups {
             if g.order == 2 || g.order == 3 || g.order == 4 {
@@ -625,10 +626,36 @@ fn cmd_census_r24(
                 }
             }
         }
+    } else if mode == "deep" {
+        // High-depth R=24 rigid/low-moduli & near-miss resolution census (~270k starts)
+        let (_nmg, _nm23, nm24) = nonmonomial::build_nonmonomial_catalog(oct);
+        let push_mono = |targets: &mut Vec<Ansatz>, plan: &mut Vec<(usize, usize, usize, usize, usize, f64)>, gname: &str, cs: usize, nc: usize, s1: usize, topk: usize, s2: usize, bx: f64| {
+            let g = groups.iter().find(|g| g.name == gname).expect("missing group");
+            let mut a24 = enumerate_partitions_for_rank(g, 24, 2);
+            let a = if let Some(p) = a24.iter().position(|x| !x.partition_str.contains('+')) {
+                a24.remove(p)
+            } else {
+                a24.remove(0)
+            };
+            targets.push(a);
+            plan.push((cs, nc, s1, topk, s2, bx));
+        };
+        push_mono(&mut targets, &mut custom_plan, "V4_N1_S123", 4096, 16, 320, 384, 700, 15.0);
+        push_mono(&mut targets, &mut custom_plan, "V4_N1_P2",   4096, 16, 320, 384, 700, 15.0);
+        push_mono(&mut targets, &mut custom_plan, "V4_M1_S123", 4096,  8, 320, 384, 700, 15.0);
+        push_mono(&mut targets, &mut custom_plan, "C4_M1_P2",   4096,  8, 360, 384, 1000, 15.0);
+        if let Some(ha) = nm24.into_iter().find(|a| a.name == "HURW_V4_NV_S123_R24_3xfree_o8") {
+            targets.push(ha);
+            custom_plan.push((4096, 8, 360, 384, 1000, 15.0));
+        }
+        push_mono(&mut targets, &mut custom_plan, "C2_M1",      2048,  8, 260, 256, 450, 15.0);
+        push_mono(&mut targets, &mut custom_plan, "C2_N1",      2048,  8, 260, 256, 450, 15.0);
+        push_mono(&mut targets, &mut custom_plan, "C2_RHO",     2048,  2, 240, 256, 350, 12.0);
+        push_mono(&mut targets, &mut custom_plan, "C2_RM1",     2048,  2, 240, 256, 350, 12.0);
     } else if mode == "unconstrained" {
         targets.push(Ansatz::build_unconstrained(24, oct));
     } else {
-        eprintln!("Unknown census mode: {} (use weak or unconstrained)", mode);
+        eprintln!("Unknown census mode: {} (use weak, deep, or unconstrained)", mode);
         std::process::exit(2);
     }
 
@@ -649,25 +676,27 @@ fn cmd_census_r24(
     let mut total_cpu_work_s = 0.0f64;
 
     for (ti, ans) in targets.iter().enumerate() {
-        let (chunk_sz, n_chunks, s1, topk, s2) = if mode == "unconstrained" {
+        let (chunk_sz, n_chunks, s1, topk, s2, eff_box) = if !custom_plan.is_empty() {
+            custom_plan[ti]
+        } else if mode == "unconstrained" {
             let cs = 2048usize;
             let nc = (starts_arg + cs - 1) / cs;
-            (cs, nc, 260, 256, 300)
+            (cs, nc, 260, 256, 300, box_bound)
         } else if ans.group_order == 2 {
             let cs = 2048usize;
             let nc = (starts_arg + cs - 1) / cs;
-            (cs, nc, 240, 256, 320)
+            (cs, nc, 240, 256, 320, box_bound)
         } else {
             // order 3 or 4: very fast on RTX 4090!
             let cs = 4096usize;
             let nc = ((starts_arg * 2) + cs - 1) / cs;
-            (cs, nc, 300, 384, 500)
+            (cs, nc, 300, 384, 500, box_bound)
         };
 
         let mut ans_hits = 0usize;
         let mut ans_gpu_s = 0.0f64;
         for ch in 0..n_chunks {
-            let seed = seed_base + (ti as u64) * 100_000 + (ch as u64) * 10_000;
+            let seed = seed_base + (ti as u64) * 1_000_000 + (ch as u64) * 10_000;
             let init_scale = if ch % 2 == 0 { 0.7 } else { 1.05 };
             let (surv, gs) = run_gpu_batch_survivors(
                 ans,
@@ -675,7 +704,7 @@ fn cmd_census_r24(
                 s1,
                 topk,
                 s2,
-                box_bound,
+                eff_box,
                 1e-5,
                 init_scale,
                 seed,

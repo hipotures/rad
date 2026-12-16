@@ -1,18 +1,19 @@
 # Agent 2 (`agent-4090`) Status — Octonion Geometry Campaign (8-12h)
 
 - **Host:** 16-core CPU + NVIDIA RTX 4090 (24 GB VRAM, `sm_89`), Rust + CUDA only
-- **Campaign Start:** `2026-12-16T00:16:46Z` | **Last Update:** `2026-12-16T06:15Z` (~6.0h elapsed)
+- **Campaign Start:** `2026-12-16T00:16:46Z` | **Last Update:** `2026-12-16T06:53Z` (~6.6h elapsed)
 - **Crate:** `code/oct_r23_spin8/` | **Run Dir:** `runs/20261216-octonion-m76-census-border/`
 
 ## Completed
 - **Track 1 (`M_76`): COMPLETE** (`17a7ad5c0`) — `M_76a` & `M_76b` 150-digit polish (`10^-152`), distinct rigid (`mod=0`) orbits, PSLQ deg>12, exact `i128` Krawczyk `VERIFIED=true`.
-- **Track 2A (Waves 1-2, 135,168 starts): COMPLETE** (`f58db7047`, `64aa1f7e8`) — 11 rigid `M_76` orbits, **NEW `M_87` (`mod=+11`, 1,024 hits)**, `0/16,384` unconstrained hits.
-- **Track 2B (Wave 3, 110,592 starts): COMPLETE** (`b87358310`) — 15 non-monomial Hurwitz/`D_4`/`C_5`/`2T` groups at `R=23` (5/6 swamps) & `R=24` (502 hits).
-- **Track 3A (Waves 4 & 6, 122,880 starts): COMPLETE** (`36e89ad78`, `1e41c98e9`) — Cal 3/3 PASS; 29 equivariant + 4 unconstrained `R_underline=23` + 12 `R_underline=22/20` templates: 0 exact hits.
-- **Track 3B (Waves 5 & 7, 81,920 starts): COMPLETE**
-  - Wave 5 (`01a278048`): Joint Laurent cal PASS (`3.3e-16`); exposed `(t*x0, t^-2*x1)` gauge escape.
-  - Wave 7 (`55,296` starts, `48.9m` GPU): Anti-gauge-escape `w0=8.0, box=4.0` across 10 `r=23` & 7 `r=22` joint systems -> **17/17 hard `POSITIVE_FLOOR`** (`r0_inf=2.8e-2..5.9e-2`, `r1_inf=3.1e-1..7.7e-1`), confirming Wave 5's `2e-5` was pure gauge escape.
+- **Track 2A/2B (Waves 1-3, 8 — 516,096 `R=24` starts): COMPLETE**
+  - Wave 8 (`wave08_deep_r24`, 270,336 starts, 36.5m, 11.49x CPU par): **1,354 exact `R=24` hits**!
+  - **41 distinct triality-invariant rigid `M_76` (`J_rk=500, mod=0`) orbits** mapped (min_tn down to `2.629`, all PSLQ deg>8).
+  - Cracked `C4_M1_P2` (1 exact hit!) & `C2_N1` (1 exact hit on `M_87`!); `HURW_V4_NV_S123` confirmed `0/32,768`.
+  - **Complete 5-stratum `D_24(T_O)(R)` spectrum (2,938 total hits):** `M_76` (41+ rigid orbits), `M_77` (+1), `M_82` (+6), **NEW `M_87` (+11, 2,523 hits)**, `M_89` (+13). Zero hits in `M_78..81, M_83..86, M_88, M_90+`.
+- **Track 3A/3B (Waves 4-7 — 204,800 border-rank starts): COMPLETE**
+  - Both tangent/osculating (`oct_batch.cu`) and joint Laurent (`oct_border.cu`) calibrated to `10^-15..10^-16` at `R_underline=24`.
+  - All equivariant `r=23, 22, 20` templates (`d=1, 2`) and anti-gauge-escape joint Laurent (`w0=8, box=4`) systems hit `POSITIVE_FLOOR` (0 exact hits).
 
 ## Active / Next
-- **Wave 8 (building now, ~75-85 min):** Deep `R=24` rigid/low-moduli census (`>250,000` starts across `V4_N1_S123`, `V4_N1_P2`, `V4_M1_S123`, `C4_M1_P2`, `HURW_V4_NV_S123`, `C2_M1`, `C2_N1`, `C2_RHO`, `C2_RM1`) with triality-invariant clustering + 150-digit PSLQ gold-mining!
-- **Wave 9 (~55-65 min):** Deep unconstrained `R_underline=23` anti-swamp test (`box=16, 4096 starts`), then Final Report & Git handoff.
+- **Wave 9 (launching now, ~95 min):** Deep unconstrained `R_underline=23` border-rank sweep (`16,384` starts across `s=2,4,8` d=1 & `s=3` d=2) to cross 8h+ budget, then Final Report & Git handoff.
