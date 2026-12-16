@@ -59,6 +59,7 @@ worker() {
         [[ -f "$current" && ! -e "$dir/start.json" ]] || exit 1
         jq -e --arg id "$id" '.id==$id and (.state=="starting" or .state=="running")' "$current" >/dev/null || exit 1
         jq -n --argjson pid "$$" --argjson time "$(now)" '{pid:$pid,started:$time}' | atomic "$dir/start.json"
+        jq --argjson ts "$(now)" '.state="running" | .last_active=$ts' "$current" | atomic "$current"
     ) || die "Campaign is no longer authorized to start."
     backend=$(jq -r '.backend // "systemd"' "$current")
     printf '[RaD] Campaign %s started.\n' "$id"
@@ -101,8 +102,25 @@ archive_acked() {
     done
 }
 retry_delay() { case "$1" in 0|1) echo 600;; 2) echo 1800;; 3) echo 7200;; *) echo 21600;; esac; }
+inbox_key() { printf '%s\n' "$1" "$2" "$3" "$name" | sha256sum | cut -c1-32; }
+fetch_inbox() {
+    GIT_TERMINAL_PROMPT=0 timeout 45 git -C "$1" fetch --quiet --no-tags --no-write-fetch-head origin "refs/heads/$2:$3" 2>/dev/null
+}
+prepare_baseline() {
+    local root=$1 remote=$2 branch=$3 topic=$4 scope ref baseline_ref baseline_file commit
+    scope=$(inbox_key "$remote" "$branch" "$topic")
+    mkdir -p "$state/baselines"
+    baseline_file="$state/baselines/$scope"
+    [[ -f "$baseline_file" ]] && return 0
+    ref="refs/rad-agent/$name/$scope/inbox"
+    baseline_ref="refs/rad-agent/$name/$scope/baseline"
+    fetch_inbox "$root" "$branch" "$ref" || die "Could not fetch the initial inbox baseline; no binding was changed."
+    commit=$(git -C "$root" rev-parse "$ref")
+    git -C "$root" update-ref "$baseline_ref" "$commit"
+    printf '%s\n' "$commit" | atomic "$baseline_file"
+}
 poll_tasks() {
-    local mode root remote branch topic ref last ts commit path id size f key baseline baseline_file
+    local mode root remote branch topic ref last ts commit path id size f key baseline baseline_file scope baseline_ref paths
     mode=$(get .mode)
     [[ "$mode" == worker || "$mode" == hybrid ]] || return 0
     root=$(get .repo); remote=$(get .remote); branch=$(get .branch); topic=$(get .inbox)
@@ -110,37 +128,39 @@ poll_tasks() {
     (( ts-last >= 3600 )) || return 0
     printf '%s\n' "$ts" | atomic "$state/last-fetch"
     [[ $(git -C "$root" remote get-url origin 2>/dev/null) == "$remote" ]] || return 0
-    ref="refs/rad-agent/$name/inbox"
-    # Read-only fetch: never merge, rebase, modify the index, or overwrite a branch.
-    GIT_TERMINAL_PROMPT=0 timeout 45 git -C "$root" fetch --quiet --no-tags --no-write-fetch-head origin \
-        "refs/heads/$branch:$ref" 2>/dev/null || return 0
-    commit=$(git -C "$root" rev-parse "$ref") || return 0
-    key=$(printf '%s\n' "$remote" "$branch" "$topic" "$name" | sha256sum | cut -c1-32)
+    scope=$(inbox_key "$remote" "$branch" "$topic")
+    ref="refs/rad-agent/$name/$scope/inbox"
+    baseline_ref="refs/rad-agent/$name/$scope/baseline"
     mkdir -p "$state/baselines"
-    baseline_file="$state/baselines/$key"
+    baseline_file="$state/baselines/$scope"
+    # Private ref only; never modify the index, checkout, or upstream branch.
+    fetch_inbox "$root" "$branch" "$ref" || return 0
+    commit=$(git -C "$root" rev-parse "$ref") || return 0
     if [[ ! -f "$baseline_file" ]]; then
-        # First successful fetch defines the baseline, not a backlog to execute.
+        # Migration from an older local runtime: no historical task replay.
+        git -C "$root" update-ref "$baseline_ref" "$commit" || return 0
         printf '%s\n' "$commit" | atomic "$baseline_file"
         return 0
     fi
     baseline=$(cat "$baseline_file")
     if ! git -C "$root" cat-file -e "$baseline^{commit}" 2>/dev/null; then
-        event "baseline-$key" CONFIGURATION "Git task baseline missing locally. Review the inbox and explicitly reset the baseline; no historical tasks were queued."
+        event "baseline-$scope" CONFIGURATION "Git task baseline missing locally. Review the inbox and explicitly reassign unfinished tasks; no historical tasks were queued."
         return 0
     fi
+    # Retain the baseline object even if the fetched ref advances.
+    git -C "$root" update-ref "$baseline_ref" "$baseline" || return 0
+    paths=$(git -C "$root" diff --no-renames --name-only --diff-filter=A "$baseline" "$commit" -- "$topic/$name/") || return 0
     while IFS= read -r path; do
         [[ "$path" == "$topic/$name/"*.md ]] || continue
-        id="${path##*/}"; id="${id%.md}"; valid_id "$id" || continue
+        id="${path#"$topic/$name/"}"; id="${id%.md}"; valid_id "$id" || continue
         key=$(printf '%s\n' "$remote" "$branch" "$path" | sha256sum | cut -c1-32)
         f="$state/events/task-$key.json"; [[ ! -e "$f" && ! -e "$state/events/archive/task-$key.json" ]] || continue
-        # Existing baseline files are historical, even if subsequently modified.
-        if git -C "$root" cat-file -e "$baseline:$path" 2>/dev/null; then continue; fi
         size=$(git -C "$root" cat-file -s "$commit:$path") || continue
         (( size <= 4096 )) || continue
         jq -n --arg id "task-$key" --arg path "$path" --arg commit "$commit" \
             --arg root "$root" --argjson ts "$ts" \
             '{id:$id,kind:"TASK",message:("New assigned Git task "+$path+". Inspect it with rad-agent task "+$id+"."),path:$path,commit:$commit,repo:$root,created:$ts,attempts:0,last_sent:0,acked:false}' | atomic "$f"
-    done < <(git -C "$root" ls-tree -r --name-only "$commit" -- "$topic/$name/")
+    done <<<"$paths"
 }
 close_inactivity() {
     local f id=$1
@@ -156,16 +176,27 @@ close_telemetry() {
 }
 inspect_job() {
     active_job || return 0
-    local id dir unit props status result rc ts cg cpu previous delta elapsed cores gpu profile ok last min_cpu min_gpu cpu_ok gpu_ok unknown_since backend populated substate
+    local id dir unit props status result rc ts cg cpu previous delta elapsed cores gpu profile ok last min_cpu min_gpu cpu_ok gpu_ok unknown_since backend populated substate missing below_since manager_unknown
     id=$(jget .id); unit=$(jget .unit); dir="$state/jobs/$id"; ts=$(now)
     backend=$(jq -r '.backend // "systemd"' "$job")
     # A transport success is not a start acknowledgement.
     if [[ $(jget .state) == starting && -f "$dir/start.json" ]]; then
         set_job --argjson ts "$ts" '.state="running" | .last_active=$ts'
     fi
-    props=$(systemctl --user show "$unit" --property=LoadState,ActiveState,SubState,Result,ControlGroup --no-pager 2>/dev/null) || {
-        [[ "$props" == *"LoadState=not-found"* ]] || return 0
+    props=$(timeout 8 systemctl --user show "$unit" --property=LoadState,ActiveState,SubState,Result,ControlGroup --no-pager 2>/dev/null) || {
+        if [[ "$props" != *"LoadState=not-found"* ]]; then
+            manager_unknown=$(jq -r '.manager_unknown_since // 0' "$job")
+            if (( manager_unknown==0 )); then manager_unknown=$ts; fi
+            set_job --argjson ts "$manager_unknown" '.manager_unknown_since=$ts'
+            if (( ts-manager_unknown>=300 )); then event "$id-manager-$manager_unknown" TELEMETRY_UNAVAILABLE "Campaign $id: systemd status unavailable for five minutes. Do not assume completion."; fi
+            return 0
+        fi
     }
+    if (( $(jq -r '.manager_unknown_since // 0' "$job")>0 )); then
+        set_job '.manager_unknown_since=0'
+        local f
+        for f in "$state/events/$id-manager-"*.json; do if [[ -f "$f" ]]; then archive_event "$f"; fi; done
+    fi
     status=$(sed -n 's/^ActiveState=//p' <<<"$props")
     substate=$(sed -n 's/^SubState=//p' <<<"$props")
     result=$(sed -n 's/^Result=//p' <<<"$props")
@@ -221,7 +252,7 @@ inspect_job() {
         [[ "$cpu" =~ ^[0-9]+$ ]] || cpu=0
         previous=$(jq -r '.cpu_sample // 0' "$job")
         elapsed=$((ts-$(jq -r '.sample_time // 0' "$job")))
-        if (( previous>0 && elapsed>0 && cpu>=previous )); then
+        if (( $(jq -r '.sample_time // 0' "$job")>0 && elapsed>0 && cpu>=previous )); then
             delta=$((cpu-previous)); cores=$(awk -v d="$delta" -v s="$elapsed" 'BEGIN{printf "%.2f",d/(s*1000000)}')
         fi
     fi
@@ -242,20 +273,30 @@ inspect_job() {
         cpu-or-gpu) if [[ "$cpu_ok" == true || "$gpu_ok" == true ]]; then ok=true; elif [[ "$cpu_ok" == false && "$gpu_ok" == false ]]; then ok=false; fi;;
     esac
     last=$(jget .last_active); unknown_since=$(jq -r '.unknown_since // 0' "$job")
+    below_since=$(jq -r '.below_since // 0' "$job")
+    missing=false
+    case "$profile" in
+        cpu-only) [[ "$cpu_ok" != unknown ]] || missing=true;;
+        gpu-only) [[ "$gpu_ok" != unknown ]] || missing=true;;
+        dual-lane) if [[ "$cpu_ok" == unknown || "$gpu_ok" == unknown ]]; then missing=true; fi;;
+        cpu-or-gpu) [[ "$ok" != unknown ]] || missing=true;;
+    esac
     if [[ "$ok" == true ]]; then last=$ts; fi
-    if [[ "$ok" == unknown ]]; then
+    if [[ "$missing" == true ]]; then
         if (( unknown_since==0 )); then unknown_since=$ts; fi
     else unknown_since=0; fi
-    set_job --argjson cpu "$cpu" --argjson ts "$ts" --argjson last "$last" --argjson unknown "$unknown_since" --arg cores "$cores" --arg gpu "$gpu" --arg ok "$ok" '.cpu_sample=$cpu | .sample_time=$ts | .last_active=$last | .unknown_since=$unknown | .cpu_cores=$cores | .gpu_util=$gpu | .resource_health=$ok'
-    if [[ "$ok" == false ]] && (( ts-last >= 300 )); then
-        event "$id-idle-$last" INACTIVITY "Campaign $id: expected resources below threshold (CPU $cores/$min_cpu cores, GPU $gpu/$min_gpu%). Inspect bounded progress evidence."
-    elif [[ "$ok" == unknown ]] && (( ts-unknown_since >= 300 )); then
+    if [[ "$ok" == false ]]; then
+        if (( below_since==0 )); then below_since=$ts; fi
+    elif [[ "$ok" == true ]]; then below_since=0; fi
+    set_job --argjson cpu "$cpu" --argjson ts "$ts" --argjson last "$last" --argjson unknown "$unknown_since" --argjson below "$below_since" --arg cores "$cores" --arg gpu "$gpu" --arg ok "$ok" '.cpu_sample=$cpu | .sample_time=$ts | .last_active=$last | .unknown_since=$unknown | .below_since=$below | .cpu_cores=$cores | .gpu_util=$gpu | .resource_health=$ok'
+    if [[ "$ok" == false ]] && (( ts-below_since >= 300 )); then
+        event "$id-idle-$below_since" INACTIVITY "Campaign $id: expected resources below threshold (CPU $cores/$min_cpu cores, GPU $gpu/$min_gpu%). Inspect bounded progress evidence."
+    fi
+    if [[ "$missing" == true ]] && (( ts-unknown_since >= 300 )); then
         event "$id-telemetry-$unknown_since" TELEMETRY_UNAVAILABLE "Campaign $id: required CPU/GPU telemetry unavailable for five minutes. Check sensors or driver; do not assume completion."
     fi
     if [[ "$ok" == true ]]; then close_inactivity "$id"; fi
-    if [[ "$ok" != unknown ]]; then
-        close_telemetry "$id"
-    fi
+    if [[ "$missing" == false ]]; then close_telemetry "$id"; fi
 }
 report_metadata() {
     local info=$1 pane id
@@ -309,12 +350,14 @@ bind)
     info=$("$bin" agent get "$HERDR_PANE_ID" | jq -ce '.result.agent')
     [[ $(jq -r .name <<<"$info") == "$name" ]] || die "Name this live Herdr agent $name first."
     if active_job; then die "Cannot change binding during an active campaign. Use rebind to refresh the same identity."; fi
+    archive_acked
     [[ -z $(pending) ]] || die "Acknowledge outstanding events before changing project/mode; use rebind to preserve scope."
     root=""; remote=""; branch=""; inbox=""
     if [[ "$mode" == worker || "$mode" == hybrid ]]; then
         root=$(git rev-parse --show-toplevel); remote=$(git -C "$root" remote get-url origin)
         branch="${3:-main}"; git check-ref-format "refs/heads/$branch"
-        inbox="${4:-collab/tasks}"; [[ "$inbox" =~ ^[a-zA-Z0-9_/-]+$ && "$inbox" != /* && "$inbox" != */ ]] || die "Invalid inbox path."
+        inbox="${4:-collab/tasks}"; [[ "$inbox" =~ ^[a-zA-Z0-9_/-]+$ && "$inbox" != /* && "$inbox" != */ && "$inbox" != *//* ]] || die "Invalid inbox path."
+        prepare_baseline "$root" "$remote" "$branch" "$inbox"
     fi
     jq --arg mode "$mode" --arg socket "$HERDR_SOCKET_PATH" --arg bin "$bin" \
        --argjson info "$info" --arg root "$root" --arg remote "$remote" --arg branch "$branch" --arg inbox "$inbox" \
@@ -354,6 +397,10 @@ launch)
     [[ "$min_cpu" =~ ^(0|[1-9][0-9]*)(\.[0-9]+)?$ && "$min_gpu" =~ ^(0|[1-9][0-9]*)(\.[0-9]+)?$ ]] || die "Invalid thresholds."
     jq -en --argjson c "$min_cpu" --argjson g "$min_gpu" '$c>0 and $g>0 and $g<=100' >/dev/null || die "Thresholds must be positive; GPU <= 100."
     max=$(get .max_runtime_sec); (( max==0 || seconds<=max )) || die "Runtime exceeds host profile."
+    quota=$(get .cpu_quota)
+    if [[ "$profile" != gpu-only && "$quota" != 0 ]]; then
+        jq -en --argjson c "$min_cpu" --argjson q "$quota" '$c<=$q/100' >/dev/null || die "CPU threshold exceeds host quota."
+    fi
     [[ $(get .allow_gpu) == true || "$profile" == cpu-only ]] || die "GPU use is disabled for this profile."
     [[ "${HERDR_ENV:-}" == 1 && "${HERDR_PANE_ID:-}" == "$(get .pane)" && "${HERDR_SOCKET_PATH:-}" == "$(get .socket)" ]] || die "Launch from the bound Herdr pane."
     info=$(agent_info) || die "Bound Herdr agent is unavailable."
@@ -363,7 +410,7 @@ launch)
     dir="$state/jobs/$id"; mkdir "$dir"
     jq -n --arg id "$id" --arg label "$label" --arg unit "$unit" --arg resources "$profile" --arg cwd "$PWD" --arg backend "$backend" --argjson ts "$(now)" --argjson c "$min_cpu" --argjson g "$min_gpu" \
        '{id:$id,label:$label,unit:$unit,backend:$backend,resources:$resources,cwd:$cwd,state:"starting",last_active:$ts,sample_time:0,cpu_sample:0,min_cpu:$c,min_gpu:$g,unknown_since:0}' | atomic "$job"
-    args=(--user --unit="$unit" --property=RuntimeMaxSec="$seconds")
+    args=(--user --expand-environment=no --unit="$unit" --property=RuntimeMaxSec="$seconds")
     quota=$(get .cpu_quota); [[ "$quota" == 0 ]] || args+=(--property="CPUQuota=$quota%")
     memory=$(jq -r '.memory_max // ""' "$cfg"); [[ -z "$memory" ]] || args+=(--property="MemoryMax=$memory")
     if [[ "$backend" == herdr ]]; then
@@ -382,9 +429,9 @@ launch)
             printf '#!/usr/bin/env bash\nset -euo pipefail\n'
             printf 'export XDG_STATE_HOME=%q\n' "${XDG_STATE_HOME:-$HOME/.local/state}"
             printf 'cd -- %q\n' "$PWD"
-            printf 'exec %q ' "$(command -v systemd-run)"
+            printf 'set +e\n%q ' "$(command -v systemd-run)"
             printf '%q ' "${args[@]}" --scope -- "$self" worker "$id" "$@"
-            printf '\n'
+            printf '\nrc=$?\nsystemctl --user start --no-block rad-agent-watch.service >/dev/null 2>&1 || true\nexit "$rc"\n'
         } | atomic "$launch_file"
         chmod 700 "$launch_file"
         # Quote the path for the interactive shell, including literal apostrophes.
@@ -408,8 +455,8 @@ tick)
     [[ $(jq -r '.enabled // false' "$cfg") == true ]] || exit 0
     archive_acked
     inspect_job
-    poll_tasks
-    deliver
+    # Process terminal outcomes before the potentially slow remote fetch.
+    if [[ -n $(pending) ]]; then deliver; poll_tasks; else poll_tasks; deliver; fi
     ;;
 next)
     lock -s

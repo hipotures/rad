@@ -22,6 +22,9 @@ case "$profile" in
 esac
 for c in bash jq flock systemctl systemd-run git timeout; do command -v "$c" >/dev/null || { echo "Missing dependency: $c" >&2; exit 1; }; done
 bash -n "$src/rad-agent"
+if ! systemd-run --help | grep -q -- '--expand-environment'; then
+    echo "Requires systemd-run with --expand-environment (systemd 254+)." >&2; exit 1
+fi
 if [[ "$profile" != agent-4070 ]]; then
     linger=unknown
     if command -v loginctl >/dev/null; then linger=$(loginctl show-user "$(id -u)" -p Linger --value 2>/dev/null || echo unknown); fi
