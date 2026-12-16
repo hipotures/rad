@@ -7,3 +7,5 @@ campaign.
 
 [Campaign](../runs/20261216-issac19-n9-n10-4090/README.md) ·
 [Engine and width gate](../runs/20261216-issac19-n9-n10-4090/engine-u128.md)
+
+- ug9 completed. Verified rank 339 over Z_T. Verified ternary rank 339.
