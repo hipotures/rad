@@ -124,7 +124,7 @@ __device__ T b_compute_obj(
             sum1 += facr[base + a] * facr[base + 8 + b] * facr[base + 16 + c];
         }
         T w = (T)eq.weight;
-        T r0 = w * sum0;
+        T r0 = ((T)8.0) * w * sum0;
         T r1 = w * sum1;
         local += r0 * r0 + r1 * r1;
     }
@@ -191,6 +191,7 @@ __device__ void b_build_normal_eqs(
             sum0 += u0 * v0 * w0;
             sum1 += u1 * v0 * w0 + u0 * v1 * w0 + u0 * v0 * w1;
 
+            T w0_scale = ((T)8.0) * w;
             T d0_u = w * v0 * w0;
             T d0_v = w * u0 * w0;
             T d0_w = w * u0 * v0;
@@ -203,7 +204,7 @@ __device__ void b_build_normal_eqs(
             for (int p = spec.s_row_ptr[base + a]; p < spec.s_row_ptr[base + a + 1]; ++p) {
                 int v = spec.s_col_var[p];
                 T coef = (T)spec.s_col_coef[p];
-                row0[v] += coef * d0_u;
+                row0[v] += coef * w0_scale * v0 * w0;
                 row1[v] += coef * d1_u0;
                 row1[N0 + v] += coef * d0_u;
             }
@@ -211,7 +212,7 @@ __device__ void b_build_normal_eqs(
             for (int p = spec.s_row_ptr[base + 8 + b]; p < spec.s_row_ptr[base + 8 + b + 1]; ++p) {
                 int v = spec.s_col_var[p];
                 T coef = (T)spec.s_col_coef[p];
-                row0[v] += coef * d0_v;
+                row0[v] += coef * w0_scale * u0 * w0;
                 row1[v] += coef * d1_v0;
                 row1[N0 + v] += coef * d0_v;
             }
@@ -219,7 +220,7 @@ __device__ void b_build_normal_eqs(
             for (int p = spec.s_row_ptr[base + 16 + c]; p < spec.s_row_ptr[base + 16 + c + 1]; ++p) {
                 int v = spec.s_col_var[p];
                 T coef = (T)spec.s_col_coef[p];
-                row0[v] += coef * d0_w;
+                row0[v] += coef * w0_scale * u0 * v0;
                 row1[v] += coef * d1_w0;
                 row1[N0 + v] += coef * d0_w;
             }
@@ -245,7 +246,7 @@ __device__ void b_build_normal_eqs(
                 row1[reg_off + spec.r_col_var[p]] += (T)spec.r_col_coef[p] * dw;
             }
         }
-        r[ei] = w * sum0;
+        r[ei] = ((T)8.0) * w * sum0;
         r[M + ei] = w * sum1;
     }
     __syncthreads();

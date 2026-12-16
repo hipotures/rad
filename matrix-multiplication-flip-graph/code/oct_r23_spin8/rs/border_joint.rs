@@ -272,7 +272,7 @@ pub fn cmd_border_joint(
                     s1 as i32,
                     k as i32,
                     s2 as i32,
-                    10.0,
+                    4.0,
                     1e-5,
                     init_scale,
                     seed,
