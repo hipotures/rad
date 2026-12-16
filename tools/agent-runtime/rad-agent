@@ -163,12 +163,26 @@ inspect_job() {
         close_inactivity "$id"
     fi
 }
+report_metadata() {
+    local info=$1 pane id
+    [[ $(jq -r '.herdr_metadata // false' "$cfg") == true ]] || return 0
+    pane=$(get .pane)
+    if active_job; then
+        id=$(jget .id)
+        herdr_call pane report-metadata "$pane" --source rad-watchdog --state-label "idle=Computing" --state-label "done=Computing" --token "rad_workload=running" --token "rad_campaign=$id" --ttl-ms 120000 >/dev/null 2>&1 || true
+    elif [[ -n $(pending) ]]; then
+        herdr_call pane report-metadata "$pane" --source rad-watchdog --state-label "idle=Event pending" --state-label "done=Event pending" --token "rad_workload=event-pending" --clear-token rad_campaign --ttl-ms 120000 >/dev/null 2>&1 || true
+    else
+        herdr_call pane report-metadata "$pane" --source rad-watchdog --clear-state-labels --clear-token rad_workload --clear-token rad_campaign >/dev/null 2>&1 || true
+    fi
+}
 deliver() {
     local info f ts sent attempts id kind msg
     [[ $(jq -r '.bound // false' "$cfg") == true ]] || return 0
     [[ $(jq -r '.enabled // false' "$cfg") == true ]] || return 0
     info=$(agent_info) || return 0
     identity_ok "$info" || return 0
+    report_metadata "$info"
     jq -e '(.agent_status=="idle" or .agent_status=="done") and .interactive_ready==true' <<<"$info" >/dev/null || return 0
     ts=$(now)
     # Do not submit a second event while a recent event remains unacknowledged.
@@ -239,6 +253,7 @@ launch)
        '{id:$id,label:$label,unit:$unit,resources:$resources,cwd:$cwd,state:"running",last_active:$ts,sample_time:0,cpu_sample:0}' | atomic "$job"
     args=(--user --unit="$unit" --property=RemainAfterExit=yes --property=RuntimeMaxSec="$seconds" --working-directory="$PWD" --setenv="PATH=$PATH" --setenv="XDG_STATE_HOME=${XDG_STATE_HOME:-$HOME/.local/state}")
     quota=$(get .cpu_quota); [[ "$quota" == 0 ]] || args+=(--property="CPUQuota=$quota%")
+    memory=$(jq -r '.memory_max // ""' "$cfg"); [[ -z "$memory" ]] || args+=(--property="MemoryMax=$memory")
     if ! systemd-run "${args[@]}" -- "$self" worker "$id" "$@" >/dev/null; then
         set_job '.state="finished"'; event "$id-failed" FAILED "Systemd launch failed for campaign $id."; die "Launch failed."
     fi

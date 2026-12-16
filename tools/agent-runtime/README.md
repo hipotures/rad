@@ -8,7 +8,7 @@ From a reviewed checkout run:
 
     bash tools/agent-runtime/install.sh --profile agent-cpu --bootstrap --enable
 
-Use agent-4090 on the GPU compute server and agent-4070 on the desktop. The installer detects codex, claude and gemini on PATH and installs the common skill in their documented user locations. The optional bootstrap appends a marked instruction block without replacing existing instructions. The optional enable starts a systemd user timer. Existing profile configuration is preserved. No sudo, no service installation at system scope, no automatic updates. Confirm ~/.local/bin is on PATH. The systemd user manager must remain running for unattended work; an administrator may need to enable user lingering explicitly.
+Use agent-4090 on the GPU compute server and agent-4070 on the desktop. The installer detects codex, claude, gemini and agy (Antigravity CLI) on PATH and installs the common skill in their documented user locations. The optional bootstrap appends a marked instruction block without replacing existing instructions. The optional enable starts a systemd user timer. Existing profile configuration is preserved. No sudo, no service installation at system scope, no automatic updates. Confirm ~/.local/bin is on PATH. The systemd user manager must remain running for unattended work; an administrator may need to enable user lingering explicitly.
 
 Defaults:
 
@@ -18,7 +18,7 @@ Defaults:
 | agent-4090 | unrestricted | unrestricted | yes |
 | agent-4070 | 400% | 900 seconds | no |
 
-The desktop is deliberately conservative; change profile.json only with operator authorization. CPUQuota controls time, not exclusive core affinity. Use --desktop-gpu at initial installation to opt in to short GPU jobs. GPU allowance is a policy gate for declared resource profiles, not an isolation boundary. Do not launch GPU commands under cpu-only.
+The desktop is deliberately conservative; change profile.json only with operator authorization. CPUQuota controls time, not exclusive core affinity. Use --desktop-gpu at initial installation to opt in to short GPU jobs. The desktop also defaults to a 32 GiB systemd memory cap. GPU allowance is a policy gate for declared resource profiles, not an isolation boundary. Do not launch GPU commands under cpu-only.
 
 ## Bind and launch
 
@@ -44,7 +44,7 @@ Task files are immutable, at most 4 KiB, named collab/tasks/<agent>/<id>.md unde
 
 ## Limits and next phase
 
-This is a review prototype, not a production deployment. It does not currently enforce free-space or thermal thresholds, scientific progress counters, per-process GPU attribution, provider quota detection, a durable remote task receipt schema, scheduled independent hybrid restarts, or Machina Visualis publication. Keep the existing campaign supervisors and hardware safety checks. GPU activity thresholds are intentionally low inactivity hints, not scientific utilization gates. Unknown sensors suppress an inactivity verdict. A separate native Herdr task state or notification-suppression plugin is not implemented. Existing Herdr turn notifications may still appear.
+This is a review prototype, not a production deployment. It does not currently enforce free-space or thermal thresholds, scientific progress counters, per-process GPU attribution, provider quota detection, a durable remote task receipt schema, scheduled independent hybrid restarts, or Machina Visualis publication. Keep the existing campaign supervisors and hardware safety checks. GPU activity thresholds are intentionally low inactivity hints, not scientific utilization gates. Unknown sensors suppress an inactivity verdict. Optional Herdr metadata reports Computing or Event pending labels and runtime tokens using the existing pane report-metadata command, with a 120-second TTL. This does not change the underlying agent state. Native Herdr notification suppression is not implemented; existing turn notifications may still appear. Set herdr_metadata=false if the installed version is incompatible.
 
 Before enabling on research hosts, test the exact installed Herdr version and socket routing from a user timer; verify systemd session persistence, worker exit, SIGKILL, missing callback, stale session, blocked agent, retries, desktop limits, concurrent Git pushes, and real utilization readings. Do not run both an old wakeup watchdog and this one against the same target until deduplication is established. Use a short isolated test, not a live campaign.
 

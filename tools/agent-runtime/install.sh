@@ -14,9 +14,9 @@ while (($#)); do
     esac
 done
 case "$profile" in
-    agent-cpu) quota=0; max=0; gpu=false;;
-    agent-4090) quota=0; max=0; gpu=true;;
-    agent-4070) quota=400; max=900; gpu=$desktop_gpu;;
+    agent-cpu) quota=0; max=0; gpu=false; memory="";;
+    agent-4090) quota=0; max=0; gpu=true; memory="";;
+    agent-4070) quota=400; max=900; gpu=$desktop_gpu; memory=32G;;
     *) echo "Choose a host profile explicitly." >&2; exit 2;;
 esac
 for c in bash jq flock systemctl systemd-run git timeout; do command -v "$c" >/dev/null || { echo "Missing dependency: $c" >&2; exit 1; }; done
@@ -27,8 +27,8 @@ mkdir -p "$HOME/.local/bin" "$conf" "$units"
 if [[ -e "$HOME/.local/bin/rad-agent" ]] && ! grep -q '^# rad-agent-runtime managed v1$' "$HOME/.local/bin/rad-agent"; then echo "Refusing to overwrite an unrelated rad-agent." >&2; exit 1; fi
 install -m 755 "$src/rad-agent" "$HOME/.local/bin/rad-agent"
 if [[ ! -e "$conf/profile.json" ]]; then
-    jq -n --arg name "$profile" --argjson quota "$quota" --argjson max "$max" --argjson gpu "$gpu" \
-        '{agent:$name,cpu_quota:$quota,max_runtime_sec:$max,allow_gpu:$gpu,mode:"standalone",bound:false,enabled:false}' > "$conf/profile.json"
+    jq -n --arg name "$profile" --argjson quota "$quota" --argjson max "$max" --argjson gpu "$gpu" --arg memory "$memory" \
+        '{agent:$name,cpu_quota:$quota,max_runtime_sec:$max,allow_gpu:$gpu,memory_max:$memory,herdr_metadata:true,mode:"standalone",bound:false,enabled:false}' > "$conf/profile.json"
 elif [[ $(jq -r .agent "$conf/profile.json") != "$profile" ]]; then
     echo "Existing host profile differs; refusing to replace it." >&2; exit 1
 fi
@@ -59,6 +59,9 @@ if command -v gemini >/dev/null; then
             fi
         fi
     else install_skill "$HOME/.gemini/skills" "$HOME/.gemini/GEMINI.md"; fi
+fi
+if command -v agy >/dev/null; then
+    install_skill "$HOME/.gemini/config/skills" "$HOME/.gemini/AGENTS.md"
 fi
 for unit in rad-agent-watch.service rad-agent-watch.timer; do
     if [[ -e "$units/$unit" ]] && ! grep -q '^# rad-agent-runtime managed v1$' "$units/$unit"; then echo "Refusing to replace unrelated unit $unit" >&2; exit 1; fi
