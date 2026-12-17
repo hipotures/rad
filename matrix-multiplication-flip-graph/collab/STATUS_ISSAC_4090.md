@@ -25,3 +25,5 @@ campaign.
 - ug10 completed. Verified rank 484 over Z_T. Verified ternary rank 484.
 
 - sg10 completed. Verified rank 551 over Z_T. Verified ternary rank 551.
+
+- wg10 completed. Verified rank 550 over Z_T. Verified ternary rank 550.
