@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import statistics
 import sys
 from collections import defaultdict
@@ -59,6 +60,7 @@ def main() -> int:
     ap.add_argument("--fmm", required=True)
     ap.add_argument("--work", required=True)
     ap.add_argument("--results", required=True, help="per-trial jsonl (tracked)")
+    ap.add_argument("--stats", default=None, help="aggregated stats json (default: derived from --results)")
     ap.add_argument("--seedscheme", required=True)
     ap.add_argument("--trial-seconds", type=int, default=30)
     ap.add_argument("--walks", type=int, default=1024)
@@ -114,6 +116,7 @@ def main() -> int:
             rec["policy"] = pol
             sink.write(json.dumps(rec) + "\n")
             sink.flush()
+            os.fsync(sink.fileno())
             done += 1
             eng = rec.get("engine_summary") or {}
             log(
@@ -166,7 +169,7 @@ def main() -> int:
     )
     summary = {
         "phase": "wave1",
-        "utc": log.__self__ if False else None,
+        "utc": utcnow(),
         "executed_trials": done,
         "planned_trials": 12,
         "trial_seconds": args.trial_seconds,
@@ -177,11 +180,13 @@ def main() -> int:
         "wall_seconds": round(time.time() - start_wall, 2),
         "cells": stats,
     }
-    summary.pop("utc", None)
-    Path(str(out_jsonl).replace("wave1_trials.jsonl", "wave1_stats.json")).write_text(
-        json.dumps(summary, indent=2) + "\n", encoding="utf-8"
+    stats_path = Path(args.stats) if args.stats else out_jsonl.with_name(
+        out_jsonl.stem.replace("_trials", "") + "_stats.json"
     )
-    log(f"wave1 done: {done}/12 trials, gpu kernel {total_gpu}s, stats -> wave1_stats.json")
+    if stats_path.resolve() == out_jsonl.resolve():
+        raise SystemExit("refusing to write stats over the per-trial results file")
+    stats_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    log(f"wave1 done: {done}/12 trials, gpu kernel {total_gpu}s, stats -> {stats_path}")
     return 0
 
 
