@@ -21,3 +21,5 @@ campaign.
 - sw9 completed. Verified rank 349 over Z_T. Verified ternary rank 349.
 
 - ww9 completed. Verified rank 346 over Z_T. Verified ternary rank 346.
+
+- ug10 completed. Verified rank 484 over Z_T. Verified ternary rank 484.
