@@ -1,4 +1,4 @@
 # ISSAC CPU campaign
 
 - Experiment issac19-cpu-4ad41643-6b54-4f35-9415-fd5ee15ff8b8
-- Completed wave 7/12 for ul10, verified rank 351.
+- Completed wave 8/12 for us10, verified rank 458.
