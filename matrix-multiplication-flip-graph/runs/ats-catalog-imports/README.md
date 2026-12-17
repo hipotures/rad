@@ -1,0 +1,3 @@
+# Adaptive Tensor Search catalog imports
+
+This directory receives compact verified characteristic-zero witnesses from [Adaptive Tensor Search](https://github.com/hipotures/adaptive-tensor-search). Only new archived ternary rank bounds are eligible; equal-rank rediscoveries and non-record trials remain in ATS. A first ternary witness is not necessarily a literature record. Each result includes a JSON provenance file with ATS revision, campaign, policy, seed, rank, digest and source configuration. Isomorphic twins are independently verified. The standard RaD verification and scorecard workflow owns the generated catalog; publishers do not edit it. No execution logs, model weights or binary artifacts belong here.

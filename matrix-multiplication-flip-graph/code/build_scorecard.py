@@ -4,6 +4,7 @@
 Scans all tracked characteristic-0 verified scheme files under:
   - runs/20261129T1003Z-structured-formats-n6/results/
   - runs/20261129T0925Z-structured-uu6/results/
+  - runs/ats-catalog-imports/results/ (verified ATS records)
   - Octonion result directories
 
 Extracts exact rank, coefficient ring (Z_T, Z, Z[1/2], Z[1/3], Z[1/d], Q),
@@ -35,6 +36,7 @@ LIVE_CATALOG_URL = "https://hipotures.github.io/machina-visualis/bilinear/live-c
 STRUCT_DIRS = [
     TOPIC_ROOT / "runs/20261129T1003Z-structured-formats-n6/results",
     TOPIC_ROOT / "runs/20261129T0925Z-structured-uu6/results",
+    TOPIC_ROOT / "runs/ats-catalog-imports/results",
 ]
 
 # Canonical 19 ISSAC '26 structured matrix multiplication families, grouped logically.
