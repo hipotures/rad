@@ -94,8 +94,16 @@
       "budget_gpu_seconds": 360,
       "design": "2 formats x 3 policies x 2 fixed seeds = 12 sequential 30 s trials",
       "seeds": [91001, 91002],
-      "trial_results": "results/wave1_trials.jsonl",
-      "stats": "results/wave1_stats.json"
+      "executed": "identical schedule run twice (365.0 s + 367.4 s GPU kernel). The rerun was triggered by an apparent truncation of the first run's per-trial file, later explained as moving the file while the writer was still appending (summary.md 8.2); both complete runs are published and their agreement (median 0.32%, max 3.42%) is reported as a reproducibility measurement.",
+      "trial_results_first_run": "results/wave1_trials_first_run.jsonl",
+      "trial_results_rerun": "results/wave1_trials_rerun.jsonl",
+      "stats_first_run": "results/wave1_stats_first_run.json",
+      "stats": "results/final_metrics.json"
+    },
+    "policy_choice_for_wave2b": {
+      "rule": "max mean reductions_per_1e9_flips averaged over formats (results/policy_choice.json); aborts instead of defaulting when < 12 usable trials",
+      "chosen": "C = 132669",
+      "executed_instead_too": "A = 9 (a supervisor whose Wave 1 input was empty continued into Wave 2b with the default policy before being stopped; its 8 completed trials are kept as an independent repetition, summary.md 8.3)"
     },
     "wave2a_cpu": {
       "budget": "CPU only, no GPU",
@@ -107,7 +115,20 @@
     },
     "wave2b_gpu": {
       "budget_gpu_seconds": 360,
-      "design": "up to 8 x 45 s paired trials comparing the original record with transformed seeds under the best Wave 1 policy, including a same-seed equivariance control against a sign-only (diag) transform"
+      "design": "up to 8 x 45 s paired trials comparing the original record with transformed seeds under the best Wave 1 policy, including a same-seed equivariance control against a sign-only (diag) transform",
+      "executed": "16 x 45 s = 730.8 s GPU kernel: the 8-trial paired schedule once under the chosen policy C and once under policy A (see policy_choice_for_wave2b); 730.8 s is twice the 360 s budget, disclosed in summary.md 8.3",
+      "trial_results": "results/wave2b_trials.jsonl"
+    },
+    "binary_equivalence_control_gpu": {
+      "budget_gpu_seconds": 120,
+      "design": "4 x 30 s trials on the control binary with the same formats/policies/seeds as recorded Wave 1 trials; criterion is the throughput-normalized rate and final rank, not raw counter equality, because the two measurements ran at different throughput",
+      "control_binary": {
+        "path": "work/builds/cargo-qwen1/release/fmm",
+        "sha256": "0dae673d3f8be31cef580982a9c2b4bf08e682988fbd934121d955d9cbeaa497",
+        "source_commit": "0acdfc681 (engine HEAD at campaign start, one commit newer than the campaign binary's 41decd7e6)"
+      },
+      "trial_results": "results/binary_equivalence.jsonl",
+      "outcome": "median 0.46%, max 3.20% relative difference in reductions per 1e9 flips vs the campaign binary, identical final ranks; inside the campaign's own run-to-run spread"
     }
   },
   "runtime_limitations": {

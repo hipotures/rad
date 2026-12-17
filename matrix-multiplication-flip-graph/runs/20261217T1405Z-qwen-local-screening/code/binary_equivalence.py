@@ -86,14 +86,26 @@ def main() -> int:
                     "resets": eng_ref.get("resets"),
                     "best_rank": eng_ref.get("best_rank"),
                     "launches": eng_ref.get("launches"),
+                    "flips_per_s": eng_ref.get("flips_per_s"),
                 }
-                rec["exact_match"] = all(
-                    eng_new.get(k) == eng_ref.get(k) for k in ("reductions", "plus", "misses", "resets")
+                # Raw counters are NOT comparable when the two measurements ran at
+                # different throughput (flips per 30 s differ), so the criterion is the
+                # throughput-normalized rate plus the final rank.
+                rec["raw_counters_match"] = all(
+                    eng_new.get(k) == eng_ref.get(k)
+                    for k in ("reductions", "plus", "misses", "resets")
                 )
-                rec["flips_match"] = eng_new.get("flips") == eng_ref.get("flips")
+                rec["throughput_ratio"] = round(
+                    (eng_new.get("flips_per_s") or 0) / (eng_ref.get("flips_per_s") or 1), 3
+                )
+                a = rec.get("reductions_per_1e9_flips")
+                b = r.get("reductions_per_1e9_flips")
+                rec["normalized_diff_percent"] = round(100.0 * (a - b) / b, 2) if a and b else None
+                rec["same_final_rank"] = rec.get("final_rank") == r.get("final_rank")
                 log(
-                    f"  -> flips_new={eng_new.get('flips')} flips_ref={eng_ref.get('flips')} "
-                    f"counters_match={rec['exact_match']}"
+                    f"  -> red/1e9 new={a} ref={b} diff={rec['normalized_diff_percent']}% "
+                    f"throughput_ratio={rec['throughput_ratio']} "
+                    f"raw_match={rec['raw_counters_match']} same_rank={rec['same_final_rank']}"
                 )
             rows.append(rec)
             sink.write(json.dumps(rec) + "\n")
