@@ -1,15 +1,15 @@
 {
  "schema_version": 1,
- "updated_utc": "2026-12-17T05:43:52Z",
- "head_commit": "3b587f3174ae3b991ed23eced427022b6fd43637",
+ "updated_utc": "2026-12-17T06:27:28Z",
+ "head_commit": "b8cd7dd47e8f243780a2de3addd1a968cae9f631",
  "repo_url": "https://github.com/hipotures/rad",
  "topic_path": "matrix-multiplication-flip-graph",
  "live_catalog_url": "https://hipotures.github.io/machina-visualis/bilinear/live-catalog.html",
  "raw_json_url": "https://raw.githubusercontent.com/hipotures/rad/main/matrix-multiplication-flip-graph/rank-catalog.json",
  "summary": {
   "structured_families": 19,
-  "covered_format_sizes": 99,
-  "archived_char0_schemes": 587,
+  "covered_format_sizes": 100,
+  "archived_char0_schemes": 589,
   "sizes_present": [
    4,
    5,
@@ -7499,6 +7499,61 @@
       "path": "runs/20261129T1003Z-structured-formats-n6/results/ss9_r321_aa8bbca29c08_q.scheme.txt",
       "added_utc": "2026-12-17T00:06:34Z",
       "commit": "b2ea15e13",
+      "milestone": "rank"
+     }
+    ]
+   },
+   "10": {
+    "op": "ss",
+    "n": 10,
+    "naive": 1000,
+    "issac26": null,
+    "best_overall": {
+     "rank": 430,
+     "ring": "Z[1/2]",
+     "ring_detail": "Z[1/2]",
+     "nnz": 4530,
+     "maxden": 2,
+     "lcmden": 2,
+     "path": "runs/20261129T1003Z-structured-formats-n6/results/ss10_r430_7c404d9e4d9c_q.scheme.txt",
+     "added_utc": "2026-12-17T06:26:34Z",
+     "commit": "b8cd7dd47"
+    },
+    "best_zt": {
+     "rank": 496,
+     "ring": "Z_T",
+     "ring_detail": "Z_T",
+     "nnz": 8328,
+     "maxden": 1,
+     "lcmden": 1,
+     "path": "runs/20261129T1003Z-structured-formats-n6/results/ss10_r496_85531e899a75_zt.scheme.txt",
+     "added_utc": "2026-12-17T06:26:34Z",
+     "commit": "b8cd7dd47"
+    },
+    "archived_count": 2,
+    "progression": [
+     {
+      "rank": 496,
+      "ring": "Z_T",
+      "ring_detail": "Z_T",
+      "nnz": 8328,
+      "maxden": 1,
+      "lcmden": 1,
+      "path": "runs/20261129T1003Z-structured-formats-n6/results/ss10_r496_85531e899a75_zt.scheme.txt",
+      "added_utc": "2026-12-17T06:26:34Z",
+      "commit": "b8cd7dd47",
+      "milestone": "init"
+     },
+     {
+      "rank": 430,
+      "ring": "Z[1/2]",
+      "ring_detail": "Z[1/2]",
+      "nnz": 4530,
+      "maxden": 2,
+      "lcmden": 2,
+      "path": "runs/20261129T1003Z-structured-formats-n6/results/ss10_r430_7c404d9e4d9c_q.scheme.txt",
+      "added_utc": "2026-12-17T06:26:34Z",
+      "commit": "b8cd7dd47",
       "milestone": "rank"
      }
     ]
@@ -19075,6 +19130,36 @@
    "naive": 550,
    "path": "runs/20261129T1003Z-structured-formats-n6/results/uw10_r458_ff94207decdecf76_zt.scheme.txt",
    "commit": "3b587f317"
+  },
+  {
+   "utc": "2026-12-17T06:26:34Z",
+   "format": "ss10",
+   "op": "ss",
+   "n": 10,
+   "kind": "init",
+   "rank": 496,
+   "prev_rank": null,
+   "ring": "Z_T",
+   "ring_detail": "Z_T",
+   "nnz": 8328,
+   "naive": 1000,
+   "path": "runs/20261129T1003Z-structured-formats-n6/results/ss10_r496_85531e899a75_zt.scheme.txt",
+   "commit": "b8cd7dd47"
+  },
+  {
+   "utc": "2026-12-17T06:26:34Z",
+   "format": "ss10",
+   "op": "ss",
+   "n": 10,
+   "kind": "rank",
+   "rank": 430,
+   "prev_rank": 496,
+   "ring": "Z[1/2]",
+   "ring_detail": "Z[1/2]",
+   "nnz": 4530,
+   "naive": 1000,
+   "path": "runs/20261129T1003Z-structured-formats-n6/results/ss10_r430_7c404d9e4d9c_q.scheme.txt",
+   "commit": "b8cd7dd47"
   }
  ]
 }
