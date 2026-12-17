@@ -1,0 +1,122 @@
+{
+  "campaign": "20261217T1405Z-qwen-local-screening",
+  "created_utc": "2026-12-17T14:05:00Z",
+  "topic": "matrix-multiplication-flip-graph",
+  "objective": "Short-cycle measurement of search policy value and of exact tensor-preserving seed diversification for structured matrix multiplication rank over Z_T.",
+  "host": {
+    "gpu": "NVIDIA GeForce RTX 4070 Ti",
+    "gpu_memory_mib": 12282,
+    "driver": "620.85.02",
+    "cuda_toolkit": "13.4.3 (topic-local, work/envs/cuda-13.4.3)",
+    "arch_flag": "sm_89",
+    "sms": 60,
+    "remote_4090_used": false,
+    "note": "The RTX 4090 serves the language model and was not touched by this campaign."
+  },
+  "engine": {
+    "name": "fmm (Rust + CUDA), code/fmm",
+    "campaign_binary": "work/builds/cargo-v25/release/fmm",
+    "campaign_binary_sha256": "a3e4b229e2609616e26a4d080811e32d963721bbd22a6c0000f699089bfa67c0",
+    "campaign_binary_built_utc": "2026-12-06T20:35:00Z",
+    "campaign_binary_source_commit": "41decd7e60209f604d7fb6e511d13a41eeeb458a",
+    "campaign_binary_source_note": "cargo-v25 corresponds to the 'Upgrade CUDA solver to v25' commit. It was reused because it verifies all tracked seeds used here with mismatches=0 and supports every Wave 1 policy.",
+    "repository_head_at_start": "c61822b84",
+    "engine_source_head": "0acdfc6812c7ad50b15f163daa63db1b640f50ec",
+    "isolated_rebuild": {
+      "target_dir": "work/builds/cargo-qwen1",
+      "nvcc_defs": "-DFMM_ZT_FAST -DFMM_F2_EXACT -DFMM_LEAN_RNG",
+      "purpose": "binary-to-source consistency control: rerun identical trials on the HEAD build and compare flips/best_rank with the campaign binary for the same seeds",
+      "status": "running at protocol write time; result recorded in summary.md"
+    },
+    "observed_incompatibilities": [
+      "--save-best is rejected by the campaign binary with 'unknown option --save-best' (the flag was introduced by 0acdfc681). The trial runner detects this, records save_best_supported=false and falls back to saving the starting scheme as the trial's final best; no other configuration was substituted.",
+      "Z_T kernels require flag bit 0 (kSettle); wide signed kernels also require bit 3 (kSmem). Policies A, B and C all set bits 0 and 3, so none is rejected.",
+      "Flag bit 4 (lane shuffle) is NOT part of policy B=1597. The exact decomposition of 1597 is 1+4+32+512+1024 = kSettle + cyclic probe modes + kBurstPlus + kSparsePlus + kOverlapPlus. The goal text labels B a 'shuffle' policy; the numeric value is authoritative and no shuffle bit is enabled."
+    ]
+  },
+  "policy_flags": {
+    "A": {
+      "value": 9,
+      "bits": ["kSettle(1)", "kSmem(8)"],
+      "description": "basic settle plus shared-memory terms; equals zt_flags used by runs/20261216-issac19-n9-n10-4090/protocol.json"
+    },
+    "B": {
+      "value": 1597,
+      "bits": ["kSettle(1)", "cyclic probe modes(4)", "kBurstPlus(32)", "kSparsePlus(512)", "kOverlapPlus(1024)"],
+      "description": "advanced burst/sparse/overlap policy"
+    },
+    "C": {
+      "value": 132669,
+      "bits": ["policy B", "kAnchorDrift(131072)"],
+      "description": "policy B plus anchor drift"
+    }
+  },
+  "formats": {
+    "kk5": {
+      "op": "kk", "n": 5, "char0_rank": 45, "ring": "Z_T", "nnz": 493,
+      "seed_scheme": "runs/20261129T1003Z-structured-formats-n6/results/kk5_r45_zt.scheme.txt",
+      "seed_verified": "mismatches=0", "catalog_record": "rank-catalog.json timeline 2026-12-01T15:54:50Z"
+    },
+    "ul6": {
+      "op": "ul", "n": 6, "char0_rank": 76, "ring": "Z_T", "nnz": 730,
+      "seed_scheme": "runs/20261129T1003Z-structured-formats-n6/results/ul6_r76_zt.scheme.txt",
+      "seed_verified": "mismatches=0", "catalog_record": "rank-catalog.json timeline 2026-12-03T11:13:58Z"
+    },
+    "uu6": {
+      "op": "uu", "n": 6, "char0_rank": 49, "ring": "Z_T", "nnz": 425,
+      "seed_scheme": "runs/20261129T1003Z-structured-formats-n6/results/uu6_r49_zt.scheme.txt",
+      "seed_verified": "mismatches=0"
+    },
+    "ug7": {
+      "op": "ug", "n": 7, "char0_rank": 159, "ring": "Z_T", "nnz": 3023,
+      "seed_scheme": "runs/20261129T1003Z-structured-formats-n6/results/ug7_r159_zt.scheme.txt",
+      "seed_verified": "mismatches=0"
+    }
+  },
+  "common_trial_parameters": {
+    "ring": "zt",
+    "walks": 1024,
+    "slack": 6,
+    "plateau": 20000,
+    "pool_delta": 2,
+    "pool_every": 5,
+    "target": 0,
+    "walks_rationale": "measured occupancy on RTX 4070 Ti: waves=1.067 with 1024 walks at regs=128/smem=6144 (kk5), i.e. one full wave without spilling into a second",
+    "sequential": true,
+    "schedule": "policy = [A,B,C][position mod 3]; format alternates; each format/policy cell gets both seeds -> policies evenly spread over the time line"
+  },
+  "waves": {
+    "phase0": {
+      "budget_gpu_seconds": 60,
+      "executed": "6 x 8 s support probes on the campaign binary (results/phase0_probe_v25.jsonl) plus 4 tracked seed verifications and a 20 s GPU smoke"
+    },
+    "wave1": {
+      "budget_gpu_seconds": 360,
+      "design": "2 formats x 3 policies x 2 fixed seeds = 12 sequential 30 s trials",
+      "seeds": [91001, 91002],
+      "trial_results": "results/wave1_trials.jsonl",
+      "stats": "results/wave1_stats.json"
+    },
+    "wave2a_cpu": {
+      "budget": "CPU only, no GPU",
+      "design": "exact enumeration of the stabilizer action (A,B) -> (A P, P^-1 B) for uu6 and ug7: elementary shears (primary spec), products of two shears (extension) and the diagonal sign subgroup (control)",
+      "accepted": "results/wave2_transforms_accepted.jsonl",
+      "stats": "results/wave2_transform_stats.json",
+      "raw_log_ignored": "work/qwen-local-screening/wave2_transforms_raw.jsonl",
+      "correctness_control": "code/wave2_transform_check.py - exact integer validation against the structured product A*B, independent of the engine"
+    },
+    "wave2b_gpu": {
+      "budget_gpu_seconds": 360,
+      "design": "up to 8 x 45 s paired trials comparing the original record with transformed seeds under the best Wave 1 policy, including a same-seed equivariance control against a sign-only (diag) transform"
+    }
+  },
+  "runtime_limitations": {
+    "rad_agent": "not installed on this workstation (checked with which/command -v), so no registered launch-and-completion-event mechanism exists. Waves therefore run as detached deterministic supervisors (setsid) writing per-trial JSONL with a hard per-trial wall-clock timeout, and results are read back in a later turn.",
+    "opencode_callbacks": "no automatic completion callback is assumed; long waves are launched detached and inspected after their known budget."
+  },
+  "verification_standard": {
+    "engine": "fmm verify-struct OP N FILE must report mismatches=0 and maxden=1",
+    "independent": "python3 catalog/verify.py OP N FILE (stdlib-only independent tensor rebuild) for every scheme proposed as a result",
+    "finite_field": "no finite-field rank is reported as a characteristic-zero result"
+  }
+}
