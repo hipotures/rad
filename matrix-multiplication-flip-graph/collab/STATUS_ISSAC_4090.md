@@ -33,3 +33,5 @@ campaign.
 - ss10 completed. Verified rank 430 over Z[1/2]. Verified ternary rank 496.
 
 - sw10 completed. Verified rank 496 over Z_T. Verified ternary rank 496.
+
+- ww10 completed. Verified rank 492 over Z_T. Verified ternary rank 492.
