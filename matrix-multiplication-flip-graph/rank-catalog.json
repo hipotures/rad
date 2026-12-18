@@ -1,15 +1,15 @@
 {
  "schema_version": 1,
- "updated_utc": "2026-12-17T21:08:05Z",
- "head_commit": "63895c50f7928d4bca7025e4eb347bddd0571b9a",
+ "updated_utc": "2026-12-18T11:15:03Z",
+ "head_commit": "2cb4c447028f4502e8e8123850e6f9480e17cb14",
  "repo_url": "https://github.com/hipotures/rad",
  "topic_path": "matrix-multiplication-flip-graph",
  "live_catalog_url": "https://hipotures.github.io/machina-visualis/bilinear/live-catalog.html",
  "raw_json_url": "https://raw.githubusercontent.com/hipotures/rad/main/matrix-multiplication-flip-graph/rank-catalog.json",
  "summary": {
-  "structured_families": 19,
+  "structured_families": 21,
   "covered_format_sizes": 105,
-  "archived_char0_schemes": 596,
+  "archived_char0_schemes": 597,
   "sizes_present": [
    4,
    5,
@@ -52,7 +52,7 @@
    ]
   },
   {
-   "title": "Upper-Triangular × Structured Matrix",
+   "title": "Triangular × Structured Matrix",
    "ops": [
     {
      "op": "ul",
@@ -73,6 +73,11 @@
      "op": "uk",
      "expr": "U · K",
      "desc": "Upper × Skew-symmetric"
+    },
+    {
+     "op": "sl",
+     "expr": "S · L",
+     "desc": "Symmetric × Lower triangular (additional ATS family)"
     }
    ]
   },
@@ -133,6 +138,11 @@
      "op": "kk",
      "expr": "K₁ · K₂",
      "desc": "Skew-symmetric × Skew-symmetric"
+    },
+    {
+     "op": "kw",
+     "expr": "K · W",
+     "desc": "Skew-symmetric × Skew-off-diag (additional ATS family)"
     }
    ]
   }
@@ -1449,17 +1459,17 @@
      "commit": "d858e20ce"
     },
     "best_zt": {
-     "rank": 53,
+     "rank": 52,
      "ring": "Z_T",
      "ring_detail": "Z_T",
-     "nnz": 466,
+     "nnz": 492,
      "maxden": 1,
      "lcmden": 1,
-     "path": "runs/ats-catalog-imports/results/kt6_r53_ats4182080981e6380f46e024a6_zt.scheme.txt",
-     "added_utc": "2026-12-17T21:07:24Z",
-     "commit": "63895c50f"
+     "path": "runs/ats-catalog-imports/results/kt6_r52_ats21bc6440b9332eff4d24aa6f_zt.scheme.txt",
+     "added_utc": "2026-12-17T21:08:00Z",
+     "commit": "236605bbb"
     },
-    "archived_count": 6,
+    "archived_count": 7,
     "progression": [
      {
       "rank": 57,
@@ -1531,6 +1541,18 @@
       "path": "runs/ats-catalog-imports/results/kt6_r53_ats4182080981e6380f46e024a6_zt.scheme.txt",
       "added_utc": "2026-12-17T21:07:24Z",
       "commit": "63895c50f",
+      "milestone": "zt"
+     },
+     {
+      "rank": 52,
+      "ring": "Z_T",
+      "ring_detail": "Z_T",
+      "nnz": 492,
+      "maxden": 1,
+      "lcmden": 1,
+      "path": "runs/ats-catalog-imports/results/kt6_r52_ats21bc6440b9332eff4d24aa6f_zt.scheme.txt",
+      "added_utc": "2026-12-17T21:08:00Z",
+      "commit": "236605bbb",
       "milestone": "zt"
      }
     ]
@@ -4687,6 +4709,7 @@
     ]
    }
   },
+  "sl": {},
   "ug": {
    "4": {
     "op": "ug",
@@ -10527,7 +10550,8 @@
      }
     ]
    }
-  }
+  },
+  "kw": {}
  },
  "octonion": [
   {
@@ -19504,6 +19528,21 @@
    "naive": 90,
    "path": "runs/ats-catalog-imports/results/kt6_r53_ats4182080981e6380f46e024a6_zt.scheme.txt",
    "commit": "63895c50f"
+  },
+  {
+   "utc": "2026-12-17T21:08:00Z",
+   "format": "kt6",
+   "op": "kt",
+   "n": 6,
+   "kind": "zt",
+   "rank": 52,
+   "prev_rank": 53,
+   "ring": "Z_T",
+   "ring_detail": "Z_T",
+   "nnz": 492,
+   "naive": 90,
+   "path": "runs/ats-catalog-imports/results/kt6_r52_ats21bc6440b9332eff4d24aa6f_zt.scheme.txt",
+   "commit": "236605bbb"
   }
  ]
 }
