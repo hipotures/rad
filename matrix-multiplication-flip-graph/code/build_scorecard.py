@@ -39,7 +39,7 @@ STRUCT_DIRS = [
     TOPIC_ROOT / "runs/ats-catalog-imports/results",
 ]
 
-# Canonical 19 ISSAC '26 structured matrix multiplication families, grouped logically.
+# Canonical 19 ISSAC '26 families and additional ATS structured products.
 GROUPS = [
     (
         "Symmetric Square & Upper-Triangular Products (`dims <= 64` up to `n = 10`)",
@@ -52,12 +52,13 @@ GROUPS = [
         ],
     ),
     (
-        "Upper-Triangular × Structured Matrix",
+        "Triangular × Structured Matrix",
         [
             ("ul", "U · L", "Upper × Lower triangular"),
             ("us", "U · S", "Upper × Symmetric"),
             ("uw", "U · W", "Upper × Skew-off-diag"),
             ("uk", "U · K", "Upper × Skew-symmetric"),
+            ("sl", "S · L", "Symmetric × Lower triangular (additional ATS family)"),
         ],
     ),
     (
@@ -78,6 +79,7 @@ GROUPS = [
             ("ww", "W₁ · W₂", "Skew-off-diag × Skew-off-diag"),
             ("sk", "S · K", "Symmetric × Skew-symmetric"),
             ("kk", "K₁ · K₂", "Skew-symmetric × Skew-symmetric"),
+            ("kw", "K · W", "Skew-symmetric × Skew-off-diag (additional ATS family)"),
         ],
     ),
 ]
@@ -593,7 +595,7 @@ def main() -> int:
         f"- **Updated (UTC):** `{now_utc}` (base commit [`{head_short}`]({REPO_URL}/commit/{head_sha}))"
     )
     md.append(
-        f"- **Coverage:** all **{len(ALL_OPS)}** ISSAC '26 structured matrix families across "
+        f"- **Coverage:** **{len(ALL_OPS)}** structured matrix families (19 ISSAC '26 plus ATS extensions) across "
         f"**{total_cells}** `(type, n)` pairs (`n = 4..10`), backed by **{total_schemes}** archived "
         f"verified characteristic-0 `.scheme.txt` files (**{zt_only_wins}** best overall achieved in pure ternary `Z_T`, "
         f"**{frac_wins}** strictly better over `Z[1/2]` / `Z[1/3]` / `Q`)."

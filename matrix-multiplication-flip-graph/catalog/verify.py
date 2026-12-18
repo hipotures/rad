@@ -36,7 +36,7 @@ STRUCT_OPS: Tuple[str, ...] = (
     "uu", "ut", "st", "kt", "wt",
     "ul", "us", "uw", "uk",
     "ug", "gt", "sg", "wg", "kg",
-    "ss", "sw", "ww", "sk", "kk",
+    "ss", "sw", "ww", "sk", "kk", "sl", "kw",
 )
 
 
