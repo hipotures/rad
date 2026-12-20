@@ -59,11 +59,15 @@ def check_model(model, bits):
         require(value == expected, f"Brent equation failed at {(i, j, k)}")
 
 
-def replay(label, cert, rows, limit):
+def replay(label, cert, rows, limit, units=False):
     basis, steps = cert["basis"], cert["steps"]
     targets = {scale(sign(r), r) for r in rows}
     require(isinstance(basis, list) and len(basis) == 9, f"{label}: basis size")
-    require(all(vector(r, 9) and tuple(r) in targets for r in basis), f"{label}: basis row")
+    allowed = targets.copy()
+    if units:
+        allowed.update(tuple(int(i == j) for j in range(9)) for i in range(9))
+    require(all(vector(r, 9) and tuple(r) in allowed for r in basis), f"{label}: basis row")
+    require(sum(tuple(r) in targets for r in basis) >= 7, f"{label}: too many extra units")
     det = determinant(basis)
     require(abs(det) == 1, f"{label}: determinant {det}")
     require(isinstance(steps, list) and len(steps) <= limit, f"{label}: over budget")
@@ -121,12 +125,12 @@ def check_circuit(legs):
 
 
 def verify(record, bits, slp_path=None):
-    require(type(record["version"]) is int and record["version"] == 1, "unknown version")
+    require(type(record["version"]) is int and record["version"] in (1, 2), "unknown version")
     require(type(record["orbit"]) is int and record["orbit"] >= 0, "invalid orbit label")
     require(record["failed_leg"] is None, "negative checkpoint has no complete witness")
     require(isinstance(record["legs"], list) and len(record["legs"]) == 3, "incomplete record")
     check_model(record["model"], bits)
-    legs = [replay(*args) for args in zip("ABC", record["legs"], record["model"], (11, 13, 13))]
+    legs = [replay(*args, units=record["version"] == 2) for args in zip("ABC", record["legs"], record["model"], (11, 13, 13))]
     counts = [len(legs[0][2]), len(legs[1][2]), check_circuit(legs)]
     program, outputs, branches = emit(legs)
     # Try individual orientation changes if a final sum needs a minus.

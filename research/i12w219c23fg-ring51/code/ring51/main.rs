@@ -8,7 +8,8 @@ type Row = [i32; 9];
 type Model = [[Row; 23]; 3];
 const USAGE: &str = "ring51 enumerate BITS
 ring51 solve BITS DIRECTORY [--threads N] [--all | --orbit ID]
-ring51 verify BITS RESULT.json";
+ring51 verify BITS RESULT.json
+ring51 minimize BITS WITNESS.json OUTPUT.json";
 const LIMITS: [usize; 3] = [11, 13, 13];
 
 #[derive(Serialize, Deserialize)]
@@ -22,7 +23,11 @@ struct Record {
 
 impl Record {
     fn check(&self, id: usize, model: &Model) -> Result<(), String> {
-        if self.version != 1 || self.orbit != id || &self.model != model || !lift::valid(model) {
+        if !matches!(self.version, 1 | 2)
+            || self.orbit != id
+            || &self.model != model
+            || !lift::valid(model)
+        {
             return Err("wrong input, orbit or checkpoint version".into());
         }
         if self.legs.len() > 3
@@ -31,7 +36,7 @@ impl Record {
             return Err("invalid leg count".into());
         }
         for (i, c) in self.legs.iter().enumerate() {
-            if !c.verify(&model[i], LIMITS[i]) {
+            if !c.check(&model[i], LIMITS[i], self.version == 2) {
                 return Err(format!("invalid certificate for leg {i}"));
             }
         }
@@ -74,11 +79,44 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     let dir = Path::new(args.get(2).ok_or(USAGE)?);
-    if args[0] == "verify" && args.len() == 3 {
+    let minimize = args[0] == "minimize" && args.len() == 4;
+    if (args[0] == "verify" && args.len() == 3) || minimize {
         let r = read_record(dir)?;
         r.check(r.orbit, models.get(r.orbit).ok_or("unknown orbit")?)?;
         if r.failed_leg.is_some() {
             return Err("negative checkpoint is not a proof".into());
+        }
+        if minimize {
+            let mut out = Record {
+                version: 2,
+                legs: vec![],
+                ..r
+            };
+            for (i, c) in r.legs.iter().enumerate() {
+                let start = Instant::now();
+                let best = search::conversion::minimize(&out.model[i], LIMITS[i], c)
+                    .ok_or("conversion search requires 0 to 2 slack operations")?;
+                println!(
+                    "leg {} cost {} -> {} ({:.3}s)",
+                    ["A", "B", "C"][i],
+                    search::conversion::cost(c),
+                    search::conversion::cost(&best),
+                    start.elapsed().as_secs_f64()
+                );
+                out.legs.push(best);
+            }
+            out.check(out.orbit, &models[out.orbit])?;
+            let total: usize = out.legs.iter().map(search::conversion::cost).sum();
+            println!(
+                "{} conversions {total}, one-shot {}",
+                out.summary(),
+                total + 14 + out.legs.iter().map(|c| c.steps.len()).sum::<usize>()
+            );
+            use std::io::Write;
+            std::fs::File::create_new(&args[3])
+                .and_then(|mut f| f.write_all(&serde_json::to_vec_pretty(&out).unwrap()))
+                .map_err(|e| e.to_string())?;
+            return Ok(());
         }
         println!("{}", r.summary());
         return Ok(());
@@ -124,6 +162,9 @@ fn run() -> Result<(), String> {
         let start = Instant::now();
         let r = if path.try_exists().map_err(|e| e.to_string())? {
             let r = read_record(&path)?;
+            if r.version != 1 {
+                return Err("expected a search checkpoint".into());
+            }
             r.check(id, &model)?;
             println!("resumed {}", path.display());
             r
@@ -223,7 +264,7 @@ mod tests {
             rows[9][..n].fill(1);
             assert!(search::solve(&rows, n - 2).is_none());
             let c = search::solve(&rows, n - 1).unwrap();
-            assert!(c.verify(&rows, n - 1));
+            assert!(c.check(&rows, n - 1, false));
         }
     }
     #[test]
@@ -240,9 +281,26 @@ mod tests {
                 .unwrap();
             let c = search::from_log(&model[i], block);
             assert_eq!(c.steps.len(), LIMITS[i]);
-            assert!(c.verify(&model[i], LIMITS[i]));
-            assert!(!c.verify(&model[i], LIMITS[i] - 1));
+            assert!(c.check(&model[i], LIMITS[i], false));
+            assert!(!c.check(&model[i], LIMITS[i] - 1, false));
         }
+    }
+    #[test]
+    fn cheaper_unit_basis() {
+        let mut rows = [[0; 9]; 9];
+        for (i, r) in rows.iter_mut().enumerate() {
+            r[i] = 1;
+        }
+        rows[0][1] = 1;
+        let seed = Cert {
+            basis: rows.to_vec(),
+            steps: vec![],
+        };
+        let best = search::conversion::minimize(&rows, 1, &seed).unwrap();
+        assert_eq!(search::conversion::cost(&best), 0);
+        assert!(best.check(&rows, 1, true));
+        assert!(!best.check(&rows, 1, false));
+        assert!(search::conversion::minimize(&rows, 3, &seed).is_none());
     }
     #[test]
     fn tiny() {
@@ -251,16 +309,16 @@ mod tests {
             r[i] = 1
         }
         let mut c = search::solve(&rows, 0).unwrap();
-        assert!(c.verify(&rows, 0));
+        assert!(c.check(&rows, 0, false));
         c.steps.push((0, 9, 1));
-        assert!(!c.verify(&rows, 1));
+        assert!(!c.check(&rows, 1, false));
     }
     #[test]
     #[ignore = "explicit CPU server integration check"]
     fn known_search() {
         for (i, rows) in witness().iter().enumerate() {
             let cert = search::solve(rows, LIMITS[i]).unwrap();
-            assert!(cert.verify(rows, LIMITS[i]));
+            assert!(cert.check(rows, LIMITS[i], false));
         }
     }
 }

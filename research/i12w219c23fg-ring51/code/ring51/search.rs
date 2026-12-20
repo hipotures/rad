@@ -1,6 +1,8 @@
 //! Target bases and at most two non-target helpers. All forms are
 //! represented up to sign. A triple x ± y = ± z works in every direction.
 use crate::Row;
+#[path = "conversion.rs"]
+pub mod conversion;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -49,11 +51,18 @@ pub struct Cert {
     pub steps: Vec<(usize, usize, i32)>,
 }
 impl Cert {
-    pub fn verify(&self, rows: &[Row], limit: usize) -> bool {
+    pub fn check(&self, rows: &[Row], limit: usize, units: bool) -> bool {
         let t = targets(rows);
         if self.basis.len() != 9
             || self.steps.len() > limit
-            || !self.basis.iter().all(|x| t.contains(x))
+            || !self.basis.iter().all(|x| {
+                if units {
+                    conversion::allowed(x, &t)
+                } else {
+                    t.contains(x)
+                }
+            })
+            || self.basis.iter().filter(|x| t.contains(x)).count() < 7
             || !unimodular(&self.basis)
         {
             return false;

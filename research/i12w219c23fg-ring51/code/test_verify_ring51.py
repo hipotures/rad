@@ -61,6 +61,24 @@ class CheckWitness(unittest.TestCase):
                 expected = tuple(int(i%3 == j//3 and k == 3*(i//3) + j%3) for k in range(9))
                 self.assertEqual(namespace["multiply"](*args), expected)
 
+    def test_converted(self):
+        for orbit in (4, 16):
+            path = ROOT / f"evidence/20261220T1634Z-conversions/orbit-{orbit:04}.json.gz"
+            with gzip.open(path) as f:
+                r = json.load(f)
+            with TemporaryDirectory() as tmp:
+                slp = Path(tmp) / "optimized.py"
+                summary = verify(r, self.bits, slp)
+                tree = ast.parse(slp.read_text())
+            self.assertIn("core [11, 13, 27] = 51", summary)
+            self.assertIn("conversion adds input=9 output=3", summary)
+            self.assertEqual(sum(isinstance(n, (ast.Add, ast.Sub)) for n in ast.walk(tree)), 63)
+            self.assertEqual(sum(isinstance(n, ast.Mult) for n in ast.walk(tree)), 23)
+            self.assertFalse(any(isinstance(n, ast.UnaryOp) for n in ast.walk(tree)))
+            r["version"] = 1
+            with self.assertRaisesRegex(ValueError, "B: basis row"):
+                verify(r, self.bits)
+
     def test_negative(self):
         self.r["failed_leg"] = 1
         with self.assertRaisesRegex(ValueError, "negative"):

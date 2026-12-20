@@ -17,6 +17,13 @@ python3 code/emit_tensor_lean.py "$bits" work/local-proof evidence/20261220T1617
 for file in "$run"/Ring51Orbit*.{py,lean}; do
     cmp "$file" "work/server-proofs/${file##*/}"
 done
+converted=evidence/20261220T1634Z-conversions
+optimized=runs/20261220T1634Z-conversions
+python3 code/audit_conversions.py "$bits" "$data" "$converted"
+python3 code/emit_tensor_lean.py "$bits" work/converted-proofs "$converted"/orbit-*.json.gz
+for file in "$optimized"/Ring51Converted*.{py,lean}; do
+    cmp "$file" "work/converted-proofs/${file##*/}"
+done
 if [[ ! -e "$project/lakefile.toml" ]]; then
     mkdir -p "$project"
     echo "leanprover/lean4:v$version" > "$project/lean-toolchain"
@@ -40,9 +47,12 @@ lake exe cache get Mathlib.Data.Matrix.Mul Mathlib.LinearAlgebra.Matrix.Notation
     Mathlib.Tactic.FinCases Mathlib.Tactic.NoncommRing
 lake env lean --version
 for proof in "$root"/code/Ring51_i12w219c23fg.lean "$root/$run"/Ring51Orbit*.lean \
-             "$root"/work/local-proof/Ring51Orbit0004.lean; do
+             "$root"/work/local-proof/Ring51Orbit0004.lean "$root/$optimized"/Ring51Converted*.lean; do
     echo "Checking $proof"
     output=$(lake env lean -j4 -s65536 "$proof") || { echo "$output"; exit 1; }
     echo "$output"
-    [[ "$output" == *"depends on axioms"* && "$output" != *"sorryAx"* ]]
+    [[ "$output" == *"depends on axioms: [propext, Classical.choice, Quot.sound]"* ]]
+    if grep 'depends on axioms' <<<"$output" | grep -Ev 'depends on axioms: (\[propext\]|\[propext, Classical.choice, Quot.sound\])$'; then
+        exit 1
+    fi
 done

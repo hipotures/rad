@@ -120,3 +120,20 @@ Check the separate unary counts for core, input and output. PASS indicates
 correct multiplication even if an output negation was needed. See the
 [orbit 4 sign audit](../../runs/20261220T1617Z-signs/report.md) for a
 retained zero-negation example.
+
+## Conversion minimization
+
+After a successful search, run the following from the topic directory
+with the variables set as above. Use a fresh output filename.
+
+```bash
+"$bin" minimize "$bits" work/sweep/orbit-0004.json work/converted-0004.json
+"$bin" verify "$bits" work/converted-0004.json
+```
+
+The input is a verified positive record. The output uses version 2 to
+allow up to two extra unit vectors in each basis. Version 1 search
+checkpoints still require target rows throughout. This command supports
+legs with zero to two operations above the distinct-target floor.
+See the [conversion report](../../runs/20261220T1634Z-conversions/report.md)
+for exact scores, independent lower bounds and reproducible commands.

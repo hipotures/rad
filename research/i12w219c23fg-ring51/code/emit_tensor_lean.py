@@ -67,7 +67,8 @@ def main():
         opener = gzip.open if path.suffix == ".gz" else open
         with opener(path, "rt") as stream:
             record = json.load(stream)
-        name = f"Ring51Orbit{record['orbit']:04}"
+        prefix = "Ring51Converted" if record["version"] == 2 else "Ring51Orbit"
+        name = f"{prefix}{record['orbit']:04}"
         slp = args.directory / f"{name}.py"
         print(verify(record, args.bits.read_text().strip(), slp))
         (args.directory / f"{name}.lean").write_text(translate(slp.read_text(), name))
