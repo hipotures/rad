@@ -181,6 +181,312 @@ fn load_found_jsonl(path: &str) -> Vec<F2Model> {
     out
 }
 
+/// Deeper Kauers-Moosbauer `plus` jump: lifts rank 23 -> 24 -> 25 (or 26 when `depth == 3`),
+/// runs warmup flips at elevated rank, then reduces back to <= 23.
+fn deep_plus_jump_f2(m: &F2Model, r: &mut Random, target_rank: usize, warmup: usize) -> Option<Result<F2Model, usize>> {
+    let mut cur: [Vec<u16>; 3] = [m[0].to_vec(), m[1].to_vec(), m[2].to_vec()];
+    while cur[0].len() < target_rank {
+        let next = plus_f2(&cur, r)?;
+        cur = next;
+        for _ in 0..8 {
+            flip_dyn_f2(&mut cur, r);
+        }
+    }
+    for _ in 0..warmup {
+        flip_dyn_f2(&mut cur, r);
+    }
+    reduce_f2(&mut cur);
+    for _ in 0..240 {
+        if cur[0].len() <= 23 {
+            break;
+        }
+        flip_dyn_f2(&mut cur, r);
+        reduce_f2(&mut cur);
+    }
+    let rank = cur[0].len();
+    if rank < 23 {
+        eprintln!("HISTORIC ALERT: F_2 deep-plus dropped rank to {rank} (< 23)!");
+        return Some(Err(rank));
+    }
+    if rank == 23 {
+        let [c0, c1, c2] = cur;
+        Some(Ok([
+            c0.try_into().unwrap(),
+            c1.try_into().unwrap(),
+            c2.try_into().unwrap(),
+        ]))
+    } else {
+        None
+    }
+}
+
+/// Exact F_2 flip-graph component size via BFS capped at `limit` nodes.
+fn f2_component_size(seed: F2Model, limit: usize) -> (usize, bool) {
+    let s = f2_component_hashes(seed, limit);
+    let len = s.len();
+    (len, len >= limit)
+}
+
+#[derive(Serialize)]
+struct DeepPlusDiscovery {
+    f2_hash: u64,
+    comp_size: usize,
+    comp_capped: bool,
+    sum_d_f2: usize,
+    f2_profile: [u8; 3],
+    lifted: bool,
+    min_z_d: Option<usize>,
+    best_aligned_floor: Option<usize>,
+    f2: F2Model,
+}
+
+/// Lane D: deep `plus` (23 -> 25/26 -> 23) escape search looking for genuinely new
+/// F_2 flip-graph components (size != 10,560), `sum_d_f2 <= 59`, `core <= 50`, or `one-shot <= 54`.
+fn run_deep_plus(seconds: u64, threads: usize, seed: u64, out_dir: &Path, jsonl_path: &str) {
+    fs::create_dir_all(out_dir).unwrap();
+    let flat_f2 = to_f2(&starts(false)[0].model);
+    let core_f2 = to_f2(&starts(true)[1].model);
+    let mut seeds: Vec<F2Model> = load_found_jsonl(jsonl_path);
+    seeds.extend(extra_f2_seeds());
+    seeds.push(flat_f2);
+    seeds.push(core_f2);
+    let mut seen_s = HashSet::new();
+    seeds.retain(|m| seen_s.insert(hash_f2(m)));
+    println!(
+        "deep-plus: {} seeds, target_rank=25/26, threads={}, seconds={}, seed={}",
+        seeds.len(),
+        threads,
+        seconds,
+        seed
+    );
+
+    let mut known_hashes = f2_component_hashes(flat_f2, 20_000);
+    known_hashes.extend(f2_component_hashes(core_f2, 20_000));
+    let mut dedup = DedupSet::new(MAX_DEDUP);
+    let mut saved_hashes = HashSet::new();
+    let mut comp_size_hist: std::collections::BTreeMap<usize, u64> = std::collections::BTreeMap::new();
+    let mut elites = seeds.clone();
+    let mut walks = 0u64;
+    let mut attempts = 0u64;
+    let mut reduced = 0u64;
+    let mut new_states = 0u64;
+    let mut weird_comps = 0u64;
+    let mut d59_count = 0u64;
+    let mut min_f2_d = usize::MAX;
+    let mut best_aligned_floor = usize::MAX;
+    let mut core_evals = 0u64;
+    let mut best_core: Option<Hit> = None;
+    let mut best_oneshot: Option<Hit> = None;
+    let disc_path = out_dir.join("discoveries.jsonl");
+
+    let start = Instant::now();
+    let mut last_log = start;
+    while start.elapsed().as_secs() < seconds && !out_dir.join("STOP").exists() {
+        let batch_n = 64u64;
+        let batch: Vec<_> = (walks..walks + batch_n)
+            .into_par_iter()
+            .map(|id| {
+                let mut rng = Random::new(seed.wrapping_add(id.wrapping_mul(0xbf58476d1ce4e5b9)));
+                let base = if id % 3 == 0 {
+                    seeds[id as usize % seeds.len()]
+                } else {
+                    elites[(id as usize * 13 + seed as usize) % elites.len()]
+                };
+                let mut att = 0u64;
+                let mut red = 0u64;
+                let mut nst = 0u64;
+                let mut wc = 0u64;
+                let mut d59 = 0u64;
+                let mut lf2 = usize::MAX;
+                let mut baf = usize::MAX;
+                let mut ce = 0u64;
+                let mut hc: Option<Hit> = None;
+                let mut ho: Option<Hit> = None;
+                let mut nh = Vec::new();
+                let mut disks = Vec::new();
+                let mut cs_local: HashMap<usize, u64> = HashMap::new();
+                let mut celites = Vec::new();
+
+                for k in 0..8usize {
+                    att += 1;
+                    let tr = if (id as usize + k) % 4 == 0 { 26 } else { 25 };
+                    let wu = if tr == 26 { 48 } else { 36 };
+                    let Some(res) = deep_plus_jump_f2(&base, &mut rng, tr, wu) else {
+                        continue;
+                    };
+                    let Ok(mut m) = res else {
+                        eprintln!("FOUND RANK < 23 — stopping worker!");
+                        break;
+                    };
+                    red += 1;
+                    // Run 32 quick downhill F_2 flips after jumping.
+                    let mut cur_d = sum_d_f2(&m);
+                    for _ in 0..32 {
+                        if let Some(n) = flip_f2(&m, &mut rng) {
+                            let nd = sum_d_f2(&n);
+                            if nd <= cur_d {
+                                m = n;
+                                cur_d = nd;
+                            }
+                        }
+                    }
+                    let h = hash_f2(&m);
+                    lf2 = lf2.min(cur_d);
+                    if !dedup.contains(h) && !known_hashes.contains(&h) {
+                        nst += 1;
+                        nh.push(h);
+                        let (csz, capped) = f2_component_size(m, 12_000);
+                        *cs_local.entry(csz).or_insert(0) += 1;
+                        let is_weird = capped || csz != 10_560;
+                        if is_weird {
+                            wc += 1;
+                        }
+                        if cur_d <= 59 {
+                            d59 += 1;
+                        }
+                        if is_weird || cur_d <= 59 || (cur_d == 60 && disks.len() < 1) {
+                            let (lifted, min_zd, best_af) = match core_solve::lift_f2(&m) {
+                                Ok(models) => {
+                                    let mut mzd = usize::MAX;
+                                    let mut maf = usize::MAX;
+                                    for zm in models.into_iter().take(12) {
+                                        let zd = sum_d_z(&zm);
+                                        mzd = mzd.min(zd);
+                                        if zd.saturating_sub(13) <= 50 {
+                                            ce += 1;
+                                            if let Some(c) = core_solve::solve_core(&zm, 50) {
+                                                assert!(c.check(true));
+                                                hc = Some(c);
+                                            }
+                                        }
+                                        let (am, af, _) = align_std_beam(zm, 4, 6);
+                                        maf = maf.min(af);
+                                        if af <= 53 && let Some(c) = solve_std_deep(&am, 54) {
+                                            ho = Some(c);
+                                        }
+                                    }
+                                    (true, (mzd != usize::MAX).then_some(mzd), (maf != usize::MAX).then_some(maf))
+                                }
+                                Err(_) => (false, None, None),
+                            };
+                            if let Some(af) = best_af {
+                                baf = baf.min(af);
+                            }
+                            if is_weird || cur_d <= 59 || best_af.is_some_and(|a| a <= 52) {
+                                disks.push(DeepPlusDiscovery {
+                                    f2_hash: h,
+                                    comp_size: csz,
+                                    comp_capped: capped,
+                                    sum_d_f2: cur_d,
+                                    f2_profile: leg_counts_f2(&m),
+                                    lifted,
+                                    min_z_d: min_zd,
+                                    best_aligned_floor: best_af,
+                                    f2: m,
+                                });
+                            }
+                        }
+                        if (is_weird || cur_d <= 61) && celites.len() < 2 {
+                            celites.push(m);
+                        }
+                    }
+                }
+                (att, red, nst, wc, d59, lf2, baf, ce, hc, ho, nh, disks, cs_local, celites)
+            })
+            .collect();
+
+        walks += batch_n;
+        for (att, red, nst, wc, d59, lf2, baf, ce, hc, ho, nh, disks, csl, celites) in batch {
+            attempts += att;
+            reduced += red;
+            new_states += nst;
+            weird_comps += wc;
+            d59_count += d59;
+            min_f2_d = min_f2_d.min(lf2);
+            best_aligned_floor = best_aligned_floor.min(baf);
+            core_evals += ce;
+            for (k, v) in csl {
+                *comp_size_hist.entry(k).or_insert(0) += v;
+            }
+            for h in nh {
+                dedup.insert(h);
+            }
+            for em in celites {
+                if elites.len() < 256 {
+                    elites.push(em);
+                } else {
+                    let idx = (walks as usize) % elites.len();
+                    elites[idx] = em;
+                }
+            }
+            for d in disks {
+                if saved_hashes.insert(d.f2_hash) && saved_hashes.len() <= 200 {
+                    append_jsonl(&disc_path, &d);
+                }
+            }
+            if let Some(c) = hc
+                && best_core.as_ref().is_none_or(|o| c.cost() < o.cost())
+            {
+                println!("CORE HIT <= 50! cost={}", c.cost());
+                save_json(out_dir, &format!("core-cost-{}.json", c.cost()), &c);
+                best_core = Some(c);
+            }
+            if let Some(c) = ho
+                && best_oneshot.as_ref().is_none_or(|o| c.cost() < o.cost())
+            {
+                println!("ONE-SHOT HIT <= 54! cost={}", c.cost());
+                save_json(out_dir, &format!("oneshot-cost-{}.json", c.cost()), &c);
+                best_oneshot = Some(c);
+            }
+        }
+        if last_log.elapsed().as_secs() >= 10 || best_core.is_some() || best_oneshot.is_some() {
+            let row = json!({
+                "lane": "deep-plus",
+                "elapsed_s": start.elapsed().as_secs(),
+                "walks": walks,
+                "attempts": attempts,
+                "reduced": reduced,
+                "new_states": new_states,
+                "weird_comp_count": weird_comps,
+                "comp_size_hist": comp_size_hist,
+                "d59_count": d59_count,
+                "min_f2_d": if min_f2_d == usize::MAX { None } else { Some(min_f2_d) },
+                "best_aligned_floor": if best_aligned_floor == usize::MAX { None } else { Some(best_aligned_floor) },
+                "core_evals": core_evals,
+                "saved_discoveries": saved_hashes.len(),
+                "best_core": best_core.as_ref().map(Hit::cost),
+                "best_oneshot": best_oneshot.as_ref().map(Hit::cost),
+            });
+            println!("{row}");
+            save_json(out_dir, "status.json", &row);
+            last_log = Instant::now();
+            if best_core.is_some() || best_oneshot.is_some() {
+                break;
+            }
+        }
+    }
+    let final_row = json!({
+        "lane": "deep-plus",
+        "done": true,
+        "elapsed_s": start.elapsed().as_secs(),
+        "walks": walks,
+        "attempts": attempts,
+        "reduced": reduced,
+        "new_states": new_states,
+        "weird_comp_count": weird_comps,
+        "comp_size_hist": comp_size_hist,
+        "d59_count": d59_count,
+        "min_f2_d": if min_f2_d == usize::MAX { None } else { Some(min_f2_d) },
+        "best_aligned_floor": if best_aligned_floor == usize::MAX { None } else { Some(best_aligned_floor) },
+        "core_evals": core_evals,
+        "saved_discoveries": saved_hashes.len(),
+        "best_core": best_core.as_ref().map(Hit::cost),
+        "best_oneshot": best_oneshot.as_ref().map(Hit::cost),
+    });
+    println!("{final_row}");
+    save_json(out_dir, "status.json", &final_row);
+}
+
 /// Exact BFS of all F_2 hashes reachable by pure flips from `seed` (capped at `limit`).
 fn f2_component_hashes(seed: F2Model, limit: usize) -> HashSet<u64> {
     let mut seen = HashSet::new();
@@ -1649,6 +1955,7 @@ fn main() {
         "oneshot-19" => run_oneshot_19(seconds, threads, seed, out_dir, seeds_json.expect("SEEDS_JSON required")),
         "oneshot-163" => run_oneshot_163(seconds, threads, seed, out_dir, seeds_json.expect("FOUND_JSONL required")),
         "hunt-floor53" => run_hunt_floor53(seconds, threads, seed, out_dir, seeds_json.expect("FOUND_JSONL required")),
+        "deep-plus" => run_deep_plus(seconds, threads, seed, out_dir, seeds_json.expect("FOUND_JSONL required")),
         "core-deep" => run_core_deep(seconds, threads, seed, out_dir, seeds_json.expect("SEEDS_JSON required")),
         _ => panic!("unknown lane {lane}"),
     }

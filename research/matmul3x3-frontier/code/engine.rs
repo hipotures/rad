@@ -702,7 +702,7 @@ pub fn plus_f2(m: &DynF2, r: &mut Random) -> Option<DynF2> {
     Some(out)
 }
 
-fn flip_dyn_f2(m: &mut DynF2, r: &mut Random) -> bool {
+pub fn flip_dyn_f2(m: &mut DynF2, r: &mut Random) -> bool {
     let n = m[0].len();
     let mut pairs = Vec::new();
     for l in 0..3 {
