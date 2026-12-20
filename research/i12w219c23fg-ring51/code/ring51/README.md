@@ -91,3 +91,25 @@ normalization. Tests reconstructed chains of lengths 11, 13 and 13 from
 the historical basis and helper rows. The full search and speedup remain
 unmeasured. An optional server test searches the original signed rows
 directly with `cargo test --manifest-path code/ring51/Cargo.toml --release --locked -- --ignored`.
+
+## Independent Python check of saved witnesses
+
+From the topic directory, run the standard-library checker on the two
+positive files reported by the CPU server. This command only reads files.
+
+```bash
+python3 code/verify_ring51.py fixtures/i12w219c23fg.bits \
+  work/sweep/orbit-0004.json work/sweep/orbit-0016.json
+```
+
+The checker validates support, all 729 integer equations, basis determinants,
+wire operations and target coverage. It explicitly reverses the C chain,
+counts binary accumulations and checks all nine outputs as polynomials in
+ordered A and B variables. Any failure returns a nonzero exit status.
+Orbit numbers are labels only. This check establishes the individual
+witnesses under free signs and basis changes. It does not establish orbit
+inequivalence, search completeness or a runtime comparison.
+
+Run `python3 code/test_verify_ring51.py` for the local regression tests.
+These use the archived model 12 converted to the JSON wire convention
+and five invalid variants. The server sweep files are external to Git.
