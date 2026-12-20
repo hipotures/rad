@@ -112,7 +112,7 @@ inequivalence, search completeness or a runtime comparison.
 
 Run `python3 code/test_verify_ring51.py` for the local regression tests.
 These use the archived model 12 converted to the JSON wire convention
-and five invalid variants. The server sweep files are external to Git.
+and five invalid variants. The [archived sweep](../../runs/20261220T1624Z-tensor/report.md) includes all 32 records and the independent audit.
 
 The checker also emits and replays explicit operations in memory. Add
 `--slp-dir work/audit` to save a Python function for each record.

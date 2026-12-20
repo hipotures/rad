@@ -65,6 +65,8 @@ fbsmin runs/20261220T1535Z-model12-ring51/results/m12_C.slegs --min-basis-at 13
 
 Expected output: `conversion cost 5` (`0.4 s`, `CERT-OK`) for `A` and `conversion cost 3` (`39.3 s`, `CERT-OK`) for `C`. Note that `m12_B.slegs --min-basis-at 13` timed out at `60 s` in the recorded run.
 
-## 4. Optional External Lean 4 Compilation
+## 4. Verify the archived server sweep and Lean proofs
 
-`lean` / `lake` are not installed on the execution host. Copy `code/Ring51_i12w219c23fg.lean` into a Mathlib-enabled Lean 4 workspace (such as `/tmp/sidebottom-logic`) and run `lake build` to machine-check `Ring51I12w219c23fg.correct` and `Ring51I12w219c23fg.rank23_add51_scheme_eq_mul`.
+Run `bash code/check_tensor.sh 4.37.1` from the topic directory with elan installed.
+See the [verification report](runs/20261220T1624Z-tensor/report.md) for versions,
+the independent exclusion check and reproduction on Lean 4.36.0.

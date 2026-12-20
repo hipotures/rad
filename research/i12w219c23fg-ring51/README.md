@@ -1,6 +1,6 @@
 # Ring-Valid 51-Addition Witness for Class `i12w219c23fg`
 
-- **Status:** Complete (witness found and verified symbolically over $\mathbb{Z}$ and $\mathbb{Z}\langle A, B \rangle$; Lean 4 build pending external toolchain)
+- **Status:** [Full tensor verification](runs/20261220T1624Z-tensor/report.md) passed on Lean 4.37.1 and 4.36.0. Rust orbits 4 and 16 attain 51 core additions with zero unary negations. Independent relation-rank checks exclude the other 30 orbits in the target-basis search.
 - **Primary Objective:** Resolve the `open (F_2 only)` status of 3x3x3 rank-23 HKS class `i12w219c23fg` (leg targets `[11, 13, 13]`, core addition count `51`) from `arXiv:2611.12907v1` (Sidebottom, *51 Additions for 3x3 Matrix Multiplication over Arbitrary Rings*).
 
 ## Key Finding
