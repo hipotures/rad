@@ -1,0 +1,2122 @@
+{
+  "protocol_version": 1,
+  "experiment_id": "pure48k-smoke-v2",
+  "definitions": [
+    {
+      "protocol_version": 1,
+      "experiment_id": "pure48k-smoke-v2",
+      "version": 1,
+      "title": "T_{3,3,3} pure 48k flip+reduce F_2 frontier",
+      "description": "From-scratch rank-27 to rank-23 pure flip+reduce walks over F_2 with off-hot-path 729/729 BFS and GL_3(F_2)^3 screening. Alerts trigger on r<=22, comp_size>13248, min_d_f2<=59, or min_std_fl_f2<=51.",
+      "datasets": [
+        {
+          "id": "progress",
+          "mode": "append",
+          "dimensions": [
+            {
+              "id": "time",
+              "type": "time",
+              "domain": "temporal"
+            },
+            {
+              "id": "elapsed_s",
+              "type": "number",
+              "domain": "continuous",
+              "min": 0,
+              "max": null,
+              "unit": "s",
+              "precision": 1
+            },
+            {
+              "id": "walks",
+              "type": "integer",
+              "domain": "discrete",
+              "min": 0,
+              "max": null,
+              "quantization": 1
+            },
+            {
+              "id": "hits_23",
+              "type": "integer",
+              "domain": "discrete",
+              "min": 0,
+              "max": null,
+              "quantization": 1
+            },
+            {
+              "id": "hits_lt23",
+              "type": "integer",
+              "domain": "discrete",
+              "min": 0,
+              "max": null,
+              "quantization": 1
+            },
+            {
+              "id": "distinct_comps",
+              "type": "integer",
+              "domain": "discrete",
+              "min": 0,
+              "max": null,
+              "quantization": 1
+            },
+            {
+              "id": "d60_comps",
+              "type": "integer",
+              "domain": "discrete",
+              "min": 0,
+              "max": null,
+              "quantization": 1
+            },
+            {
+              "id": "alerts",
+              "type": "integer",
+              "domain": "discrete",
+              "min": 0,
+              "max": null,
+              "quantization": 1
+            },
+            {
+              "id": "min_d_f2",
+              "type": "integer",
+              "domain": "discrete",
+              "min": 1,
+              "max": 69,
+              "quantization": 1,
+              "nullable": true
+            },
+            {
+              "id": "max_comp_size",
+              "type": "integer",
+              "domain": "discrete",
+              "min": 1,
+              "max": null,
+              "quantization": 1,
+              "nullable": true
+            },
+            {
+              "id": "walks_per_s",
+              "type": "number",
+              "domain": "continuous",
+              "min": 0,
+              "max": null,
+              "unit": "walks/s",
+              "precision": 1,
+              "nullable": true
+            },
+            {
+              "id": "distinct_per_min",
+              "type": "number",
+              "domain": "continuous",
+              "min": 0,
+              "max": null,
+              "unit": "comps/min",
+              "precision": 1,
+              "nullable": true
+            },
+            {
+              "id": "hit_pct",
+              "type": "number",
+              "domain": "continuous",
+              "min": 0,
+              "max": 100,
+              "unit": "%",
+              "precision": 2,
+              "nullable": true
+            },
+            {
+              "id": "queue_depth",
+              "type": "integer",
+              "domain": "discrete",
+              "min": 0,
+              "max": null,
+              "quantization": 1
+            },
+            {
+              "id": "queue_drops",
+              "type": "integer",
+              "domain": "discrete",
+              "min": 0,
+              "max": null,
+              "quantization": 1
+            }
+          ]
+        },
+        {
+          "id": "size_dist",
+          "mode": "snapshot",
+          "dimensions": [
+            {
+              "id": "size_bucket",
+              "type": "string",
+              "domain": "categorical",
+              "label": "Component size"
+            },
+            {
+              "id": "count",
+              "type": "integer",
+              "domain": "discrete",
+              "min": 0,
+              "max": null,
+              "quantization": 1
+            },
+            {
+              "id": "min_d_f2",
+              "type": "integer",
+              "domain": "discrete",
+              "min": 1,
+              "max": 69,
+              "quantization": 1
+            },
+            {
+              "id": "min_fl_f2",
+              "type": "integer",
+              "domain": "discrete",
+              "min": 1,
+              "max": 69,
+              "quantization": 1
+            }
+          ]
+        },
+        {
+          "id": "rank_hist",
+          "mode": "snapshot",
+          "dimensions": [
+            {
+              "id": "rank",
+              "type": "integer",
+              "domain": "discrete",
+              "min": 1,
+              "max": 27,
+              "quantization": 1
+            },
+            {
+              "id": "walks",
+              "type": "integer",
+              "domain": "discrete",
+              "min": 0,
+              "max": null,
+              "quantization": 1
+            }
+          ]
+        },
+        {
+          "id": "config",
+          "mode": "snapshot",
+          "dimensions": [
+            {
+              "id": "param",
+              "type": "string",
+              "domain": "categorical"
+            },
+            {
+              "id": "value",
+              "type": "string",
+              "domain": "categorical"
+            }
+          ]
+        }
+      ],
+      "widgets": [
+        {
+          "id": "kpi_distinct",
+          "title": "Distinct raw comps",
+          "kind": "kpi",
+          "datasets": [
+            "progress"
+          ],
+          "field": "distinct_comps",
+          "reduce": "last"
+        },
+        {
+          "id": "kpi_min_d",
+          "title": "Best d_F2",
+          "kind": "kpi",
+          "datasets": [
+            "progress"
+          ],
+          "field": "min_d_f2",
+          "reduce": "last"
+        },
+        {
+          "id": "kpi_max_size",
+          "title": "Max comp size",
+          "kind": "kpi",
+          "datasets": [
+            "progress"
+          ],
+          "field": "max_comp_size",
+          "reduce": "last"
+        },
+        {
+          "id": "kpi_alerts",
+          "title": "Alerts",
+          "kind": "kpi",
+          "datasets": [
+            "progress"
+          ],
+          "field": "alerts",
+          "reduce": "last"
+        },
+        {
+          "id": "kpi_walks",
+          "title": "Walks",
+          "kind": "kpi",
+          "datasets": [
+            "progress"
+          ],
+          "field": "walks",
+          "reduce": "last"
+        },
+        {
+          "id": "kpi_hits23",
+          "title": "Rank-23 hits",
+          "kind": "kpi",
+          "datasets": [
+            "progress"
+          ],
+          "field": "hits_23",
+          "reduce": "last"
+        },
+        {
+          "id": "kpi_d60",
+          "title": "d_F2=60 comps",
+          "kind": "kpi",
+          "datasets": [
+            "progress"
+          ],
+          "field": "d60_comps",
+          "reduce": "last"
+        },
+        {
+          "id": "kpi_rate",
+          "title": "Distinct/min",
+          "kind": "kpi",
+          "datasets": [
+            "progress"
+          ],
+          "field": "distinct_per_min",
+          "reduce": "last"
+        },
+        {
+          "id": "chart_rates",
+          "title": "Discovery throughput (lifetime cumulative rates)",
+          "kind": "chart",
+          "datasets": [
+            "progress"
+          ],
+          "option": {
+            "xAxis": {
+              "type": "time"
+            },
+            "yAxis": [
+              {
+                "name": "Comps/min",
+                "type": "value",
+                "min": 0,
+                "position": "left"
+              },
+              {
+                "name": "Walks/s",
+                "type": "value",
+                "min": 0,
+                "position": "right"
+              },
+              {
+                "name": "Hit %",
+                "type": "value",
+                "min": 0,
+                "max": 100,
+                "position": "right",
+                "offset": 72
+              }
+            ],
+            "series": [
+              {
+                "name": "Distinct comps/min",
+                "type": "line",
+                "showSymbol": false,
+                "yAxisIndex": 0,
+                "encode": {
+                  "x": "time",
+                  "y": "distinct_per_min"
+                }
+              },
+              {
+                "name": "Walks/s",
+                "type": "line",
+                "showSymbol": false,
+                "yAxisIndex": 1,
+                "encode": {
+                  "x": "time",
+                  "y": "walks_per_s"
+                }
+              },
+              {
+                "name": "Rank-23 hit %",
+                "type": "line",
+                "showSymbol": false,
+                "yAxisIndex": 2,
+                "encode": {
+                  "x": "time",
+                  "y": "hit_pct"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "chart_frontier",
+          "title": "Frontier bounds vs known ceiling (d=60, size=13248)",
+          "kind": "chart",
+          "datasets": [
+            "progress"
+          ],
+          "option": {
+            "xAxis": {
+              "type": "time"
+            },
+            "yAxis": [
+              {
+                "name": "min d_F2",
+                "type": "value",
+                "scale": true,
+                "minInterval": 1,
+                "position": "left"
+              },
+              {
+                "name": "Max comp size",
+                "type": "log",
+                "min": 1,
+                "position": "right"
+              }
+            ],
+            "series": [
+              {
+                "name": "Best d_F2",
+                "type": "line",
+                "step": "end",
+                "showSymbol": false,
+                "yAxisIndex": 0,
+                "encode": {
+                  "x": "time",
+                  "y": "min_d_f2"
+                },
+                "markLine": {
+                  "data": [
+                    {
+                      "yAxis": 59,
+                      "name": "Target at most 59"
+                    }
+                  ]
+                }
+              },
+              {
+                "name": "Max comp size",
+                "type": "line",
+                "step": "end",
+                "showSymbol": false,
+                "yAxisIndex": 1,
+                "encode": {
+                  "x": "time",
+                  "y": "max_comp_size"
+                },
+                "markLine": {
+                  "data": [
+                    {
+                      "yAxis": 13248,
+                      "name": "Known max"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "chart_backlog",
+          "title": "Screener queue depth and distinct comps",
+          "kind": "chart",
+          "datasets": [
+            "progress"
+          ],
+          "option": {
+            "xAxis": {
+              "type": "time"
+            },
+            "yAxis": [
+              {
+                "name": "Queue depth",
+                "type": "value",
+                "min": 0,
+                "minInterval": 1,
+                "position": "left"
+              },
+              {
+                "name": "Distinct comps",
+                "type": "value",
+                "min": 0,
+                "minInterval": 1,
+                "position": "right"
+              }
+            ],
+            "series": [
+              {
+                "name": "Queue depth",
+                "type": "line",
+                "showSymbol": false,
+                "yAxisIndex": 0,
+                "encode": {
+                  "x": "time",
+                  "y": "queue_depth"
+                }
+              },
+              {
+                "name": "Distinct raw comps",
+                "type": "line",
+                "showSymbol": false,
+                "yAxisIndex": 1,
+                "encode": {
+                  "x": "time",
+                  "y": "distinct_comps"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "chart_size_dist",
+          "title": "Component size distribution and min d_F2",
+          "kind": "chart",
+          "datasets": [
+            "size_dist"
+          ],
+          "option": {
+            "xAxis": {
+              "type": "category",
+              "name": "Comp size"
+            },
+            "yAxis": [
+              {
+                "name": "Count",
+                "type": "value",
+                "min": 0,
+                "minInterval": 1,
+                "position": "left"
+              },
+              {
+                "name": "min d_F2",
+                "type": "value",
+                "scale": true,
+                "minInterval": 1,
+                "position": "right"
+              }
+            ],
+            "series": [
+              {
+                "name": "Raw comps",
+                "type": "bar",
+                "yAxisIndex": 0,
+                "encode": {
+                  "x": "size_bucket",
+                  "y": "count"
+                }
+              },
+              {
+                "name": "min d_F2",
+                "type": "line",
+                "yAxisIndex": 1,
+                "encode": {
+                  "x": "size_bucket",
+                  "y": "min_d_f2"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "chart_rank_hist",
+          "title": "Best rank reached per walk",
+          "kind": "chart",
+          "datasets": [
+            "rank_hist"
+          ],
+          "option": {
+            "xAxis": {
+              "type": "category",
+              "name": "Best rank"
+            },
+            "yAxis": {
+              "name": "Walks",
+              "type": "value",
+              "min": 0,
+              "minInterval": 1
+            },
+            "series": [
+              {
+                "name": "Walks",
+                "type": "bar",
+                "encode": {
+                  "x": "rank",
+                  "y": "walks"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "table_size_dist",
+          "title": "Component size summary",
+          "kind": "table",
+          "datasets": [
+            "size_dist"
+          ]
+        },
+        {
+          "id": "table_config",
+          "title": "Run configuration",
+          "kind": "table",
+          "datasets": [
+            "config"
+          ]
+        }
+      ],
+      "layout": [
+        {
+          "title": "Overview",
+          "panels": [
+            {
+              "title": "Frontier status",
+              "columns": 4,
+              "widgets": [
+                "kpi_distinct",
+                "kpi_min_d",
+                "kpi_max_size",
+                "kpi_alerts"
+              ]
+            },
+            {
+              "title": "Throughput",
+              "columns": 4,
+              "widgets": [
+                "kpi_walks",
+                "kpi_hits23",
+                "kpi_d60",
+                "kpi_rate"
+              ]
+            },
+            {
+              "title": "Discovery rates",
+              "columns": 1,
+              "widgets": [
+                "chart_rates"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Frontier & Distributions",
+          "panels": [
+            {
+              "title": "Bounds & screener",
+              "columns": 2,
+              "widgets": [
+                "chart_frontier",
+                "chart_backlog"
+              ]
+            },
+            {
+              "title": "Size & rank histograms",
+              "columns": 2,
+              "widgets": [
+                "chart_size_dist",
+                "chart_rank_hist"
+              ]
+            },
+            {
+              "title": "Tables",
+              "columns": 2,
+              "widgets": [
+                "table_size_dist",
+                "table_config"
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "measurements": [
+    {
+      "protocol_version": 1,
+      "experiment_id": "pure48k-smoke-v2",
+      "measurement_id": "4bc906aa-e4ff-4dea-b881-992e840b2cd7",
+      "definition_version": 1,
+      "observed_at": "2026-12-20T22:45:41.193Z",
+      "status": "running",
+      "datasets": {
+        "progress": [
+          {
+            "time": "2026-12-20T22:45:41.193Z",
+            "elapsed_s": 20.01,
+            "walks": 2528,
+            "hits_23": 983,
+            "hits_lt23": 0,
+            "distinct_comps": 998,
+            "d60_comps": 164,
+            "alerts": 0,
+            "min_d_f2": 60,
+            "max_comp_size": 13248,
+            "walks_per_s": 126.33,
+            "distinct_per_min": 2992.26,
+            "hit_pct": 38.8845,
+            "queue_depth": 1,
+            "queue_drops": 0
+          }
+        ],
+        "size_dist": [
+          {
+            "size_bucket": "1",
+            "count": 1,
+            "min_d_f2": 69,
+            "min_fl_f2": 63
+          },
+          {
+            "size_bucket": "3",
+            "count": 2,
+            "min_d_f2": 68,
+            "min_fl_f2": 62
+          },
+          {
+            "size_bucket": "8",
+            "count": 6,
+            "min_d_f2": 67,
+            "min_fl_f2": 60
+          },
+          {
+            "size_bucket": "9",
+            "count": 21,
+            "min_d_f2": 67,
+            "min_fl_f2": 59
+          },
+          {
+            "size_bucket": "16",
+            "count": 3,
+            "min_d_f2": 66,
+            "min_fl_f2": 60
+          },
+          {
+            "size_bucket": "22",
+            "count": 1,
+            "min_d_f2": 66,
+            "min_fl_f2": 61
+          },
+          {
+            "size_bucket": "24",
+            "count": 30,
+            "min_d_f2": 66,
+            "min_fl_f2": 58
+          },
+          {
+            "size_bucket": "27",
+            "count": 21,
+            "min_d_f2": 66,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "44",
+            "count": 2,
+            "min_d_f2": 65,
+            "min_fl_f2": 60
+          },
+          {
+            "size_bucket": "48",
+            "count": 12,
+            "min_d_f2": 65,
+            "min_fl_f2": 59
+          },
+          {
+            "size_bucket": "63",
+            "count": 10,
+            "min_d_f2": 65,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "64",
+            "count": 13,
+            "min_d_f2": 65,
+            "min_fl_f2": 56
+          },
+          {
+            "size_bucket": "66",
+            "count": 1,
+            "min_d_f2": 65,
+            "min_fl_f2": 58
+          },
+          {
+            "size_bucket": "69",
+            "count": 2,
+            "min_d_f2": 65,
+            "min_fl_f2": 58
+          },
+          {
+            "size_bucket": "72",
+            "count": 38,
+            "min_d_f2": 65,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "81",
+            "count": 1,
+            "min_d_f2": 65,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "128",
+            "count": 6,
+            "min_d_f2": 64,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "132",
+            "count": 10,
+            "min_d_f2": 64,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "144",
+            "count": 11,
+            "min_d_f2": 64,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "165",
+            "count": 10,
+            "min_d_f2": 64,
+            "min_fl_f2": 56
+          },
+          {
+            "size_bucket": "168",
+            "count": 6,
+            "min_d_f2": 64,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "189",
+            "count": 3,
+            "min_d_f2": 64,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "192",
+            "count": 12,
+            "min_d_f2": 64,
+            "min_fl_f2": 56
+          },
+          {
+            "size_bucket": "207",
+            "count": 5,
+            "min_d_f2": 64,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "216",
+            "count": 44,
+            "min_d_f2": 64,
+            "min_fl_f2": 56
+          },
+          {
+            "size_bucket": "256",
+            "count": 7,
+            "min_d_f2": 63,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "288",
+            "count": 4,
+            "min_d_f2": 63,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "352",
+            "count": 20,
+            "min_d_f2": 63,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "384",
+            "count": 25,
+            "min_d_f2": 63,
+            "min_fl_f2": 56
+          },
+          {
+            "size_bucket": "504",
+            "count": 11,
+            "min_d_f2": 63,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "512",
+            "count": 10,
+            "min_d_f2": 63,
+            "min_fl_f2": 55
+          },
+          {
+            "size_bucket": "576",
+            "count": 99,
+            "min_d_f2": 63,
+            "min_fl_f2": 54
+          },
+          {
+            "size_bucket": "621",
+            "count": 39,
+            "min_d_f2": 63,
+            "min_fl_f2": 56
+          },
+          {
+            "size_bucket": "648",
+            "count": 4,
+            "min_d_f2": 63,
+            "min_fl_f2": 56
+          },
+          {
+            "size_bucket": "681",
+            "count": 15,
+            "min_d_f2": 63,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "864",
+            "count": 34,
+            "min_d_f2": 62,
+            "min_fl_f2": 55
+          },
+          {
+            "size_bucket": "1024",
+            "count": 21,
+            "min_d_f2": 62,
+            "min_fl_f2": 55
+          },
+          {
+            "size_bucket": "1056",
+            "count": 32,
+            "min_d_f2": 62,
+            "min_fl_f2": 55
+          },
+          {
+            "size_bucket": "1485",
+            "count": 36,
+            "min_d_f2": 62,
+            "min_fl_f2": 55
+          },
+          {
+            "size_bucket": "1536",
+            "count": 54,
+            "min_d_f2": 62,
+            "min_fl_f2": 54
+          },
+          {
+            "size_bucket": "1944",
+            "count": 16,
+            "min_d_f2": 62,
+            "min_fl_f2": 55
+          },
+          {
+            "size_bucket": "2043",
+            "count": 59,
+            "min_d_f2": 62,
+            "min_fl_f2": 56
+          },
+          {
+            "size_bucket": "2304",
+            "count": 28,
+            "min_d_f2": 61,
+            "min_fl_f2": 54
+          },
+          {
+            "size_bucket": "3072",
+            "count": 49,
+            "min_d_f2": 61,
+            "min_fl_f2": 53
+          },
+          {
+            "size_bucket": "4096",
+            "count": 17,
+            "min_d_f2": 60,
+            "min_fl_f2": 55
+          },
+          {
+            "size_bucket": "10560",
+            "count": 97,
+            "min_d_f2": 60,
+            "min_fl_f2": 52
+          },
+          {
+            "size_bucket": "13248",
+            "count": 50,
+            "min_d_f2": 60,
+            "min_fl_f2": 54
+          }
+        ],
+        "rank_hist": [
+          {
+            "rank": 23,
+            "walks": 983
+          },
+          {
+            "rank": 24,
+            "walks": 1458
+          },
+          {
+            "rank": 25,
+            "walks": 84
+          },
+          {
+            "rank": 26,
+            "walks": 3
+          },
+          {
+            "rank": 27,
+            "walks": 0
+          }
+        ],
+        "config": [
+          {
+            "param": "method",
+            "value": "pure_flip_reduce_f2"
+          },
+          {
+            "param": "max_steps",
+            "value": "48000"
+          },
+          {
+            "param": "threads",
+            "value": "4"
+          },
+          {
+            "param": "target_seconds",
+            "value": "30"
+          },
+          {
+            "param": "seed",
+            "value": "20261221"
+          },
+          {
+            "param": "cadence_s",
+            "value": "10"
+          },
+          {
+            "param": "bfs_cap",
+            "value": "45000"
+          }
+        ]
+      }
+    },
+    {
+      "protocol_version": 1,
+      "experiment_id": "pure48k-smoke-v2",
+      "measurement_id": "723dd2f6-8a92-4d42-a753-bb1f8e1ff8b5",
+      "definition_version": 1,
+      "observed_at": "2026-12-20T22:45:51.210Z",
+      "status": "running",
+      "datasets": {
+        "progress": [
+          {
+            "time": "2026-12-20T22:45:51.210Z",
+            "elapsed_s": 30.03,
+            "walks": 3808,
+            "hits_23": 1488,
+            "hits_lt23": 0,
+            "distinct_comps": 1503,
+            "d60_comps": 239,
+            "alerts": 0,
+            "min_d_f2": 60,
+            "max_comp_size": 13248,
+            "walks_per_s": 126.81,
+            "distinct_per_min": 3003.11,
+            "hit_pct": 39.0756,
+            "queue_depth": 1,
+            "queue_drops": 0
+          }
+        ],
+        "size_dist": [
+          {
+            "size_bucket": "1",
+            "count": 1,
+            "min_d_f2": 69,
+            "min_fl_f2": 63
+          },
+          {
+            "size_bucket": "3",
+            "count": 4,
+            "min_d_f2": 68,
+            "min_fl_f2": 62
+          },
+          {
+            "size_bucket": "8",
+            "count": 12,
+            "min_d_f2": 67,
+            "min_fl_f2": 59
+          },
+          {
+            "size_bucket": "9",
+            "count": 31,
+            "min_d_f2": 67,
+            "min_fl_f2": 59
+          },
+          {
+            "size_bucket": "16",
+            "count": 4,
+            "min_d_f2": 66,
+            "min_fl_f2": 59
+          },
+          {
+            "size_bucket": "21",
+            "count": 1,
+            "min_d_f2": 66,
+            "min_fl_f2": 59
+          },
+          {
+            "size_bucket": "22",
+            "count": 1,
+            "min_d_f2": 66,
+            "min_fl_f2": 61
+          },
+          {
+            "size_bucket": "24",
+            "count": 39,
+            "min_d_f2": 66,
+            "min_fl_f2": 58
+          },
+          {
+            "size_bucket": "27",
+            "count": 31,
+            "min_d_f2": 66,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "44",
+            "count": 3,
+            "min_d_f2": 65,
+            "min_fl_f2": 60
+          },
+          {
+            "size_bucket": "48",
+            "count": 18,
+            "min_d_f2": 65,
+            "min_fl_f2": 58
+          },
+          {
+            "size_bucket": "63",
+            "count": 15,
+            "min_d_f2": 65,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "64",
+            "count": 24,
+            "min_d_f2": 65,
+            "min_fl_f2": 56
+          },
+          {
+            "size_bucket": "66",
+            "count": 2,
+            "min_d_f2": 65,
+            "min_fl_f2": 58
+          },
+          {
+            "size_bucket": "69",
+            "count": 2,
+            "min_d_f2": 65,
+            "min_fl_f2": 58
+          },
+          {
+            "size_bucket": "72",
+            "count": 56,
+            "min_d_f2": 65,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "81",
+            "count": 2,
+            "min_d_f2": 65,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "115",
+            "count": 1,
+            "min_d_f2": 65,
+            "min_fl_f2": 60
+          },
+          {
+            "size_bucket": "128",
+            "count": 11,
+            "min_d_f2": 64,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "132",
+            "count": 18,
+            "min_d_f2": 64,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "144",
+            "count": 13,
+            "min_d_f2": 64,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "165",
+            "count": 18,
+            "min_d_f2": 64,
+            "min_fl_f2": 56
+          },
+          {
+            "size_bucket": "168",
+            "count": 13,
+            "min_d_f2": 64,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "189",
+            "count": 3,
+            "min_d_f2": 64,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "192",
+            "count": 22,
+            "min_d_f2": 64,
+            "min_fl_f2": 56
+          },
+          {
+            "size_bucket": "207",
+            "count": 9,
+            "min_d_f2": 64,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "216",
+            "count": 71,
+            "min_d_f2": 64,
+            "min_fl_f2": 56
+          },
+          {
+            "size_bucket": "256",
+            "count": 8,
+            "min_d_f2": 63,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "288",
+            "count": 4,
+            "min_d_f2": 63,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "352",
+            "count": 33,
+            "min_d_f2": 63,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "384",
+            "count": 38,
+            "min_d_f2": 63,
+            "min_fl_f2": 56
+          },
+          {
+            "size_bucket": "504",
+            "count": 17,
+            "min_d_f2": 63,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "512",
+            "count": 13,
+            "min_d_f2": 63,
+            "min_fl_f2": 55
+          },
+          {
+            "size_bucket": "576",
+            "count": 143,
+            "min_d_f2": 63,
+            "min_fl_f2": 54
+          },
+          {
+            "size_bucket": "621",
+            "count": 52,
+            "min_d_f2": 63,
+            "min_fl_f2": 56
+          },
+          {
+            "size_bucket": "648",
+            "count": 10,
+            "min_d_f2": 63,
+            "min_fl_f2": 56
+          },
+          {
+            "size_bucket": "681",
+            "count": 27,
+            "min_d_f2": 63,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "864",
+            "count": 48,
+            "min_d_f2": 62,
+            "min_fl_f2": 55
+          },
+          {
+            "size_bucket": "1024",
+            "count": 30,
+            "min_d_f2": 62,
+            "min_fl_f2": 55
+          },
+          {
+            "size_bucket": "1056",
+            "count": 45,
+            "min_d_f2": 62,
+            "min_fl_f2": 55
+          },
+          {
+            "size_bucket": "1485",
+            "count": 52,
+            "min_d_f2": 62,
+            "min_fl_f2": 55
+          },
+          {
+            "size_bucket": "1536",
+            "count": 81,
+            "min_d_f2": 62,
+            "min_fl_f2": 54
+          },
+          {
+            "size_bucket": "1944",
+            "count": 34,
+            "min_d_f2": 62,
+            "min_fl_f2": 55
+          },
+          {
+            "size_bucket": "2043",
+            "count": 91,
+            "min_d_f2": 62,
+            "min_fl_f2": 56
+          },
+          {
+            "size_bucket": "2304",
+            "count": 40,
+            "min_d_f2": 61,
+            "min_fl_f2": 54
+          },
+          {
+            "size_bucket": "3072",
+            "count": 73,
+            "min_d_f2": 61,
+            "min_fl_f2": 53
+          },
+          {
+            "size_bucket": "4096",
+            "count": 21,
+            "min_d_f2": 60,
+            "min_fl_f2": 55
+          },
+          {
+            "size_bucket": "10560",
+            "count": 149,
+            "min_d_f2": 60,
+            "min_fl_f2": 52
+          },
+          {
+            "size_bucket": "13248",
+            "count": 69,
+            "min_d_f2": 60,
+            "min_fl_f2": 54
+          }
+        ],
+        "rank_hist": [
+          {
+            "rank": 23,
+            "walks": 1488
+          },
+          {
+            "rank": 24,
+            "walks": 2171
+          },
+          {
+            "rank": 25,
+            "walks": 144
+          },
+          {
+            "rank": 26,
+            "walks": 5
+          },
+          {
+            "rank": 27,
+            "walks": 0
+          }
+        ],
+        "config": [
+          {
+            "param": "method",
+            "value": "pure_flip_reduce_f2"
+          },
+          {
+            "param": "max_steps",
+            "value": "48000"
+          },
+          {
+            "param": "threads",
+            "value": "4"
+          },
+          {
+            "param": "target_seconds",
+            "value": "30"
+          },
+          {
+            "param": "seed",
+            "value": "20261221"
+          },
+          {
+            "param": "cadence_s",
+            "value": "10"
+          },
+          {
+            "param": "bfs_cap",
+            "value": "45000"
+          }
+        ]
+      }
+    },
+    {
+      "protocol_version": 1,
+      "experiment_id": "pure48k-smoke-v2",
+      "measurement_id": "9c52cea6-f02a-4e01-afc7-b7646a7c3f1b",
+      "definition_version": 1,
+      "observed_at": "2026-12-20T22:45:31.186Z",
+      "status": "running",
+      "datasets": {
+        "progress": [
+          {
+            "time": "2026-12-20T22:45:31.186Z",
+            "elapsed_s": 10.00,
+            "walks": 1248,
+            "hits_23": 476,
+            "hits_lt23": 0,
+            "distinct_comps": 490,
+            "d60_comps": 80,
+            "alerts": 0,
+            "min_d_f2": 60,
+            "max_comp_size": 13248,
+            "walks_per_s": 124.74,
+            "distinct_per_min": 2938.59,
+            "hit_pct": 38.1410,
+            "queue_depth": 0,
+            "queue_drops": 0
+          }
+        ],
+        "size_dist": [
+          {
+            "size_bucket": "1",
+            "count": 1,
+            "min_d_f2": 69,
+            "min_fl_f2": 63
+          },
+          {
+            "size_bucket": "3",
+            "count": 2,
+            "min_d_f2": 68,
+            "min_fl_f2": 62
+          },
+          {
+            "size_bucket": "8",
+            "count": 1,
+            "min_d_f2": 67,
+            "min_fl_f2": 60
+          },
+          {
+            "size_bucket": "9",
+            "count": 11,
+            "min_d_f2": 67,
+            "min_fl_f2": 59
+          },
+          {
+            "size_bucket": "16",
+            "count": 1,
+            "min_d_f2": 66,
+            "min_fl_f2": 60
+          },
+          {
+            "size_bucket": "22",
+            "count": 1,
+            "min_d_f2": 66,
+            "min_fl_f2": 61
+          },
+          {
+            "size_bucket": "24",
+            "count": 15,
+            "min_d_f2": 66,
+            "min_fl_f2": 58
+          },
+          {
+            "size_bucket": "27",
+            "count": 11,
+            "min_d_f2": 66,
+            "min_fl_f2": 59
+          },
+          {
+            "size_bucket": "44",
+            "count": 1,
+            "min_d_f2": 65,
+            "min_fl_f2": 60
+          },
+          {
+            "size_bucket": "48",
+            "count": 6,
+            "min_d_f2": 65,
+            "min_fl_f2": 59
+          },
+          {
+            "size_bucket": "63",
+            "count": 5,
+            "min_d_f2": 65,
+            "min_fl_f2": 58
+          },
+          {
+            "size_bucket": "64",
+            "count": 7,
+            "min_d_f2": 65,
+            "min_fl_f2": 56
+          },
+          {
+            "size_bucket": "66",
+            "count": 1,
+            "min_d_f2": 65,
+            "min_fl_f2": 58
+          },
+          {
+            "size_bucket": "72",
+            "count": 14,
+            "min_d_f2": 65,
+            "min_fl_f2": 58
+          },
+          {
+            "size_bucket": "81",
+            "count": 1,
+            "min_d_f2": 65,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "128",
+            "count": 4,
+            "min_d_f2": 64,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "132",
+            "count": 6,
+            "min_d_f2": 64,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "144",
+            "count": 5,
+            "min_d_f2": 64,
+            "min_fl_f2": 58
+          },
+          {
+            "size_bucket": "165",
+            "count": 5,
+            "min_d_f2": 64,
+            "min_fl_f2": 56
+          },
+          {
+            "size_bucket": "168",
+            "count": 3,
+            "min_d_f2": 64,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "192",
+            "count": 6,
+            "min_d_f2": 64,
+            "min_fl_f2": 56
+          },
+          {
+            "size_bucket": "207",
+            "count": 2,
+            "min_d_f2": 64,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "216",
+            "count": 19,
+            "min_d_f2": 64,
+            "min_fl_f2": 56
+          },
+          {
+            "size_bucket": "256",
+            "count": 3,
+            "min_d_f2": 63,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "288",
+            "count": 3,
+            "min_d_f2": 63,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "352",
+            "count": 11,
+            "min_d_f2": 63,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "384",
+            "count": 15,
+            "min_d_f2": 63,
+            "min_fl_f2": 56
+          },
+          {
+            "size_bucket": "504",
+            "count": 8,
+            "min_d_f2": 63,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "512",
+            "count": 6,
+            "min_d_f2": 63,
+            "min_fl_f2": 55
+          },
+          {
+            "size_bucket": "576",
+            "count": 45,
+            "min_d_f2": 63,
+            "min_fl_f2": 54
+          },
+          {
+            "size_bucket": "621",
+            "count": 17,
+            "min_d_f2": 63,
+            "min_fl_f2": 56
+          },
+          {
+            "size_bucket": "648",
+            "count": 1,
+            "min_d_f2": 63,
+            "min_fl_f2": 56
+          },
+          {
+            "size_bucket": "681",
+            "count": 8,
+            "min_d_f2": 63,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "864",
+            "count": 15,
+            "min_d_f2": 62,
+            "min_fl_f2": 55
+          },
+          {
+            "size_bucket": "1024",
+            "count": 8,
+            "min_d_f2": 62,
+            "min_fl_f2": 55
+          },
+          {
+            "size_bucket": "1056",
+            "count": 15,
+            "min_d_f2": 62,
+            "min_fl_f2": 55
+          },
+          {
+            "size_bucket": "1485",
+            "count": 21,
+            "min_d_f2": 62,
+            "min_fl_f2": 55
+          },
+          {
+            "size_bucket": "1536",
+            "count": 28,
+            "min_d_f2": 62,
+            "min_fl_f2": 54
+          },
+          {
+            "size_bucket": "1944",
+            "count": 9,
+            "min_d_f2": 62,
+            "min_fl_f2": 55
+          },
+          {
+            "size_bucket": "2043",
+            "count": 33,
+            "min_d_f2": 62,
+            "min_fl_f2": 56
+          },
+          {
+            "size_bucket": "2304",
+            "count": 10,
+            "min_d_f2": 61,
+            "min_fl_f2": 54
+          },
+          {
+            "size_bucket": "3072",
+            "count": 26,
+            "min_d_f2": 61,
+            "min_fl_f2": 53
+          },
+          {
+            "size_bucket": "4096",
+            "count": 8,
+            "min_d_f2": 60,
+            "min_fl_f2": 55
+          },
+          {
+            "size_bucket": "10560",
+            "count": 45,
+            "min_d_f2": 60,
+            "min_fl_f2": 52
+          },
+          {
+            "size_bucket": "13248",
+            "count": 27,
+            "min_d_f2": 60,
+            "min_fl_f2": 54
+          }
+        ],
+        "rank_hist": [
+          {
+            "rank": 23,
+            "walks": 476
+          },
+          {
+            "rank": 24,
+            "walks": 723
+          },
+          {
+            "rank": 25,
+            "walks": 47
+          },
+          {
+            "rank": 26,
+            "walks": 2
+          },
+          {
+            "rank": 27,
+            "walks": 0
+          }
+        ],
+        "config": [
+          {
+            "param": "method",
+            "value": "pure_flip_reduce_f2"
+          },
+          {
+            "param": "max_steps",
+            "value": "48000"
+          },
+          {
+            "param": "threads",
+            "value": "4"
+          },
+          {
+            "param": "target_seconds",
+            "value": "30"
+          },
+          {
+            "param": "seed",
+            "value": "20261221"
+          },
+          {
+            "param": "cadence_s",
+            "value": "10"
+          },
+          {
+            "param": "bfs_cap",
+            "value": "45000"
+          }
+        ]
+      }
+    },
+    {
+      "protocol_version": 1,
+      "experiment_id": "pure48k-smoke-v2",
+      "measurement_id": "d2aa892c-f226-4201-adf3-59d7b9079388",
+      "definition_version": 1,
+      "observed_at": "2026-12-20T22:45:51.289Z",
+      "status": "completed",
+      "datasets": {
+        "progress": [
+          {
+            "time": "2026-12-20T22:45:51.289Z",
+            "elapsed_s": 30.11,
+            "walks": 3848,
+            "hits_23": 1505,
+            "hits_lt23": 0,
+            "distinct_comps": 1505,
+            "d60_comps": 240,
+            "alerts": 0,
+            "min_d_f2": 60,
+            "max_comp_size": 13248,
+            "walks_per_s": 127.81,
+            "distinct_per_min": 2999.26,
+            "hit_pct": 39.1112,
+            "queue_depth": 0,
+            "queue_drops": 0
+          }
+        ],
+        "size_dist": [
+          {
+            "size_bucket": "1",
+            "count": 1,
+            "min_d_f2": 69,
+            "min_fl_f2": 63
+          },
+          {
+            "size_bucket": "3",
+            "count": 4,
+            "min_d_f2": 68,
+            "min_fl_f2": 62
+          },
+          {
+            "size_bucket": "8",
+            "count": 12,
+            "min_d_f2": 67,
+            "min_fl_f2": 59
+          },
+          {
+            "size_bucket": "9",
+            "count": 31,
+            "min_d_f2": 67,
+            "min_fl_f2": 59
+          },
+          {
+            "size_bucket": "16",
+            "count": 4,
+            "min_d_f2": 66,
+            "min_fl_f2": 59
+          },
+          {
+            "size_bucket": "21",
+            "count": 1,
+            "min_d_f2": 66,
+            "min_fl_f2": 59
+          },
+          {
+            "size_bucket": "22",
+            "count": 1,
+            "min_d_f2": 66,
+            "min_fl_f2": 61
+          },
+          {
+            "size_bucket": "24",
+            "count": 39,
+            "min_d_f2": 66,
+            "min_fl_f2": 58
+          },
+          {
+            "size_bucket": "27",
+            "count": 31,
+            "min_d_f2": 66,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "44",
+            "count": 3,
+            "min_d_f2": 65,
+            "min_fl_f2": 60
+          },
+          {
+            "size_bucket": "48",
+            "count": 18,
+            "min_d_f2": 65,
+            "min_fl_f2": 58
+          },
+          {
+            "size_bucket": "63",
+            "count": 15,
+            "min_d_f2": 65,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "64",
+            "count": 24,
+            "min_d_f2": 65,
+            "min_fl_f2": 56
+          },
+          {
+            "size_bucket": "66",
+            "count": 2,
+            "min_d_f2": 65,
+            "min_fl_f2": 58
+          },
+          {
+            "size_bucket": "69",
+            "count": 2,
+            "min_d_f2": 65,
+            "min_fl_f2": 58
+          },
+          {
+            "size_bucket": "72",
+            "count": 56,
+            "min_d_f2": 65,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "81",
+            "count": 2,
+            "min_d_f2": 65,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "115",
+            "count": 1,
+            "min_d_f2": 65,
+            "min_fl_f2": 60
+          },
+          {
+            "size_bucket": "128",
+            "count": 11,
+            "min_d_f2": 64,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "132",
+            "count": 18,
+            "min_d_f2": 64,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "144",
+            "count": 13,
+            "min_d_f2": 64,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "165",
+            "count": 18,
+            "min_d_f2": 64,
+            "min_fl_f2": 56
+          },
+          {
+            "size_bucket": "168",
+            "count": 13,
+            "min_d_f2": 64,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "189",
+            "count": 3,
+            "min_d_f2": 64,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "192",
+            "count": 22,
+            "min_d_f2": 64,
+            "min_fl_f2": 56
+          },
+          {
+            "size_bucket": "207",
+            "count": 9,
+            "min_d_f2": 64,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "216",
+            "count": 71,
+            "min_d_f2": 64,
+            "min_fl_f2": 56
+          },
+          {
+            "size_bucket": "256",
+            "count": 8,
+            "min_d_f2": 63,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "288",
+            "count": 4,
+            "min_d_f2": 63,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "352",
+            "count": 33,
+            "min_d_f2": 63,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "384",
+            "count": 38,
+            "min_d_f2": 63,
+            "min_fl_f2": 56
+          },
+          {
+            "size_bucket": "504",
+            "count": 17,
+            "min_d_f2": 63,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "512",
+            "count": 13,
+            "min_d_f2": 63,
+            "min_fl_f2": 55
+          },
+          {
+            "size_bucket": "576",
+            "count": 144,
+            "min_d_f2": 63,
+            "min_fl_f2": 54
+          },
+          {
+            "size_bucket": "621",
+            "count": 52,
+            "min_d_f2": 63,
+            "min_fl_f2": 56
+          },
+          {
+            "size_bucket": "648",
+            "count": 10,
+            "min_d_f2": 63,
+            "min_fl_f2": 56
+          },
+          {
+            "size_bucket": "681",
+            "count": 27,
+            "min_d_f2": 63,
+            "min_fl_f2": 57
+          },
+          {
+            "size_bucket": "864",
+            "count": 48,
+            "min_d_f2": 62,
+            "min_fl_f2": 55
+          },
+          {
+            "size_bucket": "1024",
+            "count": 30,
+            "min_d_f2": 62,
+            "min_fl_f2": 55
+          },
+          {
+            "size_bucket": "1056",
+            "count": 45,
+            "min_d_f2": 62,
+            "min_fl_f2": 55
+          },
+          {
+            "size_bucket": "1485",
+            "count": 52,
+            "min_d_f2": 62,
+            "min_fl_f2": 55
+          },
+          {
+            "size_bucket": "1536",
+            "count": 81,
+            "min_d_f2": 62,
+            "min_fl_f2": 54
+          },
+          {
+            "size_bucket": "1944",
+            "count": 34,
+            "min_d_f2": 62,
+            "min_fl_f2": 55
+          },
+          {
+            "size_bucket": "2043",
+            "count": 91,
+            "min_d_f2": 62,
+            "min_fl_f2": 56
+          },
+          {
+            "size_bucket": "2304",
+            "count": 40,
+            "min_d_f2": 61,
+            "min_fl_f2": 54
+          },
+          {
+            "size_bucket": "3072",
+            "count": 73,
+            "min_d_f2": 61,
+            "min_fl_f2": 53
+          },
+          {
+            "size_bucket": "4096",
+            "count": 21,
+            "min_d_f2": 60,
+            "min_fl_f2": 55
+          },
+          {
+            "size_bucket": "10560",
+            "count": 150,
+            "min_d_f2": 60,
+            "min_fl_f2": 52
+          },
+          {
+            "size_bucket": "13248",
+            "count": 69,
+            "min_d_f2": 60,
+            "min_fl_f2": 54
+          }
+        ],
+        "rank_hist": [
+          {
+            "rank": 23,
+            "walks": 1505
+          },
+          {
+            "rank": 24,
+            "walks": 2194
+          },
+          {
+            "rank": 25,
+            "walks": 144
+          },
+          {
+            "rank": 26,
+            "walks": 5
+          },
+          {
+            "rank": 27,
+            "walks": 0
+          }
+        ],
+        "config": [
+          {
+            "param": "method",
+            "value": "pure_flip_reduce_f2"
+          },
+          {
+            "param": "max_steps",
+            "value": "48000"
+          },
+          {
+            "param": "threads",
+            "value": "4"
+          },
+          {
+            "param": "target_seconds",
+            "value": "30"
+          },
+          {
+            "param": "seed",
+            "value": "20261221"
+          },
+          {
+            "param": "cadence_s",
+            "value": "10"
+          },
+          {
+            "param": "bfs_cap",
+            "value": "45000"
+          }
+        ]
+      }
+    }
+  ]
+}
