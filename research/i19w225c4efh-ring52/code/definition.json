@@ -1,0 +1,98 @@
+{
+  "protocol_version": 1,
+  "version": 1,
+  "experiment_id": "ring52-template",
+  "title": "i19w225c4efh signed B audit",
+  "datasets": [
+    {
+      "id": "legs",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "orbit",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "targets",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": 23
+        },
+        {
+          "id": "rank",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": null,
+          "nullable": true
+        },
+        {
+          "id": "excluded",
+          "type": "boolean",
+          "domain": "discrete"
+        },
+        {
+          "id": "outcome",
+          "type": "string",
+          "domain": "categorical"
+        }
+      ]
+    }
+  ],
+  "widgets": [
+    {
+      "id": "bounds",
+      "title": "Maximum anchored relation rank with two extra forms (13 required)",
+      "kind": "chart",
+      "datasets": [
+        "legs"
+      ],
+      "option": {
+        "xAxis": {
+          "type": "category",
+          "name": "Orbit"
+        },
+        "yAxis": {
+          "type": "value",
+          "min": 0,
+          "minInterval": 1
+        },
+        "series": [
+          {
+            "type": "bar",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "orbit",
+              "y": "rank"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "details",
+      "kind": "table",
+      "title": "Core result and B rank exclusion by orbit",
+      "datasets": [
+        "legs"
+      ]
+    }
+  ],
+  "layout": [
+    {
+      "title": "Signed B",
+      "panels": [
+        {
+          "title": "Relation bounds",
+          "columns": 1,
+          "widgets": [
+            "bounds",
+            "details"
+          ]
+        }
+      ]
+    }
+  ]
+}

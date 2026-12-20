@@ -1,0 +1,1 @@
+Determine whether a unimodular signed realization reaches (13,13,12). First establish the sign orbits, B slack, and a binary reference chain. Keep fixed-support results separate from class-wide claims.
