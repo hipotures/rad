@@ -1,0 +1,336 @@
+{
+  "protocol_version": 1,
+  "version": 1,
+  "experiment_id": "frontier-template",
+  "title": "SEARCH_TITLE",
+  "datasets": [
+    {
+      "id": "progress",
+      "mode": "append",
+      "dimensions": [
+        {
+          "id": "walks",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": null,
+          "nullable": false
+        },
+        {
+          "id": "rate",
+          "type": "number",
+          "domain": "continuous",
+          "min": 0,
+          "max": null,
+          "nullable": false
+        },
+        {
+          "id": "proposed",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": null,
+          "nullable": false
+        },
+        {
+          "id": "accepted",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": null,
+          "nullable": false
+        },
+        {
+          "id": "duplicates",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": null,
+          "nullable": false
+        },
+        {
+          "id": "screened",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": null,
+          "nullable": false
+        },
+        {
+          "id": "evaluated",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": null,
+          "nullable": false
+        },
+        {
+          "id": "solved",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": null,
+          "nullable": false
+        },
+        {
+          "id": "best",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": null,
+          "nullable": true
+        },
+        {
+          "id": "target",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": null,
+          "nullable": false
+        }
+      ]
+    },
+    {
+      "id": "hist",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "cost",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": null,
+          "nullable": false
+        },
+        {
+          "id": "count",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": null,
+          "nullable": false
+        }
+      ]
+    }
+  ],
+  "widgets": [
+    {
+      "id": "costs",
+      "title": "Best candidate and target in additions",
+      "kind": "chart",
+      "datasets": [
+        "progress"
+      ],
+      "option": {
+        "legend": {},
+        "xAxis": {
+          "type": "value",
+          "name": "walks"
+        },
+        "yAxis": {
+          "type": "value",
+          "scale": true,
+          "minInterval": 1
+        },
+        "series": [
+          {
+            "name": "best",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "walks",
+              "y": "best"
+            }
+          },
+          {
+            "name": "target",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "walks",
+              "y": "target"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "speed",
+      "title": "Walks per second",
+      "kind": "chart",
+      "datasets": [
+        "progress"
+      ],
+      "option": {
+        "legend": {},
+        "xAxis": {
+          "type": "value",
+          "name": "walks"
+        },
+        "yAxis": {
+          "type": "value",
+          "scale": true,
+          "minInterval": 1
+        },
+        "series": [
+          {
+            "name": "rate",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "walks",
+              "y": "rate"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "moves",
+      "title": "Flip proposals and within-walk repeats",
+      "kind": "chart",
+      "datasets": [
+        "progress"
+      ],
+      "option": {
+        "legend": {},
+        "xAxis": {
+          "type": "value",
+          "name": "walks"
+        },
+        "yAxis": {
+          "type": "value",
+          "scale": true,
+          "minInterval": 1
+        },
+        "series": [
+          {
+            "name": "proposed",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "walks",
+              "y": "proposed"
+            }
+          },
+          {
+            "name": "accepted",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "walks",
+              "y": "accepted"
+            }
+          },
+          {
+            "name": "duplicates",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "walks",
+              "y": "duplicates"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "checks",
+      "title": "Candidate counts",
+      "kind": "chart",
+      "datasets": [
+        "progress"
+      ],
+      "option": {
+        "legend": {},
+        "xAxis": {
+          "type": "value",
+          "name": "walks"
+        },
+        "yAxis": {
+          "type": "value",
+          "scale": true,
+          "minInterval": 1
+        },
+        "series": [
+          {
+            "name": "screened",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "walks",
+              "y": "screened"
+            }
+          },
+          {
+            "name": "evaluated",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "walks",
+              "y": "evaluated"
+            }
+          },
+          {
+            "name": "solved",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "walks",
+              "y": "solved"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "distribution",
+      "title": "Solved circuits by additions (50 includes lower costs)",
+      "kind": "chart",
+      "datasets": [
+        "hist"
+      ],
+      "option": {
+        "legend": {},
+        "xAxis": {
+          "type": "category",
+          "name": "cost"
+        },
+        "yAxis": {
+          "type": "value",
+          "scale": true,
+          "minInterval": 1
+        },
+        "series": [
+          {
+            "name": "count",
+            "type": "bar",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "cost",
+              "y": "count"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "layout": [
+    {
+      "title": "Campaign",
+      "panels": [
+        {
+          "title": "Search",
+          "columns": 2,
+          "widgets": [
+            "costs",
+            "speed",
+            "moves",
+            "checks",
+            "distribution"
+          ]
+        }
+      ]
+    }
+  ]
+}
