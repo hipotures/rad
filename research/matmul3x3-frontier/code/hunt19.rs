@@ -70,8 +70,9 @@ fn append_jsonl(path: &Path, v: &impl Serialize) {
     writeln!(f, "{}", serde_json::to_string(v).unwrap()).unwrap();
 }
 
-/// Apply a deterministic elementary de Groote shear indexed by `idx in 0..36`.
-fn apply_shear_idx(m: &Model, idx: usize) -> Option<Model> {
+/// Apply a deterministic elementary de Groote shear indexed by `idx in 0..36`,
+/// allowing entries in `[-max_abs, max_abs]`.
+fn apply_shear_bound(m: &Model, idx: usize, max_abs: i32) -> Option<Model> {
     let axis = idx / 12;
     let rem = idx % 12;
     let u = rem / 4;
@@ -106,10 +107,219 @@ fn apply_shear_idx(m: &Model, idx: usize) -> Option<Model> {
             }
         }
     }
-    if out.iter().flatten().flatten().any(|&v| v.abs() > 2) {
+    if out.iter().flatten().flatten().any(|&v| v.abs() > max_abs) {
         return None;
     }
     Some(out)
+}
+
+fn apply_shear_idx(m: &Model, idx: usize) -> Option<Model> {
+    apply_shear_bound(m, idx, 2)
+}
+
+fn l1_weight(m: &Model) -> usize {
+    m.iter().flatten().flatten().map(|v| v.unsigned_abs() as usize).sum()
+}
+
+fn max_abs_entry(m: &Model) -> i32 {
+    m.iter().flatten().flatten().map(|v| v.abs()).max().unwrap_or(0)
+}
+
+/// Beam search over elementary GL_3(Z) de Groote shears allowing temporary `[-3, 3]` intermediates,
+/// minimizing `(floor_std, l1_weight)`. Returns the best `[-2, 2]` alignment found.
+fn align_std_beam(start: Model, beam_w: usize, depth: usize) -> (Model, usize, usize) {
+    let start_f = floor_std(&start);
+    let start_w = l1_weight(&start);
+    let mut best_m = start;
+    let mut best_f = start_f;
+    let mut best_w = start_w;
+    let mut beam: Vec<(usize, usize, u64, Model)> = vec![(start_f, start_w, hash_z(&start), start)];
+    let mut seen = HashSet::from([beam[0].2]);
+
+    for _ in 0..depth {
+        let mut next: Vec<(usize, usize, u64, Model)> = Vec::new();
+        for &(_, _, _, m) in &beam {
+            for idx in 0..36 {
+                if let Some(cand) = apply_shear_bound(&m, idx, 3) {
+                    let h = hash_z(&cand);
+                    if !seen.insert(h) {
+                        continue;
+                    }
+                    let f = floor_std(&cand);
+                    let w = l1_weight(&cand);
+                    if max_abs_entry(&cand) <= 2 && (f, w) < (best_f, best_w) {
+                        best_f = f;
+                        best_w = w;
+                        best_m = cand;
+                    }
+                    next.push((f, w, h, cand));
+                }
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        next.sort_unstable_by_key(|&(f, w, h, _)| (f, w, h));
+        next.truncate(beam_w);
+        beam = next;
+    }
+    (best_m, best_f, best_w)
+}
+
+fn load_found_jsonl(path: &str) -> Vec<F2Model> {
+    let text = fs::read_to_string(path).unwrap();
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let item: FoundF2 = serde_json::from_str(line).unwrap();
+        assert!(valid_f2(&item.f2), "invalid F_2 entry in {path}");
+        out.push(item.f2);
+    }
+    out
+}
+
+/// Also apply the 3-way permutation of standard-basis-aligned coordinates via exact
+/// tensor symmetries: checking all `[-2, 2]` aligned models in `oneshot-163`.
+fn run_oneshot_163(seconds: u64, _threads: usize, seed: u64, out_dir: &Path, jsonl_path: &str) {
+    fs::create_dir_all(out_dir).unwrap();
+    let f2_seeds = load_found_jsonl(jsonl_path);
+    let t0 = Instant::now();
+    // Lift all 163 F_2 schemes into distinct signed Z models.
+    let mut lifted: Vec<Model> = Vec::new();
+    let mut seen_z = HashSet::new();
+    for f2 in &f2_seeds {
+        if let Ok(models) = core_solve::lift_f2(f2) {
+            for zm in models {
+                if seen_z.insert(hash_z(&zm)) {
+                    lifted.push(zm);
+                }
+            }
+        }
+    }
+    println!(
+        "oneshot-163 lifted {} unique signed Z models from {} F_2 schemes; running beam GL_3(Z) alignment (max_abs<=3 intermediates, width=8, depth=10)...",
+        lifted.len(),
+        f2_seeds.len()
+    );
+    let mut aligned: Vec<(usize, usize, Model)> = lifted
+        .par_iter()
+        .map(|&m| {
+            let (am, f, w) = align_std_beam(m, 8, 10);
+            assert!(lift::valid(&am));
+            (f, w, am)
+        })
+        .collect();
+    aligned.sort_unstable_by_key(|&(f, w, _)| (f, w));
+    let mut hist: std::collections::BTreeMap<usize, usize> = std::collections::BTreeMap::new();
+    for &(f, _, _) in &aligned {
+        *hist.entry(f).or_insert(0) += 1;
+    }
+    let init_best_floor = aligned.first().map(|&(f, _, _)| f).unwrap_or(99);
+    let align_s = t0.elapsed().as_secs_f64();
+    println!(
+        "oneshot-163 alignment done in {:.2}s: best std_floor={}, histogram={:?}",
+        align_s, init_best_floor, hist
+    );
+    let align_summary = json!({
+        "f2_schemes": f2_seeds.len(),
+        "lifted_z_models": lifted.len(),
+        "align_seconds": align_s,
+        "best_aligned_floor": init_best_floor,
+        "floor_histogram": hist,
+    });
+    save_json(out_dir, "alignment.json", &align_summary);
+
+    // Keep top 128 best-aligned models as starting seeds for one-shot <= 54 flip+shear search.
+    // Also evaluate initial aligned models with floor <= 54 immediately (and <= 55 diagnostic).
+    aligned.truncate(128);
+    let seed_models: Vec<Model> = aligned.iter().map(|&(_, _, m)| m).collect();
+    let mut elites = ElitePool::<Model>::default();
+    let mut dedup = DedupSet::new(MAX_DEDUP);
+    let dummy_starts: Vec<Start> = seed_models
+        .iter()
+        .map(|&m| Start {
+            model: m,
+            bases: [std_basis(); 3],
+        })
+        .collect();
+
+    let mut walks = 0u64;
+    let mut total_props = 0u64;
+    let mut total_eval = 0u64;
+    let mut total_shears = 0u64;
+    let mut best_floor = init_best_floor;
+    let mut best_hit: Option<Hit> = None;
+    let start = Instant::now();
+    let mut last_log = start;
+    while start.elapsed().as_secs() < seconds && !out_dir.join("STOP").exists() {
+        let batch_n = 64u64;
+        let batch: Vec<_> = (walks..walks + batch_n)
+            .into_par_iter()
+            .map(|id| walk_one_shot(id, seed, &dummy_starts, &elites, &dedup, 54))
+            .collect();
+        walks += batch_n;
+        for out in batch {
+            total_props += out.stats.proposed;
+            total_eval += out.stats.evaluated;
+            total_shears += out.stats.shear_accepted;
+            if let Some(bf) = out.stats.best_floor {
+                best_floor = best_floor.min(bf);
+            }
+            for h in out.new_hashes {
+                dedup.insert(h);
+            }
+            for e in out.elites {
+                elites.insert(e);
+            }
+            if let Some(h) = out.best
+                && best_hit.as_ref().is_none_or(|o| h.cost() < o.cost())
+            {
+                println!("ONE-SHOT HIT <= 54! cost={}", h.cost());
+                save_json(out_dir, &format!("oneshot-cost-{}.json", h.cost()), &h);
+                best_hit = Some(h);
+            }
+        }
+        if last_log.elapsed().as_secs() >= 10 || best_hit.is_some() {
+            let row = json!({
+                "lane": "oneshot-163",
+                "elapsed_s": start.elapsed().as_secs(),
+                "walks": walks,
+                "proposals": total_props,
+                "shears_accepted": total_shears,
+                "dedup_len": dedup.len(),
+                "init_best_floor": init_best_floor,
+                "best_floor": best_floor,
+                "elites": elites.len(),
+                "evaluated": total_eval,
+                "best_oneshot": best_hit.as_ref().map(Hit::cost),
+            });
+            println!("{row}");
+            save_json(out_dir, "status.json", &row);
+            last_log = Instant::now();
+            if best_hit.is_some() {
+                break;
+            }
+        }
+    }
+    let final_row = json!({
+        "lane": "oneshot-163",
+        "done": true,
+        "elapsed_s": start.elapsed().as_secs(),
+        "walks": walks,
+        "proposals": total_props,
+        "shears_accepted": total_shears,
+        "dedup_len": dedup.len(),
+        "init_best_floor": init_best_floor,
+        "best_floor": best_floor,
+        "elites": elites.len(),
+        "evaluated": total_eval,
+        "best_oneshot": best_hit.as_ref().map(Hit::cost),
+    });
+    println!("{final_row}");
+    save_json(out_dir, "status.json", &final_row);
 }
 
 /// Greedy descent over all 36 elementary GL_3(Z) de Groote shears minimizing `floor_std`.
@@ -1005,6 +1215,7 @@ fn main() {
     match lane {
         "f2-hunt" => run_f2_hunt(seconds, threads, seed, out_dir, seeds_json),
         "oneshot-19" => run_oneshot_19(seconds, threads, seed, out_dir, seeds_json.expect("SEEDS_JSON required")),
+        "oneshot-163" => run_oneshot_163(seconds, threads, seed, out_dir, seeds_json.expect("FOUND_JSONL required")),
         "core-deep" => run_core_deep(seconds, threads, seed, out_dir, seeds_json.expect("SEEDS_JSON required")),
         _ => panic!("unknown lane {lane}"),
     }
