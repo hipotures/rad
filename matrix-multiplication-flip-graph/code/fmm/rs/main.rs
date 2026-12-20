@@ -10,6 +10,8 @@
 //!
 //! walk/bench options: --threads N (default 4) --seconds S --target R --probes K
 //!   --plateau L --slack S --seed X --out DIR (walk/gpu: improvements are written there)
+//!   --lns (Agarwal rank-radius LNS sub-neighborhoods) --lahc (Late Acceptance Hill Climbing on (rank, nnz))
+//!   --tabu (recent state-hash tabu ring)
 //! gpu options: --walks W (default 4096) --plus-denom N (0 = off) --launch-steps N (steps per
 //!   walk per kernel launch, default 200000; --launch-ramp N starts at N steps and grows 1.25x per
 //!   launch up to --launch-steps); --plateau 0 disables plateau-triggered plus;
@@ -55,8 +57,70 @@ mod octlm;
 mod orbit;
 mod structcheck;
 
+/// Number of nonzero coefficients of a scheme (F2: set bits; ZT/F3: +1 and -1 entries).
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+fn scheme_nnz(s: &Scheme) -> u32 {
+    let mut n = 0;
+    for (i, t) in s.terms.iter().enumerate() {
+        for c in 0..3 {
+            n += (t[c] | s.neg.get(i).map_or(0, |m| m[c])).count_ones();
+        }
+    }
+    n
+}
+
+/// Priority key for equal-rank harvested schemes: higher key is popped first, lower key is evicted first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+struct HarvestPriority {
+    /// 2 = general_mod4 passed, 1 = not prechecked yet, 0 = general_mod4 failed.
+    mod4_tier: u8,
+    /// Smaller nnz -> larger inv_nnz -> higher priority.
+    inv_nnz: u32,
+    /// Earlier arrival -> larger inv_seq -> higher priority (FIFO tie-break).
+    inv_seq: u64,
+}
+
+impl HarvestPriority {
+    #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+    fn new(prechecked_gen4: Option<bool>, nnz: u32, seq: u64) -> Self {
+        let mod4_tier = match prechecked_gen4 {
+            Some(true) => 2,
+            None => 1,
+            Some(false) => 0,
+        };
+        HarvestPriority {
+            mod4_tier,
+            inv_nnz: u32::MAX - nnz,
+            inv_seq: u64::MAX - seq,
+        }
+    }
+
+    #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+    fn quality_key(self) -> (u8, u32) {
+        (self.mod4_tier, self.inv_nnz)
+    }
+}
+
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+struct HarvestItem {
+    scheme: Scheme,
+    t: f64,
+    fp: u64,
+    prechecked_gen4: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+enum SubmitResult {
+    Inserted,
+    EvictedAndInserted,
+    Duplicate,
+    RejectedFull,
+}
+
 /// Background ternary-lift testing of harvested F2 schemes. Lower ranks are tested first; each rank
-/// holds at most `PER_RANK` queued schemes (the rest are counted as skipped and may be offered again).
+/// holds at most `PER_RANK` queued schemes (with liftability-prioritized ordering and eviction).
 #[cfg(feature = "gpu")]
 struct Harvester {
     shared: Arc<(Mutex<HarvestQueue>, std::sync::Condvar)>,
@@ -64,14 +128,18 @@ struct Harvester {
     stats: Arc<Mutex<[u64; 8]>>, // submitted, skipped, tested, general_mod4, ternary_mod4, lifted_zt, dropped, lifted_any
     tested_by_rank: Arc<Mutex<std::collections::BTreeMap<usize, [u64; 5]>>>, // tested, gen4, tern4, lifted_zt, lifted_any
     best_lifted: Arc<Mutex<Option<(usize, u64)>>>, // (min_rank, min_max_den)
+    targets: Arc<Vec<(Format, usize)>>,
 }
 
-#[derive(Default)]
-#[cfg(feature = "gpu")]
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
 struct HarvestQueue {
-    /// Per-rank FIFO queues enabling anti-starvation scheduling across rank buckets.
-    buckets: std::collections::BTreeMap<usize, std::collections::VecDeque<u64>>,
-    items: std::collections::HashMap<u64, (Scheme, f64)>,
+    /// Per-rank min-max priority sets (`BTreeSet<(HarvestPriority, id)>`):
+    /// `pop_last` serves the most liftable candidate, `first` identifies the worst for eviction.
+    buckets: std::collections::BTreeMap<usize, std::collections::BTreeSet<(HarvestPriority, u64)>>,
+    items: std::collections::HashMap<u64, HarvestItem>,
+    active_fps: std::collections::HashSet<u64>,
+    per_rank: usize,
+    mod4_watermark: usize,
     seq: u64,
     pop_tick: u64,
     rr_cursor: usize,
@@ -79,6 +147,112 @@ struct HarvestQueue {
     /// After close, queued schemes of rank <= keep_rank are still tested (bounded by drain_left).
     keep_rank: usize,
     drain_left: usize,
+}
+
+impl Default for HarvestQueue {
+    fn default() -> Self {
+        Self::with_limits(4000, 64)
+    }
+}
+
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+impl HarvestQueue {
+    fn with_limits(per_rank: usize, mod4_watermark: usize) -> Self {
+        HarvestQueue {
+            buckets: std::collections::BTreeMap::new(),
+            items: std::collections::HashMap::new(),
+            active_fps: std::collections::HashSet::new(),
+            per_rank: per_rank.max(1),
+            mod4_watermark,
+            seq: 0,
+            pop_tick: 0,
+            rr_cursor: 0,
+            closed: false,
+            keep_rank: 0,
+            drain_left: 0,
+        }
+    }
+
+    fn should_precheck_mod4(&self, rank: usize, nnz: u32) -> bool {
+        let Some(bucket) = self.buckets.get(&rank) else {
+            return self.mod4_watermark == 0;
+        };
+        if bucket.len() < self.mod4_watermark {
+            return false;
+        }
+        if bucket.len() >= self.per_rank
+            && let Some(&(worst_prio, _)) = bucket.first()
+            && worst_prio.mod4_tier == 2
+            && nnz >= u32::MAX - worst_prio.inv_nnz
+        {
+            // Queue is full of mod4-passing schemes at least as sparse as this candidate.
+            return false;
+        }
+        true
+    }
+
+    fn insert_scored(
+        &mut self,
+        scheme: Scheme,
+        t: f64,
+        fp: u64,
+        nnz: u32,
+        prechecked_gen4: Option<bool>,
+    ) -> SubmitResult {
+        if !self.active_fps.insert(fp) {
+            return SubmitResult::Duplicate;
+        }
+        let rank = scheme.rank();
+        let next_seq = self.seq + 1;
+        let prio = HarvestPriority::new(prechecked_gen4, nnz, next_seq);
+        let cur_len = self.buckets.get(&rank).map_or(0, |b| b.len());
+        let evicted = if cur_len >= self.per_rank {
+            let bucket = self.buckets.get_mut(&rank).unwrap();
+            let &(worst_prio, worst_id) = bucket.first().unwrap();
+            if prio.quality_key() <= worst_prio.quality_key() {
+                self.active_fps.remove(&fp);
+                return SubmitResult::RejectedFull;
+            }
+            bucket.remove(&(worst_prio, worst_id));
+            if let Some(old) = self.items.remove(&worst_id) {
+                self.active_fps.remove(&old.fp);
+            }
+            true
+        } else {
+            false
+        };
+        self.seq = next_seq;
+        let id = self.seq;
+        self.items.insert(id, HarvestItem { scheme, t, fp, prechecked_gen4 });
+        self.buckets.entry(rank).or_default().insert((prio, id));
+        if evicted { SubmitResult::EvictedAndInserted } else { SubmitResult::Inserted }
+    }
+
+    fn pop_next_from_rank(&mut self, rank: usize) -> Option<HarvestItem> {
+        let bucket = self.buckets.get_mut(&rank)?;
+        let (_, id) = bucket.pop_last()?;
+        if bucket.is_empty() {
+            self.buckets.remove(&rank);
+        }
+        let item = self.items.remove(&id)?;
+        self.active_fps.remove(&item.fp);
+        Some(item)
+    }
+
+    #[cfg(test)]
+    fn submit_scored_f2(&mut self, scheme: Scheme, t: f64) -> SubmitResult {
+        let fp = scheme.fingerprint();
+        let nnz = scheme_nnz(&scheme);
+        if self.active_fps.contains(&fp) {
+            return SubmitResult::Duplicate;
+        }
+        let prechecked = if scheme.ring == Ring::F2 && self.should_precheck_mod4(scheme.rank(), nnz) {
+            Some(fmm::lift::general_mod4(&scheme))
+        } else {
+            None
+        };
+        self.insert_scored(scheme, t, fp, nnz, prechecked)
+    }
 }
 
 #[cfg(feature = "gpu")]
@@ -104,7 +278,7 @@ impl Harvester {
         let log = Arc::new(Mutex::new(
             std::fs::OpenOptions::new().create(true).append(true).open(dir.join("lift.jsonl")).unwrap_or_else(|e| die(e.to_string())),
         ));
-        let shared = Arc::new((Mutex::new(HarvestQueue::default()), std::sync::Condvar::new()));
+        let shared = Arc::new((Mutex::new(HarvestQueue::with_limits(Self::PER_RANK, 64)), std::sync::Condvar::new()));
         let stats = Arc::new(Mutex::new([0u64; 8]));
         let tested_by_rank = Arc::new(Mutex::new(std::collections::BTreeMap::<usize, [u64; 5]>::new()));
         let best_lifted = Arc::new(Mutex::new(None::<(usize, u64)>));
@@ -113,6 +287,7 @@ impl Harvester {
         // Per-(format, rank) disk-write budget to prevent inode exhaustion: (mod4_written, lifted_written, best_den, best_nnz).
         let write_state = Arc::new(Mutex::new(std::collections::HashMap::<(Format, usize), (usize, usize, u64, u32)>::new()));
         let targets = Arc::new(lift_targets);
+        let worker_targets = targets.clone();
         let workers = (0..threads)
             .map(|_| {
                 let (shared, log, dir, stats, by_rank, best_lifted, quad_state, write_state, targets) = (
@@ -124,7 +299,7 @@ impl Harvester {
                     best_lifted.clone(),
                     quad_state.clone(),
                     write_state.clone(),
-                    targets.clone(),
+                    worker_targets.clone(),
                 );
                 let write_state_m = write_state.clone();
                 let allow_mod4 = move |fmt: Format, rank: usize| -> bool {
@@ -156,7 +331,7 @@ impl Harvester {
                 };
                 std::thread::spawn(move || {
                     loop {
-                        let (s, t) = {
+                        let HarvestItem { scheme: s, t, fp, prechecked_gen4 } = {
                             let (m, cv) = &*shared;
                             let mut q = m.lock().unwrap();
                             loop {
@@ -197,22 +372,14 @@ impl Harvester {
                                         pool[idx]
                                     };
                                     q.pop_tick = q.pop_tick.wrapping_add(1);
-                                    let id = {
-                                        let dq = q.buckets.get_mut(&chosen_rank).unwrap();
-                                        let id = dq.pop_front().unwrap();
-                                        if dq.is_empty() {
-                                            q.buckets.remove(&chosen_rank);
-                                        }
-                                        id
-                                    };
+                                    let item = q.pop_next_from_rank(chosen_rank).unwrap();
                                     if q.closed { q.drain_left = q.drain_left.saturating_sub(1); }
-                                    break q.items.remove(&id).unwrap();
+                                    break item;
                                 }
                                 q = cv.wait(q).unwrap();
                             }
                         };
                         let t1 = Instant::now();
-                        let fp = s.fingerprint();
                         let name = format!("{}_r{}_{fp:016x}", s.fmt, s.rank());
                         if matches!(s.ring, Ring::F3 | Ring::F5) {
                             let r = fmm::f3lift::f3_support_lift_attempts(&s, hensel_attempts, f3_quad);
@@ -299,7 +466,9 @@ impl Harvester {
                                 // v22: single-pass general_mod4_and_hensel (early-exits on step-1 mod4
                                 // failure) avoids factorizing the full Jacobian twice when rank <=
                                 // hensel_rank; schemes above hensel_rank use the fast mod-4 test only.
-                                let (gen4, full) = if s2.rank() <= hensel_rank {
+                                let (gen4, full) = if prechecked_gen4 == Some(false) {
+                                    (false, None)
+                                } else if s2.rank() <= hensel_rank {
                                     let (g, h) = fmm::lift::general_mod4_and_hensel(&s2, hensel_attempts, fp);
                                     (g, Some(h))
                                 } else {
@@ -420,7 +589,7 @@ impl Harvester {
                 })
             })
             .collect();
-        Harvester { shared, workers, stats, tested_by_rank, best_lifted }
+        Harvester { shared, workers, stats, tested_by_rank, best_lifted, targets }
     }
 
     fn record_best_lift(best_lifted: &Mutex<Option<(usize, u64)>>, rank: usize, den: u64) {
@@ -440,25 +609,60 @@ impl Harvester {
         (st, bl, buckets, queued)
     }
 
-    /// Queue a scheme; returns false if its rank's queue is full (the caller may offer it again later).
+    /// Queue a scheme with liftability prioritization (`general_mod4` precheck under queue pressure,
+    /// smallest `nnz`, and fingerprint deduplication). Evicts the lowest-priority queued item at the
+    /// same rank when full and the incoming candidate scores strictly higher.
     fn submit(&self, s: Scheme, t: f64) -> bool {
+        let fp = s.fingerprint();
+        let nnz = scheme_nnz(&s);
         let rank = s.rank();
+        let need_mod4 = {
+            let q = self.shared.0.lock().unwrap();
+            if q.active_fps.contains(&fp) {
+                drop(q);
+                self.stats.lock().unwrap()[1] += 1;
+                return false;
+            }
+            s.ring == Ring::F2 && q.should_precheck_mod4(rank, nnz)
+        };
+        let prechecked_gen4 = if need_mod4 {
+            let mut any_applicable = false;
+            let mut any_pass = false;
+            for &(tgt_fmt, max_r) in self.targets.iter() {
+                if rank <= max_r {
+                    any_applicable = true;
+                    let mut s2 = s.clone();
+                    s2.fmt = tgt_fmt;
+                    if fmm::lift::general_mod4(&s2) {
+                        any_pass = true;
+                        break;
+                    }
+                }
+            }
+            any_applicable.then_some(any_pass)
+        } else {
+            None
+        };
         let (m, cv) = &*self.shared;
         let mut q = m.lock().unwrap();
-        let cur_len = q.buckets.get(&rank).map_or(0, |dq| dq.len());
-        if cur_len >= Self::PER_RANK {
-            drop(q);
-            self.stats.lock().unwrap()[1] += 1;
-            return false;
-        }
-        q.seq += 1;
-        let id = q.seq;
-        q.items.insert(id, (s, t));
-        q.buckets.entry(rank).or_default().push_back(id);
+        let res = q.insert_scored(s, t, fp, nnz, prechecked_gen4);
         drop(q);
-        cv.notify_one();
-        self.stats.lock().unwrap()[0] += 1;
-        true
+        match res {
+            SubmitResult::Inserted => {
+                cv.notify_one();
+                self.stats.lock().unwrap()[0] += 1;
+                true
+            }
+            SubmitResult::EvictedAndInserted => {
+                cv.notify_one();
+                self.stats.lock().unwrap()[1] += 1;
+                true
+            }
+            SubmitResult::Duplicate | SubmitResult::RejectedFull => {
+                self.stats.lock().unwrap()[1] += 1;
+                false
+            }
+        }
     }
 
     /// Stops: queued schemes of rank <= `keep_rank` are still tested, the rest are dropped (counted).
@@ -650,6 +854,9 @@ fn parse_opts(args: &[String]) -> Opts {
             "--probes" => o.params.probes = num(val()) as u32,
             "--plateau" => o.params.plateau = num(val()),
             "--slack" => o.params.slack = num(val()) as usize,
+            "--lns" => o.params.lns = true,
+            "--lahc" => o.params.lahc = true,
+            "--tabu" => o.params.tabu = true,
             "--seed" => o.seed = num(val()),
             "--chunk" => o.chunk = num(val()),
             "--walks" => o.walks = num(val()) as u32,
@@ -801,6 +1008,10 @@ fn search(start: &Scheme, o: &Opts, record: bool) -> (usize, WalkStats, f64) {
         total.reductions += s.reductions;
         total.plus += s.plus;
         total.resets += s.resets;
+        total.lns_attempts += s.lns_attempts;
+        total.lns_accepts += s.lns_accepts;
+        total.lahc_rejects += s.lahc_rejects;
+        total.tabu_rejects += s.tabu_rejects;
     }
     (global_best.load(Ordering::Acquire), total, t0.elapsed().as_secs_f64())
 }
@@ -1013,7 +1224,7 @@ fn main() {
                 for _ in 0..threads {
                     let (results, next, start, checkpoints) = (results.clone(), next.clone(), start.clone(), checkpoints.clone());
                     sc.spawn(move || {
-                        let p = WalkParams { probes: 64, plateau: u64::MAX, slack: 0 };
+                        let p = WalkParams { probes: 64, plateau: u64::MAX, slack: 0, ..WalkParams::default() };
                         loop {
                             let w = next.fetch_add(1, Ordering::Relaxed);
                             if w >= walks {
@@ -1076,7 +1287,7 @@ fn main() {
                 for _ in 0..threads {
                     let (counts, next, start) = (counts.clone(), next.clone(), start.clone());
                     sc.spawn(move || {
-                        let p = WalkParams { probes: 16, plateau: 1000, slack: 2 };
+                        let p = WalkParams { probes: 16, plateau: 1000, slack: 2, ..WalkParams::default() };
                         loop {
                             let w = next.fetch_add(1, Ordering::Relaxed);
                             if w >= walks {
@@ -1133,15 +1344,29 @@ fn main() {
                 std::fs::create_dir_all(d).unwrap_or_else(|e| die(e.to_string()));
             }
             let record = cmd == "walk";
+            let guided = o.params.lns || o.params.lahc || o.params.tabu;
+            let mode_str = if guided {
+                format!(" lns={} lahc={} tabu={}", o.params.lns, o.params.lahc, o.params.tabu)
+            } else {
+                String::new()
+            };
             eprintln!(
-                "{cmd}: format {} start rank {} threads {} target {} probes {} plateau {} slack {} seed {:#x}",
+                "{cmd}: format {} start rank {} threads {} target {} probes {} plateau {} slack {} seed {:#x}{mode_str}",
                 start.fmt, start.rank(), o.threads, o.target, o.params.probes, o.params.plateau, o.params.slack, o.seed
             );
             let (best, st, el) = search(&start, &o, record);
             let fps = st.flips as f64 / el;
+            let guided_json = if guided {
+                format!(
+                    ",\"lns\":{},\"lahc\":{},\"tabu\":{},\"lns_attempts\":{},\"lns_accepts\":{},\"lahc_rejects\":{},\"tabu_rejects\":{}",
+                    o.params.lns, o.params.lahc, o.params.tabu, st.lns_attempts, st.lns_accepts, st.lahc_rejects, st.tabu_rejects
+                )
+            } else {
+                String::new()
+            };
             println!(
                 "{{\"cmd\":\"{cmd}\",\"format\":\"{}\",\"start_rank\":{},\"best_rank\":{},\"threads\":{},\"seconds\":{:.3},\
-\"flips\":{},\"flips_per_s\":{:.0},\"flips_per_s_per_thread\":{:.0},\"probe_misses\":{},\"reductions\":{},\"plus\":{},\"resets\":{}}}",
+\"flips\":{},\"flips_per_s\":{:.0},\"flips_per_s_per_thread\":{:.0},\"probe_misses\":{},\"reductions\":{},\"plus\":{},\"resets\":{}{guided_json}}}",
                 start.fmt, start.rank(), best, o.threads, el, st.flips, fps, fps / o.threads as f64,
                 st.probe_misses, st.reductions, st.plus, st.resets
             );
@@ -1150,18 +1375,6 @@ fn main() {
         "gpu" => gpu_main(&args[2..]),
         _ => die("usage: fmm verify|naive|walk|bench|gpu ... (see source header)"),
     }
-}
-
-/// Number of nonzero coefficients of a scheme (F2: set bits; ZT/F3: +1 and -1 entries).
-#[cfg(feature = "gpu")]
-fn scheme_nnz(s: &Scheme) -> u32 {
-    let mut n = 0;
-    for (i, t) in s.terms.iter().enumerate() {
-        for c in 0..3 {
-            n += (t[c] | s.neg.get(i).map_or(0, |m| m[c])).count_ones();
-        }
-    }
-    n
 }
 
 /// Factor rows of a scheme in the scheme-file notation, joined by ';' (for --trace).
@@ -1555,4 +1768,102 @@ fn gpu_main(args: &[String]) {
         ki[0], ki[1], ki[2], ki[3], ki[4],
         o.walks as f64 / (ki[1] * ki[2] * ki[3]).max(1) as f64
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn harvest_queue_prioritizes_mod4_and_smallest_nnz_and_dedups() {
+        let fmt = Format::new(3, 3, 3).unwrap();
+        let naive = Scheme::naive(fmt); // rank 27, nnz 81, general_mod4 = true
+        let mut w = Walker::new(&naive, 99);
+        let mut best = w.terms.clone();
+        let p = WalkParams { probes: 16, plateau: u64::MAX, slack: 0, ..WalkParams::default() };
+
+        // Generate two distinct equal-rank (27) candidates with strictly larger nnz and general_mod4 = true.
+        let mut heavier = Vec::new();
+        for _ in 0..400 {
+            w.run(1, &p, &mut best, 0, |_| {});
+            if w.rank() == 27 {
+                let s = w.scheme(fmt);
+                let nnz = scheme_nnz(&s);
+                if nnz > scheme_nnz(&naive)
+                    && fmm::lift::general_mod4(&s)
+                    && heavier.iter().all(|h: &Scheme| scheme_nnz(h) != nnz)
+                {
+                    heavier.push(s);
+                    if heavier.len() == 2 {
+                        break;
+                    }
+                }
+            } else {
+                w = Walker::new(&naive, 100 + w.stats.flips);
+            }
+        }
+        assert_eq!(heavier.len(), 2, "expected two distinct heavier 3x3x3 rank-27 schemes");
+        heavier.sort_by_key(scheme_nnz);
+        let (mid_s, heavy_s) = (&heavier[0], &heavier[1]);
+        assert!(scheme_nnz(&naive) < scheme_nnz(mid_s) && scheme_nnz(mid_s) < scheme_nnz(heavy_s));
+
+        // 1) Tiered prioritization & full-queue eviction: mod4-pass (tier 2) > unchecked (tier 1) > mod4-fail (tier 0).
+        let mut q = HarvestQueue::with_limits(2, 0);
+        assert_eq!(
+            q.insert_scored(heavy_s.clone(), 0.1, heavy_s.fingerprint(), scheme_nnz(heavy_s), Some(false)),
+            SubmitResult::Inserted
+        );
+        // Duplicate fingerprint is rejected even if scored differently.
+        assert_eq!(
+            q.insert_scored(heavy_s.clone(), 0.2, heavy_s.fingerprint(), scheme_nnz(heavy_s), Some(true)),
+            SubmitResult::Duplicate
+        );
+        assert_eq!(
+            q.insert_scored(mid_s.clone(), 0.3, mid_s.fingerprint(), scheme_nnz(mid_s), None),
+            SubmitResult::Inserted
+        );
+        // Queue is full (cap 2): another mod4-fail cannot evict unchecked `mid_s` or even `heavy_s` of equal/higher tier.
+        assert_eq!(
+            q.insert_scored(naive.clone(), 0.35, naive.fingerprint(), scheme_nnz(&naive), Some(false)),
+            SubmitResult::EvictedAndInserted // smaller nnz in tier 0 evicts heavy_s in tier 0!
+        );
+        // Now queue holds (tier 0, naive) and (tier 1, mid_s); incoming tier 2 `heavy_s` evicts tier 0 `naive`.
+        assert_eq!(
+            q.insert_scored(heavy_s.clone(), 0.4, heavy_s.fingerprint(), scheme_nnz(heavy_s), Some(true)),
+            SubmitResult::EvictedAndInserted
+        );
+        assert_eq!(q.items.len(), 2);
+        let first = q.pop_next_from_rank(27).unwrap();
+        assert_eq!(first.scheme.fingerprint(), heavy_s.fingerprint());
+        assert_eq!(first.prechecked_gen4, Some(true));
+        let second = q.pop_next_from_rank(27).unwrap();
+        assert_eq!(second.scheme.fingerprint(), mid_s.fingerprint());
+        assert!(q.pop_next_from_rank(27).is_none());
+
+        // 2) End-to-end submit_scored_f2 triggers general_mod4 under watermark and pops smallest nnz first.
+        let mut q2 = HarvestQueue::with_limits(2, 0);
+        assert_eq!(q2.submit_scored_f2(heavy_s.clone(), 0.1), SubmitResult::Inserted);
+        assert_eq!(q2.submit_scored_f2(mid_s.clone(), 0.2), SubmitResult::Inserted);
+        assert_eq!(q2.submit_scored_f2(naive.clone(), 0.3), SubmitResult::EvictedAndInserted);
+        let p1 = q2.pop_next_from_rank(27).unwrap();
+        assert_eq!(p1.scheme.fingerprint(), naive.fingerprint());
+        assert_eq!(p1.prechecked_gen4, Some(true));
+        let p2 = q2.pop_next_from_rank(27).unwrap();
+        assert_eq!(p2.scheme.fingerprint(), mid_s.fingerprint());
+    }
+
+    #[test]
+    fn parse_opts_handles_walk_guided_flags_and_preserves_defaults() {
+        let base = parse_opts(&["--start".into(), "3x3x3".into()]);
+        assert!(!base.params.lns && !base.params.lahc && !base.params.tabu);
+        assert!(!base.f3_quad);
+
+        let guided = parse_opts(&[
+            "--start".into(), "3x3x3".into(),
+            "--lns".into(), "--lahc".into(), "--tabu".into(),
+            "--f3-quad".into(),
+        ]);
+        assert!(guided.params.lns && guided.params.lahc && guided.params.tabu);
+        assert!(guided.f3_quad);
+    }
 }
