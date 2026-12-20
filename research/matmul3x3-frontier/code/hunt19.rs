@@ -181,6 +181,438 @@ fn load_found_jsonl(path: &str) -> Vec<F2Model> {
     out
 }
 
+/// Exact BFS of all F_2 hashes reachable by pure flips from `seed` (capped at `limit`).
+fn f2_component_hashes(seed: F2Model, limit: usize) -> HashSet<u64> {
+    let mut seen = HashSet::new();
+    let mut q = std::collections::VecDeque::new();
+    let sh = hash_f2(&seed);
+    seen.insert(sh);
+    q.push_back(seed);
+    while let Some(m) = q.pop_front() {
+        if seen.len() >= limit {
+            break;
+        }
+        for l in 0..3 {
+            let (a, b) = ((l + 1) % 3, (l + 2) % 3);
+            for i in 0..23 {
+                for j in 0..i {
+                    if m[l][i] != m[l][j] {
+                        continue;
+                    }
+                    for (x, y) in [(i, j), (j, i)] {
+                        let na = m[a][x] ^ m[a][y];
+                        let nb = m[b][y] ^ m[b][x];
+                        if na == 0 || nb == 0 {
+                            continue;
+                        }
+                        let mut nm = m;
+                        nm[a][x] = na;
+                        nm[b][y] = nb;
+                        let h = hash_f2(&nm);
+                        if seen.insert(h) {
+                            q.push_back(nm);
+                            if seen.len() >= limit {
+                                return seen;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    seen
+}
+
+/// Fast one-shot solver against I_9 with configurable depth/fuel for `floor <= 53` hits.
+fn solve_std_deep(m: &Model, cap: usize) -> Option<Hit> {
+    let b = [std_basis(); 3];
+    let mut slack = cap.checked_sub(floor_std(m))?;
+    let mut steps: [Vec<Step>; 3] = std::array::from_fn(|_| Vec::new());
+    for l in 0..3 {
+        let mut need = Vec::new();
+        let have_base: Vec<Row> = b[l].to_vec();
+        for &x in &m[l] {
+            let y = norm(x);
+            if !have_base.contains(&y) && !need.contains(&y) {
+                need.push(y);
+            }
+        }
+        let n = need.len();
+        let sol = (0..=slack.min(4)).find_map(|k| {
+            let mut fuel = 512usize;
+            chain_std(have_base.clone(), need.clone(), k, Vec::new(), &mut fuel)
+        })?;
+        slack -= sol.len() - n;
+        steps[l] = sol;
+    }
+    let hit = Hit {
+        model: *m,
+        bases: b,
+        steps,
+    };
+    (hit.cost() <= cap && hit.check(false)).then_some(hit)
+}
+
+fn chain_std(
+    mut have: Vec<Row>,
+    mut need: Vec<Row>,
+    left: usize,
+    mut steps: Vec<Step>,
+    fuel: &mut usize,
+) -> Option<Vec<Step>> {
+    if *fuel == 0 {
+        return None;
+    }
+    *fuel -= 1;
+    let mut rules = HashMap::new();
+    let mut i = 0;
+    while i < have.len() {
+        for j in 0..i {
+            for s in [-1, 1] {
+                let v = norm(sum(have[i], have[j], s));
+                if let Some(k) = need.iter().position(|&x| x == v) {
+                    have.push(need.swap_remove(k));
+                    steps.push((i, j, s));
+                    if need.is_empty() {
+                        return Some(steps);
+                    }
+                } else if left > 0 {
+                    rules.entry(v).or_insert((i, j, s));
+                }
+            }
+        }
+        i += 1;
+    }
+    if need.is_empty() {
+        return Some(steps);
+    }
+    if left == 0 {
+        return None;
+    }
+    let mut choices = Vec::new();
+    for &x in &need {
+        for &y in &have {
+            for s in [-1, 1] {
+                let h = norm(sum(x, y, s));
+                if let Some(&step) = rules.get(&h) {
+                    choices.push((h, step));
+                }
+            }
+        }
+    }
+    choices.sort_unstable();
+    choices.dedup();
+    for (h, step) in choices {
+        let mut a = have.clone();
+        a.push(h);
+        let mut path = steps.clone();
+        path.push(step);
+        if let Some(z) = chain_std(a, need.clone(), left - 1, path, fuel) {
+            return Some(z);
+        }
+        if *fuel == 0 {
+            break;
+        }
+    }
+    None
+}
+
+#[derive(Serialize)]
+struct Floor53Hit {
+    f2_hash: u64,
+    z_hash: u64,
+    aligned_floor: usize,
+    l1_weight: usize,
+    outside_flat_comp: bool,
+    f2_profile: [u8; 3],
+    model: Model,
+}
+
+/// Pair F_2 `plus/reduce` jumps directly with beam GL_3(Z)^3 alignment targeting
+/// `std_floor <= 53` outside `component(flat)` (giving slack >= 1 for `one-shot <= 54`).
+fn run_hunt_floor53(seconds: u64, threads: usize, seed: u64, out_dir: &Path, jsonl_path: &str) {
+    fs::create_dir_all(out_dir).unwrap();
+    let flat_f2 = to_f2(&starts(false)[0].model);
+    let flat_comp = f2_component_hashes(flat_f2, 20_000);
+    let core_f2 = to_f2(&starts(true)[1].model);
+    let core_comp = f2_component_hashes(core_f2, 20_000);
+    let mut seeds: Vec<F2Model> = load_found_jsonl(jsonl_path);
+    seeds.extend(extra_f2_seeds());
+    seeds.push(flat_f2);
+    seeds.push(core_f2);
+    let mut seen_s = HashSet::new();
+    seeds.retain(|m| seen_s.insert(hash_f2(m)));
+    println!(
+        "hunt-floor53: {} seeds, flat_comp={}, core_comp={}, threads={}, seconds={}, seed={}",
+        seeds.len(),
+        flat_comp.len(),
+        core_comp.len(),
+        threads,
+        seconds,
+        seed
+    );
+
+    let mut dedup = DedupSet::new(MAX_DEDUP);
+    let mut saved_z = HashSet::new();
+    let mut elites = seeds.clone();
+    let mut walks = 0u64;
+    let mut total_props = 0u64;
+    let mut total_plus = 0u64;
+    let mut lifted_ok = 0u64;
+    let mut lifted_fail = 0u64;
+    let mut aligned_models = 0u64;
+    let mut outside_aligned = 0u64;
+    let mut floor_le53_any = 0u64;
+    let mut floor_le53_outside = 0u64;
+    let mut floor_le52_outside = 0u64;
+    let mut best_floor_any = usize::MAX;
+    let mut best_floor_outside = usize::MAX;
+    let mut best_hist: std::collections::BTreeMap<usize, u64> = std::collections::BTreeMap::new();
+    let mut best_hit: Option<Hit> = None;
+    let floor53_path = out_dir.join("floor53.jsonl");
+
+    let start = Instant::now();
+    let mut last_log = start;
+    while start.elapsed().as_secs() < seconds && !out_dir.join("STOP").exists() {
+        let batch_n = 64u64;
+        let batch: Vec<_> = (walks..walks + batch_n)
+            .into_par_iter()
+            .map(|id| {
+                let mut rng = Random::new(seed.wrapping_add(id.wrapping_mul(0x9e3779b97f4a7c15)));
+                let mut m = if id % 4 == 0 {
+                    seeds[id as usize % seeds.len()]
+                } else {
+                    elites[(id as usize * 11 + seed as usize) % elites.len()]
+                };
+                let mut plus_cnt = 0u64;
+                if id % 3 != 0 {
+                    plus_cnt += 1;
+                    if let Some(j) = plus_jump_f2(&m, &mut rng) {
+                        m = j;
+                    }
+                }
+                let mut cur_d = sum_d_f2(&m);
+                let mut local_seen = HashSet::new();
+                let mut props = 0u64;
+                let mut lok = 0u64;
+                let mut lfail = 0u64;
+                let mut amod = 0u64;
+                let mut omod = 0u64;
+                let mut f53_any = 0u64;
+                let mut f53_out = 0u64;
+                let mut f52_out = 0u64;
+                let mut b_any = usize::MAX;
+                let mut b_out = usize::MAX;
+                let mut lhist: HashMap<usize, u64> = HashMap::new();
+                let mut hit: Option<Hit> = None;
+                let mut saved_hits: Vec<Floor53Hit> = Vec::new();
+                let mut nh = Vec::new();
+                let mut celites = Vec::new();
+                let mut stagnant = 0usize;
+
+                for step in 0..384usize {
+                    props += 1;
+                    let next = if (step > 0 && step % 64 == 0) || stagnant >= 32 {
+                        plus_cnt += 1;
+                        stagnant = 0;
+                        if let Some(j) = plus_jump_f2(&m, &mut rng) {
+                            j
+                        } else if let Some(n) = flip_f2(&m, &mut rng) {
+                            n
+                        } else {
+                            continue;
+                        }
+                    } else if let Some(n) = flip_f2(&m, &mut rng) {
+                        n
+                    } else {
+                        plus_cnt += 1;
+                        match plus_jump_f2(&m, &mut rng) {
+                            Some(j) => j,
+                            None => continue,
+                        }
+                    };
+                    let nd = sum_d_f2(&next);
+                    let h = hash_f2(&next);
+                    if local_seen.insert(h) && !dedup.contains(h) {
+                        nh.push(h);
+                        let is_out = !flat_comp.contains(&h);
+                        // Lift and align novel schemes with sum_d_f2 <= 60 (highest yield of low floors).
+                        if nd <= 60 && (is_out || id % 8 == 0) {
+                            match core_solve::lift_f2(&next) {
+                                Ok(models) => {
+                                    lok += 1;
+                                    // Bound per-scheme alignment to keep throughput high across components.
+                                    for zm in models.into_iter().take(16) {
+                                        let (am, af, aw) = align_std_beam(zm, 4, 8);
+                                        amod += 1;
+                                        if is_out {
+                                            omod += 1;
+                                        }
+                                        *lhist.entry(af).or_insert(0) += 1;
+                                        b_any = b_any.min(af);
+                                        if is_out {
+                                            b_out = b_out.min(af);
+                                        }
+                                        if af <= 54 && celites.len() < 4 {
+                                            celites.push(next);
+                                        }
+                                        if af <= 53 {
+                                            f53_any += 1;
+                                            if is_out {
+                                                f53_out += 1;
+                                                if af <= 52 {
+                                                    f52_out += 1;
+                                                }
+                                            }
+                                            if saved_hits.len() < 4 {
+                                                saved_hits.push(Floor53Hit {
+                                                    f2_hash: h,
+                                                    z_hash: hash_z(&am),
+                                                    aligned_floor: af,
+                                                    l1_weight: aw,
+                                                    outside_flat_comp: is_out,
+                                                    f2_profile: leg_counts_f2(&next),
+                                                    model: am,
+                                                });
+                                            }
+                                            if let Some(c) = solve_std_deep(&am, 54) {
+                                                hit = Some(c);
+                                                break;
+                                            }
+                                        } else if af == 54 && is_out {
+                                            if let Some(c) = solve_std_deep(&am, 54) {
+                                                hit = Some(c);
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                Err(_) => {
+                                    lfail += 1;
+                                }
+                            }
+                        }
+                    }
+                    if nd <= cur_d || (nd <= cur_d + 1 && (step & 3) == 0) || (nd <= cur_d + 2 && (step & 15) == 0) {
+                        if nd < cur_d {
+                            stagnant = 0;
+                        } else {
+                            stagnant += 1;
+                        }
+                        m = next;
+                        cur_d = nd;
+                    } else {
+                        stagnant += 1;
+                    }
+                    if hit.is_some() {
+                        break;
+                    }
+                }
+                (
+                    props, plus_cnt, lok, lfail, amod, omod, f53_any, f53_out, f52_out, b_any,
+                    b_out, lhist, hit, saved_hits, nh, celites,
+                )
+            })
+            .collect();
+
+        walks += batch_n;
+        for (
+            props, plus_cnt, lok, lfail, amod, omod, f53a, f53o, f52o, ba, bo, lhist, hit,
+            shits, nh, celites,
+        ) in batch
+        {
+            total_props += props;
+            total_plus += plus_cnt;
+            lifted_ok += lok;
+            lifted_fail += lfail;
+            aligned_models += amod;
+            outside_aligned += omod;
+            floor_le53_any += f53a;
+            floor_le53_outside += f53o;
+            floor_le52_outside += f52o;
+            best_floor_any = best_floor_any.min(ba);
+            best_floor_outside = best_floor_outside.min(bo);
+            for (k, v) in lhist {
+                *best_hist.entry(k).or_insert(0) += v;
+            }
+            for h in nh {
+                dedup.insert(h);
+            }
+            for em in celites {
+                if elites.len() < 256 {
+                    elites.push(em);
+                } else {
+                    let idx = (walks as usize) % elites.len();
+                    elites[idx] = em;
+                }
+            }
+            for sh in shits {
+                if saved_z.insert(sh.z_hash) && saved_z.len() <= 200 {
+                    append_jsonl(&floor53_path, &sh);
+                }
+            }
+            if let Some(c) = hit
+                && best_hit.as_ref().is_none_or(|o| c.cost() < o.cost())
+            {
+                println!("ONE-SHOT HIT <= 54! cost={}", c.cost());
+                save_json(out_dir, &format!("oneshot-cost-{}.json", c.cost()), &c);
+                best_hit = Some(c);
+            }
+        }
+        if last_log.elapsed().as_secs() >= 10 || best_hit.is_some() {
+            let row = json!({
+                "lane": "hunt-floor53",
+                "elapsed_s": start.elapsed().as_secs(),
+                "walks": walks,
+                "proposals": total_props,
+                "plus_jumps": total_plus,
+                "dedup_len": dedup.len(),
+                "lifted_ok": lifted_ok,
+                "lifted_fail": lifted_fail,
+                "aligned_models": aligned_models,
+                "outside_flat_aligned": outside_aligned,
+                "best_floor_any": if best_floor_any == usize::MAX { None } else { Some(best_floor_any) },
+                "best_floor_outside_flat": if best_floor_outside == usize::MAX { None } else { Some(best_floor_outside) },
+                "floor_le53_any": floor_le53_any,
+                "floor_le53_outside_flat": floor_le53_outside,
+                "floor_le52_outside_flat": floor_le52_outside,
+                "saved_floor53": saved_z.len(),
+                "floor_hist": best_hist,
+                "best_oneshot": best_hit.as_ref().map(Hit::cost),
+            });
+            println!("{row}");
+            save_json(out_dir, "status.json", &row);
+            last_log = Instant::now();
+            if best_hit.is_some() {
+                break;
+            }
+        }
+    }
+    let final_row = json!({
+        "lane": "hunt-floor53",
+        "done": true,
+        "elapsed_s": start.elapsed().as_secs(),
+        "walks": walks,
+        "proposals": total_props,
+        "plus_jumps": total_plus,
+        "dedup_len": dedup.len(),
+        "lifted_ok": lifted_ok,
+        "lifted_fail": lifted_fail,
+        "aligned_models": aligned_models,
+        "outside_flat_aligned": outside_aligned,
+        "best_floor_any": if best_floor_any == usize::MAX { None } else { Some(best_floor_any) },
+        "best_floor_outside_flat": if best_floor_outside == usize::MAX { None } else { Some(best_floor_outside) },
+        "floor_le53_any": floor_le53_any,
+        "floor_le53_outside_flat": floor_le53_outside,
+        "floor_le52_outside_flat": floor_le52_outside,
+        "saved_floor53": saved_z.len(),
+        "floor_hist": best_hist,
+        "best_oneshot": best_hit.as_ref().map(Hit::cost),
+    });
+    println!("{final_row}");
+    save_json(out_dir, "status.json", &final_row);
+}
+
 /// Also apply the 3-way permutation of standard-basis-aligned coordinates via exact
 /// tensor symmetries: checking all `[-2, 2]` aligned models in `oneshot-163`.
 fn run_oneshot_163(seconds: u64, _threads: usize, seed: u64, out_dir: &Path, jsonl_path: &str) {
@@ -1216,6 +1648,7 @@ fn main() {
         "f2-hunt" => run_f2_hunt(seconds, threads, seed, out_dir, seeds_json),
         "oneshot-19" => run_oneshot_19(seconds, threads, seed, out_dir, seeds_json.expect("SEEDS_JSON required")),
         "oneshot-163" => run_oneshot_163(seconds, threads, seed, out_dir, seeds_json.expect("FOUND_JSONL required")),
+        "hunt-floor53" => run_hunt_floor53(seconds, threads, seed, out_dir, seeds_json.expect("FOUND_JSONL required")),
         "core-deep" => run_core_deep(seconds, threads, seed, out_dir, seeds_json.expect("SEEDS_JSON required")),
         _ => panic!("unknown lane {lane}"),
     }
