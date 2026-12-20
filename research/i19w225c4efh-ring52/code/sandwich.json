@@ -1,0 +1,80 @@
+{
+  "protocol_version": 1,
+  "version": 1,
+  "experiment_id": "ring52-template",
+  "title": "i19w225c4efh conversion lower bounds",
+  "datasets": [
+    {
+      "id": "legs",
+      "mode": "snapshot",
+      "dimensions": [
+        {
+          "id": "cost",
+          "type": "string",
+          "domain": "categorical"
+        },
+        {
+          "id": "triples",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": 21952
+        }
+      ]
+    }
+  ],
+  "widgets": [
+    {
+      "id": "bounds",
+      "title": "Axis triples by lower bound on conversions",
+      "kind": "chart",
+      "datasets": [
+        "legs"
+      ],
+      "option": {
+        "xAxis": {
+          "type": "category",
+          "name": "Adds"
+        },
+        "yAxis": {
+          "type": "value",
+          "min": 0,
+          "minInterval": 1
+        },
+        "series": [
+          {
+            "type": "bar",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "cost",
+              "y": "triples"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "details",
+      "kind": "table",
+      "title": "Counts modulo permutations",
+      "datasets": [
+        "legs"
+      ]
+    }
+  ],
+  "layout": [
+    {
+      "title": "Binary sandwich sweep",
+      "panels": [
+        {
+          "title": "Relation bounds",
+          "columns": 1,
+          "widgets": [
+            "bounds",
+            "details"
+          ]
+        }
+      ]
+    }
+  ]
+}

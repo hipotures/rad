@@ -9,6 +9,7 @@ from verify_ring52 import require, verify
 
 
 def translate(source, name):
+    tactic = "(first | noncomm_ring | exact add_right_comm _ _ _)" if name.startswith("Ring52OneShot55Orbit") else "noncomm_ring"
     statements = ast.parse(source).body[0].body
     bindings = []
     for stmt in statements[:-1]:
@@ -48,7 +49,7 @@ theorem correct (A B : Matrix (Fin 3) (Fin 3) R) : scheme A B = A * B := by
   ext i j
   fin_cases i <;> fin_cases j <;>
     simp [Matrix.mul_apply, Fin.sum_univ_three] <;>
-    noncomm_ring
+    {tactic}
 
 end {name}
 
@@ -68,6 +69,8 @@ def main():
         with opener(path, "rt") as stream:
             record = json.load(stream)
         prefix = "Ring52Converted" if record["version"] == 2 else "Ring52Orbit"
+        if "axes" in record:
+            prefix = "Ring52OneShot55Orbit"
         name = f"{prefix}{record['orbit']:04}"
         slp = args.directory / f"{name}.py"
         print(verify(record, args.bits.read_text().strip(), slp))

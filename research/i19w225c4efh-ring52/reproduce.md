@@ -30,3 +30,19 @@ for file in "$PWD"/runs/20261220T1719Z-baseline/results/*.lean; do
   grep -Fx "'$(basename "$file" .lean).correct' depends on axioms: [propext, Classical.choice, Quot.sound]" <<< "$output"
 done
 ```
+
+## 52 + 3 sandwich experiment
+
+Run from the same directory with the environment above. The archived check uses only Python. The Rust executable starts from the original support.
+
+```bash
+python3 code/check_sandwich.py
+cargo build --release --locked --manifest-path code/Cargo.toml --bin sandwich
+run=$(mktemp -d "$PWD/work/sandwich.XXXXXXXX")
+work/target/release/sandwich "$run/out"
+python3 code/emit_tensor_lean.py "$run/out/lift-7.bits" "$run/proofs" "$run/out/lift-7.json"
+file="$PWD/runs/20261220T1726Z-sandwich/results/Ring52OneShot55Orbit0007.lean"
+(cd "$FORMAL" && lake env lean "$file")
+```
+
+Expect one candidate triple, a verified orbit 7 with costs 1 + 1 + 1, and only the three axioms listed above. For the second check use Lean 4.36.0 with Mathlib fc4f59e577feb1a4956671bc04ac18aaaf8cd842.

@@ -24,12 +24,15 @@ fn publish(dir: PathBuf, name: &str, v: Value) {
 }
 impl Run {
     pub fn new() -> Self {
+        Self::with_definition(include_str!("definition.json"))
+    }
+    pub fn with_definition(template: &str) -> Self {
         let start = std::time::Instant::now();
         let id = format!("ring52-{}", uuid());
         let dir = PathBuf::from(std::env::var_os("MV_SPOOL").expect("set MV_SPOOL")).join(&id);
         fs::create_dir(&dir).unwrap();
         eprintln!("{}", dir.display());
-        let mut def: Value = serde_json::from_str(include_str!("definition.json")).unwrap();
+        let mut def: Value = serde_json::from_str(template).unwrap();
         def["experiment_id"] = json!(id);
         publish(dir.join("definitions"), "00000001", def);
         eprintln!("Definition {:?}", start.elapsed());
