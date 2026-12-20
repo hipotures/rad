@@ -11,7 +11,8 @@ use serde_json::json;
 use std::{collections::HashSet, env, fs, io::Write, path::Path, time::Instant};
 
 const BATCH_SIZE: u64 = 32;
-const CHECKPOINT_VERSION: u32 = 2;
+const CHECKPOINT_VERSION: u32 = 3;
+const DEFAULT_MAX_STALE_GENS: u64 = 4;
 
 #[derive(Serialize, Deserialize)]
 struct State {
@@ -26,9 +27,23 @@ struct State {
     dedup_cap: usize,
     dedup_committed_len: usize,
     #[serde(default)]
+    core_stage: CoreStage,
+    #[serde(default)]
+    stale_gens: u64,
+    #[serde(default)]
+    prev_global_unique: u64,
+    #[serde(default)]
+    new_unique_last_gen: u64,
+    #[serde(default)]
+    exhausted: bool,
+    #[serde(default)]
     core_elites: ElitePool<F2Model>,
     #[serde(default)]
     core_pending_elites: Vec<Elite<F2Model>>,
+    #[serde(default)]
+    core_z_elites: ElitePool<Model>,
+    #[serde(default)]
+    core_pending_z_elites: Vec<Elite<Model>>,
     #[serde(default)]
     one_shot_elites: ElitePool<Model>,
     #[serde(default)]
@@ -69,7 +84,10 @@ impl PendingHashes {
             return Self::new();
         }
         let bytes = fs::read(p).unwrap();
-        assert!(bytes.len() >= 8 && (bytes.len() - 8) % 8 == 0, "corrupt pending hashes file");
+        assert!(
+            bytes.len() >= 8 && (bytes.len() - 8) % 8 == 0,
+            "corrupt pending hashes file"
+        );
         let count = u64::from_le_bytes(bytes[0..8].try_into().unwrap()) as usize;
         assert_eq!(bytes.len(), 8 + count * 8, "pending hashes size mismatch");
         let mut list = Vec::with_capacity(count);
@@ -99,12 +117,7 @@ fn persist_all(dir: &Path, st: &State, dedup: &DedupSet, pending: &PendingHashes
     save_json(dir, "checkpoint.json", st);
 }
 
-fn merge_hash(
-    h: u64,
-    dedup: &DedupSet,
-    pending: &mut PendingHashes,
-    stats: &mut Stats,
-) {
+fn merge_hash(h: u64, dedup: &DedupSet, pending: &mut PendingHashes, stats: &mut Stats) {
     if dedup.contains(h) || !pending.set.insert(h) {
         stats.global_duplicates += 1;
     } else {
@@ -117,7 +130,7 @@ fn main() {
     let args: Vec<_> = env::args().skip(1).collect();
     if args.is_empty() || args[0] == "--help" {
         println!(
-            "frontier one-shot|core TARGET DIR [--threads N] [--seed N] [--walks N] [--seconds N]\nfrontier verify one-shot|core FILE\nTARGET 50..55 inclusive. Resume by repeating the command. Walk limit is cumulative, seconds per invocation. Default runs to first qualifying circuit at or below TARGET."
+            "frontier one-shot|core TARGET DIR [--threads N] [--seed N] [--walks N] [--seconds N] [--max-stale-gens N] [--start-stage 0..3]\nfrontier verify one-shot|core FILE\nTARGET 50..55 inclusive. Resume by repeating the command. In core mode, stagnation automatically escalates:\n  0=f2_flips -> 1=f2_plus_reduce -> 2=extra_f2_seeds -> 3=z_nonbinary."
         );
         return;
     }
@@ -144,6 +157,8 @@ fn main() {
     let dir = Path::new(&args[2]);
     let mut threads = std::thread::available_parallelism().unwrap().get();
     let (mut seed, mut limit, mut seconds) = (1u64, u64::MAX, u64::MAX);
+    let mut max_stale_gens = DEFAULT_MAX_STALE_GENS;
+    let mut start_stage = CoreStage::F2Flips;
     for pair in args[3..].chunks(2) {
         assert_eq!(pair.len(), 2, "missing option value");
         let n: u64 = pair[1].parse().unwrap();
@@ -155,6 +170,14 @@ fn main() {
             "--seed" => seed = n,
             "--walks" => limit = n,
             "--seconds" => seconds = n,
+            "--max-stale-gens" => {
+                assert!(n >= 1);
+                max_stale_gens = n;
+            }
+            "--start-stage" => {
+                assert!(n <= 3);
+                start_stage = CoreStage::from_id(n as u8);
+            }
             _ => panic!("unknown option"),
         }
     }
@@ -163,6 +186,11 @@ fn main() {
         .build_global()
         .unwrap();
     let seeds = starts(is_core);
+    let extra_seeds = if is_core {
+        extra_f2_seeds()
+    } else {
+        Vec::new()
+    };
     fs::create_dir_all(dir).unwrap();
     let lock = fs::File::open(dir).unwrap();
     lock.try_lock().expect("another writer");
@@ -199,8 +227,15 @@ fn main() {
             best_walk: None,
             dedup_cap: MAX_DEDUP,
             dedup_committed_len: 0,
+            core_stage: start_stage,
+            stale_gens: 0,
+            prev_global_unique: 0,
+            new_unique_last_gen: 0,
+            exhausted: false,
             core_elites: ElitePool::default(),
             core_pending_elites: Vec::new(),
+            core_z_elites: ElitePool::default(),
+            core_pending_z_elites: Vec::new(),
             one_shot_elites: ElitePool::default(),
             one_shot_pending_elites: Vec::new(),
         };
@@ -211,13 +246,17 @@ fn main() {
     assert!(base.check(is_core));
     save_json(dir, "baseline.json", &base);
     println!(
-        "{} baseline {} target {} threads {} walk_steps {} dedup_cap {}",
+        "{} baseline {} target {} threads {} walk_steps {} dedup_cap {} stage {}({}) max_stale_gens {} extra_seeds {}",
         st.mode,
         base.cost(),
         target,
         threads,
         WALK_STEPS,
-        st.dedup_cap
+        st.dedup_cap,
+        st.core_stage.id(),
+        st.core_stage.as_str(),
+        max_stale_gens,
+        extra_seeds.len()
     );
     let title = format!("Rank 23 {} <= {} seed {}", st.mode, target, seed);
     let run = telemetry::Run::with_definition(
@@ -231,6 +270,7 @@ fn main() {
     loop {
         let met = st.best.as_ref().is_some_and(|h| h.cost() <= target);
         let done = met
+            || st.exhausted
             || st.walks >= limit
             || start.elapsed().as_secs() >= seconds
             || dir.join("STOP").exists();
@@ -247,7 +287,7 @@ fn main() {
                 a.best_floor
             };
             let elites_count = if is_core {
-                st.core_elites.len()
+                st.core_elites.len() + st.core_z_elites.len()
             } else {
                 st.one_shot_elites.len()
             };
@@ -259,12 +299,20 @@ fn main() {
                 "duplicates": a.duplicates,
                 "global_unique": a.global_unique,
                 "global_duplicates": a.global_duplicates,
+                "new_unique_last_gen": st.new_unique_last_gen,
+                "stale_gens": st.stale_gens,
+                "core_stage": st.core_stage.id(),
+                "stage_transitions": a.stage_transitions,
                 "screened": a.screened,
                 "evaluated": a.evaluated,
                 "solved": a.solved,
                 "lifted_ok": a.lifted_ok,
                 "lifted_fail": a.lifted_fail,
                 "lifted_models": a.lifted_models,
+                "plus_attempts": a.plus_attempts,
+                "plus_reduced": a.plus_reduced,
+                "plus_escaped": a.plus_escaped,
+                "z_nonbin_evals": a.z_nonbin_evals,
                 "shear_proposed": a.shear_proposed,
                 "shear_accepted": a.shear_accepted,
                 "elites": elites_count,
@@ -281,7 +329,7 @@ fn main() {
                 .enumerate()
                 .map(|(i, n)| json!({"cost": i + 50, "count": n}))
                 .collect();
-            println!("{row} met={met}");
+            println!("{row} stage={} met={met} exhausted={}", st.core_stage.as_str(), st.exhausted);
             run.emit(
                 if done { "completed" } else { "running" },
                 json!({"progress": [row], "hist": hist}),
@@ -302,18 +350,32 @@ fn main() {
             .best
             .as_ref()
             .map_or(target, |h| target.min(h.cost().saturating_sub(1)));
+        let active_stage = st.core_stage;
 
         if is_core {
             let batch: Vec<_> = (st.walks..end)
                 .into_par_iter()
-                .map(|id| walk_core(id, seed, &seeds, &st.core_elites, &dedup, cap))
+                .map(|id| {
+                    walk_core_staged(
+                        active_stage,
+                        id,
+                        seed,
+                        &seeds,
+                        &extra_seeds,
+                        &st.core_elites,
+                        &st.core_z_elites,
+                        &dedup,
+                        cap,
+                    )
+                })
                 .collect();
             for out in batch {
                 st.stats.merge_local(&out.stats);
                 for h in out.new_hashes {
                     merge_hash(h, &dedup, &mut pending, &mut st.stats);
                 }
-                st.core_pending_elites.extend(out.elites);
+                st.core_pending_elites.extend(out.f2_elites);
+                st.core_pending_z_elites.extend(out.z_elites);
                 if let Some(h) = out.best
                     && st.best.as_ref().is_none_or(|old| h.cost() < old.cost())
                 {
@@ -331,9 +393,18 @@ fn main() {
                     for e in st.core_pending_elites.drain(..) {
                         st.core_elites.insert(e);
                     }
+                    for e in st.core_pending_z_elites.drain(..) {
+                        st.core_z_elites.insert(e);
+                    }
                     st.dedup_committed_len = dedup.len();
+                    on_generation_end(
+                        true,
+                        dedup.len(),
+                        max_stale_gens,
+                        &mut st,
+                    );
                 }
-                if st.best.as_ref().is_some_and(|h| h.cost() <= target) {
+                if st.best.as_ref().is_some_and(|h| h.cost() <= target) || st.exhausted {
                     break;
                 }
             }
@@ -366,6 +437,12 @@ fn main() {
                         st.one_shot_elites.insert(e);
                     }
                     st.dedup_committed_len = dedup.len();
+                    on_generation_end(
+                        false,
+                        dedup.len(),
+                        max_stale_gens,
+                        &mut st,
+                    );
                 }
                 if st.best.as_ref().is_some_and(|h| h.cost() <= target) {
                     break;
@@ -373,10 +450,52 @@ fn main() {
             }
         }
 
-        if checkpoint.elapsed().as_secs() >= 10 || old_best != st.best_walk {
+        if checkpoint.elapsed().as_secs() >= 10 || old_best != st.best_walk || st.exhausted {
             st.dedup_committed_len = dedup.len();
             persist_all(dir, &st, &dedup, &pending);
             checkpoint = Instant::now();
+        }
+    }
+}
+
+fn on_generation_end(is_core: bool, dedup_len: usize, max_stale_gens: u64, st: &mut State) {
+    let delta = st.stats.global_unique.saturating_sub(st.prev_global_unique);
+    st.new_unique_last_gen = delta;
+    st.prev_global_unique = st.stats.global_unique;
+    if delta == 0 {
+        st.stale_gens += 1;
+    } else {
+        st.stale_gens = 0;
+    }
+    if is_core && dedup_len < st.dedup_cap && st.stale_gens >= max_stale_gens {
+        if let Some(next_stage) = st.core_stage.next() {
+            println!(
+                "STAGNATION detected at walk {} (stage {}({}) -> {}({}), stale_gens={}, dedup={}/{}, global_unique={})",
+                st.walks,
+                st.core_stage.id(),
+                st.core_stage.as_str(),
+                next_stage.id(),
+                next_stage.as_str(),
+                st.stale_gens,
+                dedup_len,
+                st.dedup_cap,
+                st.stats.global_unique
+            );
+            st.core_stage = next_stage;
+            st.stale_gens = 0;
+            st.stats.stage_transitions += 1;
+        } else {
+            println!(
+                "EXHAUSTED all core escalation stages at walk {} (final stage {}({}), stale_gens={}, dedup={}/{}, global_unique={})",
+                st.walks,
+                st.core_stage.id(),
+                st.core_stage.as_str(),
+                st.stale_gens,
+                dedup_len,
+                st.dedup_cap,
+                st.stats.global_unique
+            );
+            st.exhausted = true;
         }
     }
 }

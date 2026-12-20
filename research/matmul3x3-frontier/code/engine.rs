@@ -74,10 +74,11 @@ pub fn key_z(m: &Model) -> [[Row; 3]; 23] {
     terms
 }
 
-/// Deterministic FNV-1a + finalizer hash of a canonical signed decomposition.
+/// Domain-separated deterministic FNV-1a + finalizer hash of a canonical signed decomposition.
 pub fn hash_z(m: &Model) -> u64 {
     let k = key_z(m);
-    let mut h = 0xcbf29ce484222325u64;
+    let mut h = 0xcbf29ce484222325u64 ^ b'Z' as u64;
+    h = h.wrapping_mul(0x100000001b3);
     for term in &k {
         for leg in term {
             for &v in leg {
@@ -110,10 +111,11 @@ pub fn key_f2(m: &F2Model) -> [[u16; 3]; 23] {
     terms
 }
 
-/// Deterministic FNV-1a + finalizer hash of a canonical F_2 decomposition.
+/// Domain-separated deterministic FNV-1a + finalizer hash of a canonical F_2 decomposition.
 pub fn hash_f2(m: &F2Model) -> u64 {
     let k = key_f2(m);
-    let mut h = 0xcbf29ce484222325u64;
+    let mut h = 0xcbf29ce484222325u64 ^ b'F' as u64;
+    h = h.wrapping_mul(0x100000001b3);
     for term in &k {
         for &w in term {
             h ^= w as u64;
@@ -121,6 +123,69 @@ pub fn hash_f2(m: &F2Model) -> u64 {
         }
     }
     mix64(h)
+}
+
+/// Exact F_2 verification of all 729 equations for a rank-r binary decomposition.
+pub fn valid_dyn_f2(m: &[Vec<u16>; 3]) -> bool {
+    let r = m[0].len();
+    if m[1].len() != r || m[2].len() != r {
+        return false;
+    }
+    for a in 0..9 {
+        for b in 0..9 {
+            for c in 0..9 {
+                let mut parity = 0u32;
+                for t in 0..r {
+                    parity ^= ((m[0][t] >> a) & (m[1][t] >> b) & (m[2][t] >> c) & 1) as u32;
+                }
+                let rhs = u32::from(a % 3 == b / 3 && c == 3 * (a / 3) + b % 3);
+                if parity != rhs {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+pub fn valid_f2(m: &F2Model) -> bool {
+    let dyn_m = [m[0].to_vec(), m[1].to_vec(), m[2].to_vec()];
+    valid_dyn_f2(&dyn_m)
+}
+
+/// Parse and verify additional rank-23 F_2 T_{3,3,3} seeds from `fixtures/extra_f2_seeds.txt`.
+pub fn extra_f2_seeds() -> Vec<F2Model> {
+    let text = include_str!("../fixtures/extra_f2_seeds.txt");
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let bits = line
+            .split_whitespace()
+            .nth(1)
+            .expect("expected '<label> <621-bits>'");
+        let bytes = bits.as_bytes();
+        assert_eq!(bytes.len(), 621, "expected 621 binary digits in extra seed");
+        let mut model = [[0u16; 23]; 3];
+        for l in 0..3 {
+            for t in 0..23 {
+                let mut w = 0u16;
+                for k in 0..9 {
+                    let b = bytes[207 * l + 9 * t + k];
+                    assert!(matches!(b, b'0' | b'1'), "invalid bit digit");
+                    if b == b'1' {
+                        w |= 1u16 << k;
+                    }
+                }
+                model[l][t] = w;
+            }
+        }
+        assert!(valid_f2(&model), "extra F_2 seed failed tensor verification");
+        out.push(model);
+    }
+    out
 }
 
 #[inline]
@@ -603,6 +668,200 @@ pub fn flip_f2(m: &F2Model, r: &mut Random) -> Option<F2Model> {
     Some(out)
 }
 
+type DynF2 = [Vec<u16>; 3];
+
+/// Kauers-Moosbauer `plus` move over F_2 (rank r -> r + 1).
+/// Replaces a_i*b_i*c_i + a_j*b_j*c_j with
+/// a_i*b_i*(c_i+c_j) + (a_i+a_j)*b_j*c_j + a_i*(b_i+b_j)*c_j.
+pub fn plus_f2(m: &DynF2, r: &mut Random) -> Option<DynF2> {
+    let n = m[0].len();
+    if n < 2 {
+        return None;
+    }
+    let i = r.pick(n);
+    let j = (i + 1 + r.pick(n - 1)) % n;
+    let p0 = r.pick(3);
+    let p1 = (p0 + 1 + r.pick(2)) % 3;
+    let p2 = 3 - p0 - p1;
+    if m[p0][i] == m[p0][j] || m[p1][i] == m[p1][j] || m[p2][i] == m[p2][j] {
+        return None;
+    }
+    let mut out = m.clone();
+    let (ai, aj) = (out[p0][i], out[p0][j]);
+    let (bi, bj) = (out[p1][i], out[p1][j]);
+    let (ci, cj) = (out[p2][i], out[p2][j]);
+    out[p0][i] = ai;
+    out[p1][i] = bi;
+    out[p2][i] = ci ^ cj;
+    out[p0][j] = ai ^ aj;
+    out[p1][j] = bj;
+    out[p2][j] = cj;
+    out[p0].push(ai);
+    out[p1].push(bi ^ bj);
+    out[p2].push(cj);
+    Some(out)
+}
+
+fn flip_dyn_f2(m: &mut DynF2, r: &mut Random) -> bool {
+    let n = m[0].len();
+    let mut pairs = Vec::new();
+    for l in 0..3 {
+        for i in 0..n {
+            for j in 0..i {
+                if m[l][i] == m[l][j] {
+                    pairs.push((l, i, j));
+                }
+            }
+        }
+    }
+    if pairs.is_empty() {
+        return false;
+    }
+    let (l, mut i, mut j) = pairs[r.pick(pairs.len())];
+    if r.pick(2) == 0 {
+        std::mem::swap(&mut i, &mut j);
+    }
+    let (a, b) = ((l + 1) % 3, (l + 2) % 3);
+    let na = m[a][i] ^ m[a][j];
+    let nb = m[b][j] ^ m[b][i];
+    if na == 0 || nb == 0 {
+        return false;
+    }
+    m[a][i] = na;
+    m[b][j] = nb;
+    true
+}
+
+/// Merge any pair of terms sharing at least two legs over F_2 until no reduction applies.
+pub fn reduce_f2(m: &mut DynF2) {
+    loop {
+        let n = m[0].len();
+        let mut merged = false;
+        'outer: for i in 0..n {
+            for j in 0..i {
+                let mut eq = 0usize;
+                let mut diff = 0usize;
+                for l in 0..3 {
+                    if m[l][i] == m[l][j] {
+                        eq += 1;
+                    } else {
+                        diff = l;
+                    }
+                }
+                if eq >= 2 {
+                    if eq == 3 {
+                        for leg in m.iter_mut() {
+                            leg.swap_remove(i);
+                            leg.swap_remove(j);
+                        }
+                    } else {
+                        let nv = m[diff][i] ^ m[diff][j];
+                        if nv == 0 {
+                            for leg in m.iter_mut() {
+                                leg.swap_remove(i);
+                                leg.swap_remove(j);
+                            }
+                        } else {
+                            m[diff][j] = nv;
+                            for leg in m.iter_mut() {
+                                leg.swap_remove(i);
+                            }
+                        }
+                    }
+                    merged = true;
+                    break 'outer;
+                }
+            }
+        }
+        if !merged {
+            break;
+        }
+    }
+}
+
+/// Perform a `plus` jump (23 -> 24), apply warmup flips at rank 24, and reduce back to rank <= 23.
+pub fn plus_jump_f2(m: &F2Model, r: &mut Random) -> Option<F2Model> {
+    let start: DynF2 = [m[0].to_vec(), m[1].to_vec(), m[2].to_vec()];
+    let mut cur = plus_f2(&start, r)?;
+    for _ in 0..32 {
+        flip_dyn_f2(&mut cur, r);
+    }
+    reduce_f2(&mut cur);
+    for _ in 0..96 {
+        if cur[0].len() <= 23 {
+            break;
+        }
+        flip_dyn_f2(&mut cur, r);
+        reduce_f2(&mut cur);
+    }
+    if cur[0].len() < 23 {
+        eprintln!(
+            "ALERT: F_2 plus+reduce dropped rank below 23 (rank={})!",
+            cur[0].len()
+        );
+        return None;
+    }
+    if cur[0].len() == 23 {
+        let [c0, c1, c2] = cur;
+        let out: F2Model = [
+            c0.try_into().unwrap(),
+            c1.try_into().unwrap(),
+            c2.try_into().unwrap(),
+        ];
+        Some(out)
+    } else {
+        None
+    }
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq, Eq, Default)]
+pub enum CoreStage {
+    #[default]
+    F2Flips,
+    F2PlusReduce,
+    ExtraF2Seeds,
+    ZNonBinary,
+}
+
+impl CoreStage {
+    pub fn from_id(id: u8) -> Self {
+        match id {
+            0 => Self::F2Flips,
+            1 => Self::F2PlusReduce,
+            2 => Self::ExtraF2Seeds,
+            3 => Self::ZNonBinary,
+            _ => panic!("invalid core stage id {id} (expected 0..=3)"),
+        }
+    }
+
+    pub fn id(self) -> u8 {
+        match self {
+            Self::F2Flips => 0,
+            Self::F2PlusReduce => 1,
+            Self::ExtraF2Seeds => 2,
+            Self::ZNonBinary => 3,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::F2Flips => "f2_flips",
+            Self::F2PlusReduce => "f2_plus_reduce",
+            Self::ExtraF2Seeds => "extra_f2_seeds",
+            Self::ZNonBinary => "z_nonbinary",
+        }
+    }
+
+    pub fn next(self) -> Option<Self> {
+        match self {
+            Self::F2Flips => Some(Self::F2PlusReduce),
+            Self::F2PlusReduce => Some(Self::ExtraF2Seeds),
+            Self::ExtraF2Seeds => Some(Self::ZNonBinary),
+            Self::ZNonBinary => None,
+        }
+    }
+}
+
 #[derive(Default, Clone, Serialize, Deserialize, Debug, PartialEq)]
 pub struct Stats {
     pub proposed: u64,
@@ -618,6 +877,16 @@ pub struct Stats {
     pub lifted_models: u64,
     pub shear_proposed: u64,
     pub shear_accepted: u64,
+    #[serde(default)]
+    pub plus_attempts: u64,
+    #[serde(default)]
+    pub plus_reduced: u64,
+    #[serde(default)]
+    pub plus_escaped: u64,
+    #[serde(default)]
+    pub z_nonbin_evals: u64,
+    #[serde(default)]
+    pub stage_transitions: u64,
     pub best_f2_d: Option<usize>,
     pub best_z_d: Option<usize>,
     pub best_floor: Option<usize>,
@@ -637,6 +906,10 @@ impl Stats {
         self.lifted_models += other.lifted_models;
         self.shear_proposed += other.shear_proposed;
         self.shear_accepted += other.shear_accepted;
+        self.plus_attempts += other.plus_attempts;
+        self.plus_reduced += other.plus_reduced;
+        self.plus_escaped += other.plus_escaped;
+        self.z_nonbin_evals += other.z_nonbin_evals;
         update_min(&mut self.best_f2_d, other.best_f2_d);
         update_min(&mut self.best_z_d, other.best_z_d);
         update_min(&mut self.best_floor, other.best_floor);
@@ -690,26 +963,51 @@ pub struct WalkOut<T> {
     pub elites: Vec<Elite<T>>,
 }
 
-/// Core-mode walk on the denser F_2 flip graph. Only globally novel states meeting
-/// the basis-independent lower bound `d_A + d_B + d_C - 13 <= cap` are lifted via
-/// `ring51/lift.rs` and passed to the deterministic unimodular target-basis solver.
-pub fn walk_core(
+pub struct CoreWalkOut {
+    pub stats: Stats,
+    pub best: Option<Hit>,
+    pub new_hashes: Vec<u64>,
+    pub f2_elites: Vec<Elite<F2Model>>,
+    pub z_elites: Vec<Elite<Model>>,
+}
+
+/// Core-mode staged walk:
+/// - `F2Flips`: pure F_2 flips from the original seeds / elite pool.
+/// - `F2PlusReduce`: F_2 flips plus Kauers-Moosbauer `plus`/`reduce` jumps (23 -> 24 -> 23).
+/// - `ExtraF2Seeds`: explores additional verified rank-23 F_2 seed components with `plus`/`reduce`.
+/// - `ZNonBinary`: non-binary signed Z flips in [-2, 2] (and occasional de Groote shears)
+///   solved directly with `solve_core`, escaping F_2 orbits via +/-2 coefficients.
+pub fn walk_core_staged(
+    stage: CoreStage,
     id: u64,
     seed: u64,
     seeds: &[Start],
-    elites: &ElitePool<F2Model>,
+    extra_seeds: &[F2Model],
+    f2_elites: &ElitePool<F2Model>,
+    z_elites: &ElitePool<Model>,
     global_dedup: &DedupSet,
     cap: usize,
-) -> WalkOut<F2Model> {
+) -> CoreWalkOut {
+    if stage == CoreStage::ZNonBinary {
+        return walk_core_z_nonbinary(id, seed, seeds, z_elites, global_dedup, cap);
+    }
+
     let mut rng = Random::new(seed.wrapping_add(id.wrapping_mul(0xd1342543de82ef95)));
-    let mut m = if !elites.is_empty() && rng.pick(4) != 0 {
-        elites.entries[rng.pick(elites.len())].state
-    } else {
-        to_f2(&seeds[id as usize % seeds.len()].model)
+    let mut m = match stage {
+        CoreStage::ExtraF2Seeds if !extra_seeds.is_empty() && rng.pick(2) == 0 => {
+            extra_seeds[id as usize % extra_seeds.len()]
+        }
+        CoreStage::ExtraF2Seeds if !f2_elites.is_empty() => {
+            f2_elites.entries[rng.pick(f2_elites.len())].state
+        }
+        CoreStage::ExtraF2Seeds if !extra_seeds.is_empty() => {
+            extra_seeds[id as usize % extra_seeds.len()]
+        }
+        _ if !f2_elites.is_empty() && rng.pick(4) != 0 => {
+            f2_elites.entries[rng.pick(f2_elites.len())].state
+        }
+        _ => to_f2(&seeds[id as usize % seeds.len()].model),
     };
-    let mut cur_d = sum_d_f2(&m);
-    let mut walk_best_d = cur_d;
-    let mut stagnant = 0usize;
 
     let mut stats = Stats::default();
     let mut best: Option<Hit> = None;
@@ -717,7 +1015,24 @@ pub fn walk_core(
     let mut new_hashes = Vec::new();
     let mut local_elites = Vec::new();
 
-    // Evaluate starting state once if globally unseen.
+    // In stages 1 and 2, try an initial plus+reduce jump (always for rigid states with 0 flips).
+    let use_plus = matches!(stage, CoreStage::F2PlusReduce | CoreStage::ExtraF2Seeds);
+    if use_plus {
+        stats.plus_attempts += 1;
+        if let Some(jumped) = plus_jump_f2(&m, &mut rng) {
+            stats.plus_reduced += 1;
+            let jh = hash_f2(&jumped);
+            if !global_dedup.contains(jh) {
+                stats.plus_escaped += 1;
+            }
+            m = jumped;
+        }
+    }
+
+    let mut cur_d = sum_d_f2(&m);
+    let mut walk_best_d = cur_d;
+    let mut stagnant = 0usize;
+
     let start_h = hash_f2(&m);
     local_seen.insert(start_h);
     stats.best_f2_d = Some(cur_d);
@@ -739,14 +1054,46 @@ pub fn walk_core(
         }
     }
 
-    for _ in 0..WALK_STEPS {
+    for step in 0..WALK_STEPS {
         if best.as_ref().is_some_and(|h| h.cost() <= cap) {
             break;
         }
         stats.proposed += 1;
-        let Some(next) = flip_f2(&m, &mut rng) else {
+
+        let next = if use_plus && ((step > 0 && step % 128 == 0) || stagnant >= 64) {
+            stats.plus_attempts += 1;
+            if let Some(jumped) = plus_jump_f2(&m, &mut rng) {
+                stats.plus_reduced += 1;
+                let jh = hash_f2(&jumped);
+                if !local_seen.contains(&jh) && !global_dedup.contains(jh) {
+                    stats.plus_escaped += 1;
+                }
+                stagnant = 0;
+                jumped
+            } else {
+                let Some(n) = flip_f2(&m, &mut rng) else {
+                    continue;
+                };
+                n
+            }
+        } else if let Some(n) = flip_f2(&m, &mut rng) {
+            n
+        } else if use_plus {
+            // Rigid vertex (e.g., Laderman 1976 has 0 pure flips): escape via plus+reduce.
+            stats.plus_attempts += 1;
+            let Some(jumped) = plus_jump_f2(&m, &mut rng) else {
+                continue;
+            };
+            stats.plus_reduced += 1;
+            let jh = hash_f2(&jumped);
+            if !local_seen.contains(&jh) && !global_dedup.contains(jh) {
+                stats.plus_escaped += 1;
+            }
+            jumped
+        } else {
             break;
         };
+
         let nd = sum_d_f2(&next);
         let h = hash_f2(&next);
         let is_local_new = local_seen.insert(h);
@@ -770,6 +1117,131 @@ pub fn walk_core(
                 stats.screened += 1;
             }
         }
+        let accept = nd <= cur_d
+            || accept_uphill(nd - cur_d, stagnant, &mut rng)
+            || (use_plus && step % 128 == 0);
+        if accept {
+            m = next;
+            cur_d = nd;
+            stats.accepted += 1;
+            if cur_d < walk_best_d {
+                walk_best_d = cur_d;
+                stagnant = 0;
+            } else {
+                stagnant += 1;
+            }
+        } else {
+            stagnant += 1;
+        }
+    }
+
+    CoreWalkOut {
+        stats,
+        best,
+        new_hashes,
+        f2_elites: local_elites,
+        z_elites: Vec::new(),
+    }
+}
+
+/// Stage 3 escape walk over signed Z decompositions in [-2, 2], preserving +/-2 entries
+/// that vanish mod 2 in F_2. Evaluates directly via `solve_core` with basis-independent bound.
+fn walk_core_z_nonbinary(
+    id: u64,
+    seed: u64,
+    seeds: &[Start],
+    z_elites: &ElitePool<Model>,
+    global_dedup: &DedupSet,
+    cap: usize,
+) -> CoreWalkOut {
+    let mut rng = Random::new(seed.wrapping_add(id.wrapping_mul(0xd1342543de82ef95)));
+    let mut m = if !z_elites.is_empty() && rng.pick(4) != 0 {
+        z_elites.entries[rng.pick(z_elites.len())].state
+    } else {
+        seeds[id as usize % seeds.len()].model
+    };
+    let mut cur_d = sum_d_z(&m);
+    let mut walk_best_d = cur_d;
+    let mut stagnant = 0usize;
+
+    let mut stats = Stats::default();
+    let mut best: Option<Hit> = None;
+    let mut local_seen = HashSet::new();
+    let mut new_hashes = Vec::new();
+    let mut local_z_elites = Vec::new();
+
+    let start_h = hash_z(&m);
+    local_seen.insert(start_h);
+    stats.best_z_d = Some(cur_d);
+    if !global_dedup.contains(start_h) {
+        new_hashes.push(start_h);
+        push_local_elite(
+            &mut local_z_elites,
+            Elite {
+                score: cur_d,
+                profile: leg_counts_z(&m),
+                hash: start_h,
+                state: m,
+            },
+        );
+        if cur_d.saturating_sub(13) <= cap {
+            stats.evaluated += 1;
+            stats.z_nonbin_evals += 1;
+            if let Some(hit) = core_solve::solve_core(&m, cap) {
+                assert!(hit.check(true));
+                stats.solved += 1;
+                stats.hist[hit.cost().saturating_sub(50).min(6)] += 1;
+                best = Some(hit);
+            }
+        } else {
+            stats.screened += 1;
+        }
+    }
+
+    for _ in 0..WALK_STEPS {
+        if best.as_ref().is_some_and(|h| h.cost() <= cap) {
+            break;
+        }
+        stats.proposed += 1;
+        let Some(next) = flip_z(&m, &mut rng) else {
+            stagnant += 1;
+            continue;
+        };
+        let nd = sum_d_z(&next);
+        let h = hash_z(&next);
+        let is_local_new = local_seen.insert(h);
+        if !is_local_new {
+            stats.duplicates += 1;
+        } else if !global_dedup.contains(h) {
+            new_hashes.push(h);
+            update_min(&mut stats.best_z_d, Some(nd));
+            push_local_elite(
+                &mut local_z_elites,
+                Elite {
+                    score: nd,
+                    profile: leg_counts_z(&next),
+                    hash: h,
+                    state: next,
+                },
+            );
+            if nd.saturating_sub(13) <= cap {
+                stats.evaluated += 1;
+                stats.z_nonbin_evals += 1;
+                if let Some(hit) = core_solve::solve_core(&next, cap) {
+                    assert!(hit.check(true));
+                    stats.solved += 1;
+                    stats.hist[hit.cost().saturating_sub(50).min(6)] += 1;
+                    if best
+                        .as_ref()
+                        .is_none_or(|old: &Hit| hit.cost() < old.cost())
+                    {
+                        best = Some(hit);
+                    }
+                }
+            } else {
+                stats.screened += 1;
+            }
+        }
         let accept = nd <= cur_d || accept_uphill(nd - cur_d, stagnant, &mut rng);
         if accept {
             m = next;
@@ -786,11 +1258,42 @@ pub fn walk_core(
         }
     }
 
-    WalkOut {
+    CoreWalkOut {
         stats,
         best,
         new_hashes,
-        elites: local_elites,
+        f2_elites: Vec::new(),
+        z_elites: local_z_elites,
+    }
+}
+
+/// Convenience Stage-0 core walk wrapper.
+#[cfg(test)]
+pub fn walk_core(
+    id: u64,
+    seed: u64,
+    seeds: &[Start],
+    elites: &ElitePool<F2Model>,
+    global_dedup: &DedupSet,
+    cap: usize,
+) -> WalkOut<F2Model> {
+    let empty_z = ElitePool::default();
+    let out = walk_core_staged(
+        CoreStage::F2Flips,
+        id,
+        seed,
+        seeds,
+        &[],
+        elites,
+        &empty_z,
+        global_dedup,
+        cap,
+    );
+    WalkOut {
+        stats: out.stats,
+        best: out.best,
+        new_hashes: out.new_hashes,
+        elites: out.f2_elites,
     }
 }
 
@@ -1119,6 +1622,62 @@ mod tests {
             let lifted = core_solve::lift_f2(&f2).unwrap();
             assert!(!lifted.is_empty());
             assert!(lifted.iter().all(super::super::lift::valid));
+        }
+    }
+
+    #[test]
+    fn extra_seeds_and_plus_reduce_preserve_f2_tensor() {
+        let extras = extra_f2_seeds();
+        assert!(extras.len() >= 2);
+        for ex in &extras {
+            assert!(valid_f2(ex));
+        }
+        let seeds = starts(true);
+        let flat = to_f2(&seeds[0].model);
+        let mut r = Random::new(99);
+        let mut jumped = 0;
+        for _ in 0..20 {
+            let dyn_m = [flat[0].to_vec(), flat[1].to_vec(), flat[2].to_vec()];
+            if let Some(p) = plus_f2(&dyn_m, &mut r) {
+                assert_eq!(p[0].len(), 24);
+                assert!(valid_dyn_f2(&p));
+                let mut red = p;
+                reduce_f2(&mut red);
+                assert!(valid_dyn_f2(&red));
+            }
+            if let Some(j) = plus_jump_f2(&flat, &mut r) {
+                assert!(valid_f2(&j));
+                jumped += 1;
+            }
+        }
+        assert!(jumped > 0);
+        // Sequential escalation order.
+        assert_eq!(CoreStage::F2Flips.next(), Some(CoreStage::F2PlusReduce));
+        assert_eq!(CoreStage::F2PlusReduce.next(), Some(CoreStage::ExtraF2Seeds));
+        assert_eq!(CoreStage::ExtraF2Seeds.next(), Some(CoreStage::ZNonBinary));
+        assert_eq!(CoreStage::ZNonBinary.next(), None);
+        // Domain-separated hashes.
+        assert_ne!(hash_z(&seeds[0].model), hash_f2(&flat));
+    }
+
+    #[test]
+    fn staged_core_walks_are_deterministic() {
+        let seeds = starts(true);
+        let extras = extra_f2_seeds();
+        let f2_pool = ElitePool::<F2Model>::default();
+        let z_pool = ElitePool::<Model>::default();
+        let dedup = DedupSet::new(4096);
+        // Check Stage 1, 2, 3 determinism without running a long cap=50 sweep.
+        for stage in [
+            CoreStage::F2PlusReduce,
+            CoreStage::ExtraF2Seeds,
+            CoreStage::ZNonBinary,
+        ] {
+            let a = walk_core_staged(stage, 1, 13, &seeds, &extras, &f2_pool, &z_pool, &dedup, 46);
+            let b = walk_core_staged(stage, 1, 13, &seeds, &extras, &f2_pool, &z_pool, &dedup, 46);
+            assert_eq!(a.stats, b.stats);
+            assert_eq!(a.new_hashes, b.new_hashes);
+            assert_eq!(a.best, b.best);
         }
     }
 }

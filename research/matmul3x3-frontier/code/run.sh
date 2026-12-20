@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 mode=${1:-}
 target=${2:-}
 if [[ ! $mode =~ ^(one-shot|core)$ || ! $target =~ ^5[0-5]$ ]]; then
-    echo "Usage: bash code/run.sh one-shot|core 50..55 [--seed N] [--threads N] [--seconds N] [--walks N]" >&2
+    echo "Usage: bash code/run.sh one-shot|core 50..55 [--seed N] [--threads N] [--seconds N] [--walks N] [--max-stale-gens N] [--start-stage 0..3]" >&2
     exit 2
 fi
 shift 2
@@ -15,7 +15,7 @@ while (($#)); do
     [[ ${2:-} =~ ^[0-9]+$ ]] || { echo "Expected numeric value for $1" >&2; exit 2; }
     case "$1" in
         --seed) seed=$2 ;;
-        --threads|--seconds|--walks) ;;
+        --threads|--seconds|--walks|--max-stale-gens|--start-stage) ;;
         *) echo "Unknown option $1" >&2; exit 2 ;;
     esac
     shift 2

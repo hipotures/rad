@@ -65,6 +65,70 @@
           "nullable": false
         },
         {
+          "id": "new_unique_last_gen",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": null,
+          "nullable": false
+        },
+        {
+          "id": "stale_gens",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": null,
+          "nullable": false
+        },
+        {
+          "id": "core_stage",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": 3,
+          "nullable": false
+        },
+        {
+          "id": "stage_transitions",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": null,
+          "nullable": false
+        },
+        {
+          "id": "plus_attempts",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": null,
+          "nullable": false
+        },
+        {
+          "id": "plus_reduced",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": null,
+          "nullable": false
+        },
+        {
+          "id": "plus_escaped",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": null,
+          "nullable": false
+        },
+        {
+          "id": "z_nonbin_evals",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": null,
+          "nullable": false
+        },
+        {
           "id": "screened",
           "type": "integer",
           "domain": "discrete",
@@ -411,6 +475,55 @@
       }
     },
     {
+      "id": "escalation",
+      "title": "Stagnation and escalation stage (0=F2, 1=plus, 2=extra, 3=Z)",
+      "kind": "chart",
+      "datasets": [
+        "progress"
+      ],
+      "option": {
+        "legend": {},
+        "xAxis": {
+          "type": "value",
+          "name": "walks"
+        },
+        "yAxis": {
+          "type": "value",
+          "scale": true,
+          "minInterval": 1
+        },
+        "series": [
+          {
+            "name": "core_stage",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "walks",
+              "y": "core_stage"
+            }
+          },
+          {
+            "name": "stale_gens",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "walks",
+              "y": "stale_gens"
+            }
+          },
+          {
+            "name": "plus_escaped",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "walks",
+              "y": "plus_escaped"
+            }
+          }
+        ]
+      }
+    },
+    {
       "id": "distribution",
       "title": "Solved circuits by additions (50 includes lower costs)",
       "kind": "chart",
@@ -455,6 +568,7 @@
             "speed",
             "moves",
             "checks",
+            "escalation",
             "distribution"
           ]
         }
