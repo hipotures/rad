@@ -60,8 +60,8 @@ mod structcheck;
 struct Harvester {
     shared: Arc<(Mutex<HarvestQueue>, std::sync::Condvar)>,
     workers: Vec<std::thread::JoinHandle<()>>,
-    stats: Arc<Mutex<[u64; 7]>>, // submitted, skipped, tested, general_mod4, ternary_mod4, lifted, dropped
-    tested_by_rank: Arc<Mutex<std::collections::BTreeMap<usize, [u64; 4]>>>, // tested, gen4, tern4, lifted
+    stats: Arc<Mutex<[u64; 8]>>, // submitted, skipped, tested, general_mod4, ternary_mod4, lifted_zt, dropped, lifted_any
+    tested_by_rank: Arc<Mutex<std::collections::BTreeMap<usize, [u64; 5]>>>, // tested, gen4, tern4, lifted_zt, lifted_any
     best_lifted: Arc<Mutex<Option<(usize, u64)>>>, // (min_rank, min_max_den)
 }
 
@@ -103,8 +103,8 @@ impl Harvester {
             std::fs::OpenOptions::new().create(true).append(true).open(dir.join("lift.jsonl")).unwrap_or_else(|e| die(e.to_string())),
         ));
         let shared = Arc::new((Mutex::new(HarvestQueue::default()), std::sync::Condvar::new()));
-        let stats = Arc::new(Mutex::new([0u64; 7]));
-        let tested_by_rank = Arc::new(Mutex::new(std::collections::BTreeMap::<usize, [u64; 4]>::new()));
+        let stats = Arc::new(Mutex::new([0u64; 8]));
+        let tested_by_rank = Arc::new(Mutex::new(std::collections::BTreeMap::<usize, [u64; 5]>::new()));
         let best_lifted = Arc::new(Mutex::new(None::<(usize, u64)>));
         // Per-(format, rank) quadratic step-2 rescue tracker: (tried, lifted).
         let quad_state = Arc::new(Mutex::new(std::collections::HashMap::<(Format, usize), (usize, usize)>::new()));
@@ -247,12 +247,14 @@ impl Harvester {
                             st[3] += any_mod9 as u64;
                             st[4] += r.exact_zt as u64;
                             st[5] += r.rational.is_some() as u64;
+                            st[7] += r.rational.is_some() as u64;
                             let mut br = by_rank.lock().unwrap();
-                            let e = br.entry(s.rank()).or_insert([0u64; 4]);
+                            let e = br.entry(s.rank()).or_insert([0u64; 5]);
                             e[0] += 1;
                             e[1] += any_mod9 as u64;
                             e[2] += r.exact_zt as u64;
                             e[3] += r.rational.is_some() as u64;
+                            e[4] += r.rational.is_some() as u64;
                             continue;
                         }
                         for &(tgt_fmt, max_r) in targets.iter() {
@@ -399,17 +401,20 @@ impl Harvester {
                                 use std::io::Write;
                                 log.lock().unwrap().write_all(line.as_bytes()).unwrap_or_else(|e| die(e.to_string()));
                             }
+                            let lifted_any = r.lifted.is_some() || hensel_den.is_some();
                             let mut st = stats.lock().unwrap();
                             st[2] += 1;
                             st[3] += gen4 as u64;
                             st[4] += r.mod4_consistent as u64;
                             st[5] += r.lifted.is_some() as u64;
+                            st[7] += lifted_any as u64;
                             let mut br = by_rank.lock().unwrap();
-                            let e = br.entry(s2.rank()).or_insert([0u64; 4]);
+                            let e = br.entry(s2.rank()).or_insert([0u64; 5]);
                             e[0] += 1;
                             e[1] += gen4 as u64;
                             e[2] += r.mod4_consistent as u64;
                             e[3] += r.lifted.is_some() as u64;
+                            e[4] += lifted_any as u64;
                         }
                     }
                 })
@@ -427,7 +432,7 @@ impl Harvester {
         }
     }
 
-    fn snapshot(&self) -> ([u64; 7], Option<(usize, u64)>, Vec<(usize, [u64; 4])>) {
+    fn snapshot(&self) -> ([u64; 8], Option<(usize, u64)>, Vec<(usize, [u64; 5])>) {
         let st = *self.stats.lock().unwrap();
         let bl = *self.best_lifted.lock().unwrap();
         let buckets = mv::snapshot_buckets(&self.tested_by_rank.lock().unwrap());
@@ -456,7 +461,7 @@ impl Harvester {
     }
 
     /// Stops: queued schemes of rank <= `keep_rank` are still tested, the rest are dropped (counted).
-    fn finish(mut self, keep_rank: usize, drain: usize) -> (String, [u64; 7], Option<(usize, u64)>, Vec<(usize, [u64; 4])>) {
+    fn finish(mut self, keep_rank: usize, drain: usize) -> (String, [u64; 8], Option<(usize, u64)>, Vec<(usize, [u64; 5])>) {
         {
             let (m, cv) = &*self.shared;
             let mut q = m.lock().unwrap();
@@ -567,6 +572,8 @@ struct Opts {
     #[cfg(feature = "gpu")]
     mv_title: Option<String>,
     #[cfg(feature = "gpu")]
+    mv_ref_zt: Option<usize>,
+    #[cfg(feature = "gpu")]
     no_mv: bool,
 }
 
@@ -615,6 +622,8 @@ fn parse_opts(args: &[String]) -> Opts {
         mv_id: None,
         #[cfg(feature = "gpu")]
         mv_title: None,
+        #[cfg(feature = "gpu")]
+        mv_ref_zt: None,
         #[cfg(feature = "gpu")]
         no_mv: false,
     };
@@ -684,6 +693,8 @@ fn parse_opts(args: &[String]) -> Opts {
             "--mv-id" => o.mv_id = Some(val()),
             #[cfg(feature = "gpu")]
             "--mv-title" => o.mv_title = Some(val()),
+            #[cfg(feature = "gpu")]
+            "--mv-ref-zt" => o.mv_ref_zt = Some(num(val()) as usize),
             #[cfg(feature = "gpu")]
             "--no-mv" => o.no_mv = true,
             "--start" => o.start = Some(val()),
@@ -1267,6 +1278,17 @@ fn gpu_main(args: &[String]) {
             .unwrap_or_else(|| format!("{} {} (r{} -> {})", start.fmt, start.ring.name(), min_start_rank, o.target));
         let session_id = std::env::var("A2_SESSION").ok().filter(|s| !s.trim().is_empty());
         let a2_run_id = std::env::var("A2_RUN_ID").ok().filter(|s| !s.trim().is_empty());
+        let ref_zt = o
+            .mv_ref_zt
+            .or_else(|| std::env::var("MV_REF_ZT").ok().and_then(|v| v.trim().parse().ok()))
+            .filter(|&r| r > 0);
+        let effective_target = if o.target > 0 {
+            o.target
+        } else if harvest_cap > 0 {
+            harvest_cap
+        } else {
+            min_start_rank.saturating_sub(1)
+        };
         let pub_h = mv::MvPublisher::open(mv::MvRunMeta {
             spool: spool.clone(),
             experiment_id: exp_id,
@@ -1274,13 +1296,15 @@ fn gpu_main(args: &[String]) {
             format: start.fmt.to_string(),
             ring: start.ring.name().to_string(),
             start_rank: min_start_rank,
-            target_rank: o.target,
+            target_rank: effective_target,
             walks: o.walks as usize,
             slots: g.slots,
             flags: p.flags,
             slack: p.slack,
             seed: o.seed,
             budget_s: o.seconds,
+            has_harvester: harvester.is_some(),
+            ref_zt,
             session_id,
             a2_run_id,
         });
@@ -1422,7 +1446,7 @@ fn gpu_main(args: &[String]) {
             break;
         }
         if let Some(ref ph) = mv_pub {
-            let (hst, cur_bl, buckets) = harvester.as_ref().map_or(([0u64; 7], None, Vec::new()), |h| h.snapshot());
+            let (hst, cur_bl, buckets) = harvester.as_ref().map_or(([0u64; 8], None, Vec::new()), |h| h.snapshot());
             let since_emit = last_mv_emit.elapsed().as_secs_f64();
             let improved = best < last_mv_mod_rank || cur_bl != last_mv_lifted;
             if since_emit >= 30.0 || (improved && since_emit >= 2.0) {
@@ -1443,7 +1467,7 @@ fn gpu_main(args: &[String]) {
                     flips_exact: last.flips,
                     tested: hst[2],
                     mod4_pass: hst[3],
-                    lifted: hst[5],
+                    lifted: hst[7],
                     resets: last.resets,
                     rank_buckets: buckets,
                 });
@@ -1474,7 +1498,7 @@ fn gpu_main(args: &[String]) {
             .unwrap_or_else(|e| die(e.to_string()));
     }
     let (harvest_json, mv_hst, mv_bl, mv_buckets) = harvester
-        .map_or_else(|| (String::new(), [0u64; 7], None, Vec::new()), |h| h.finish(best, o.harvest_drain));
+        .map_or_else(|| (String::new(), [0u64; 8], None, Vec::new()), |h| h.finish(best, o.harvest_drain));
     let el = t0.elapsed().as_secs_f64();
     let c = last;
     let ks = kernel_ms / 1e3;
@@ -1494,7 +1518,7 @@ fn gpu_main(args: &[String]) {
             flips_exact: c.flips,
             tested: mv_hst[2],
             mod4_pass: mv_hst[3],
-            lifted: mv_hst[5],
+            lifted: mv_hst[7],
             resets: c.resets,
             rank_buckets: mv_buckets,
         });

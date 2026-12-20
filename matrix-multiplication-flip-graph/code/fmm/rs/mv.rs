@@ -44,6 +44,8 @@ pub struct MvRunMeta {
     pub slack: u32,
     pub seed: u64,
     pub budget_s: f64,
+    pub has_harvester: bool,
+    pub ref_zt: Option<usize>,
     pub session_id: Option<String>,
     pub a2_run_id: Option<String>,
 }
@@ -63,7 +65,7 @@ pub struct MvSample {
     pub mod4_pass: u64,
     pub lifted: u64,
     pub resets: u64,
-    pub rank_buckets: Vec<(usize, [u64; 4])>,
+    pub rank_buckets: Vec<(usize, [u64; 5])>,
 }
 
 /// Handle to the background `mv-protocol` v1 writer.
@@ -231,6 +233,18 @@ fn build_definition_json(meta: &MvRunMeta) -> String {
         }
         None => String::new(),
     };
+    let ref_dataset = if meta.ref_zt.is_some() {
+        r#",
+    {
+      "id": "rank-reference",
+      "mode": "snapshot",
+      "dimensions": [
+        {"id": "catalog_zt", "type": "integer", "domain": "discrete", "min": 1, "quantization": 1, "label": "Catalog ZT rank"}
+      ]
+    }"#
+    } else {
+        ""
+    };
 
     format!(
         r#"{{
@@ -255,7 +269,7 @@ fn build_definition_json(meta: &MvRunMeta) -> String {
         {{"id": "flips_exact", "type": "string", "label": "Flips (exact)"}},
         {{"id": "tested", "type": "integer", "domain": "discrete", "min": 0, "quantization": 1, "label": "Harvest tested"}},
         {{"id": "mod4_pass", "type": "integer", "domain": "discrete", "min": 0, "quantization": 1, "label": "Mod-4/9 pass"}},
-        {{"id": "lifted", "type": "integer", "domain": "discrete", "min": 0, "quantization": 1, "label": "Ternary/ZT lifts"}},
+        {{"id": "lifted", "type": "integer", "domain": "discrete", "min": 0, "quantization": 1, "label": "Verified lifts (ZT/Q)"}},
         {{"id": "resets", "type": "integer", "domain": "discrete", "min": 0, "quantization": 1, "label": "Walk resets"}}
       ]
     }},
@@ -267,29 +281,39 @@ fn build_definition_json(meta: &MvRunMeta) -> String {
         {{"id": "tested", "type": "integer", "domain": "discrete", "min": 0, "quantization": 1, "label": "Tested"}},
         {{"id": "general_mod4", "type": "integer", "domain": "discrete", "min": 0, "quantization": 1, "label": "General mod-4/9"}},
         {{"id": "ternary_mod4", "type": "integer", "domain": "discrete", "min": 0, "quantization": 1, "label": "Ternary mod-4/exact"}},
-        {{"id": "lifted", "type": "integer", "domain": "discrete", "min": 0, "quantization": 1, "label": "Lifted"}}
+        {{"id": "lifted_zt", "type": "integer", "domain": "discrete", "min": 0, "quantization": 1, "label": "Ternary ZT lifts"}},
+        {{"id": "lifted", "type": "integer", "domain": "discrete", "min": 0, "quantization": 1, "label": "Verified lifts (ZT/Q)"}}
       ]
     }},
     {{
-      "id": "run_info",
+      "id": "trial-identity",
       "mode": "snapshot",
       "dimensions": [
-        {{"id": "format", "type": "string", "label": "Format"}},
         {{"id": "ring", "type": "string", "label": "Ring"}},
+        {{"id": "tensor", "type": "string", "label": "Tensor"}},
         {{"id": "start_rank", "type": "integer", "domain": "discrete", "min": 1, "quantization": 1, "label": "Start rank"}},
         {{"id": "target_rank", "type": "integer", "domain": "discrete", "min": 0, "quantization": 1, "label": "Target rank"}},
-        {{"id": "best_mod_rank", "type": "integer", "domain": "discrete", "min": 1, "quantization": 1, "label": "Best mod rank"}},
-        {{"id": "best_lifted_rank", "type": "integer", "domain": "discrete", "min": 1, "quantization": 1, "nullable": true, "label": "Best lifted rank"}},
-        {{"id": "best_maxden", "type": "integer", "domain": "discrete", "min": 1, "quantization": 1, "nullable": true, "label": "Best max_den"}},
-        {{"id": "walks", "type": "integer", "domain": "discrete", "min": 1, "quantization": 1, "label": "Walks"}},
+        {{"id": "policies", "type": "string", "label": "Policy"}},
+        {{"id": "seed", "type": "string", "label": "Seed"}},
+        {{"id": "budget_s", "type": "number", "domain": "continuous", "min": 0, "unit": "s", "precision": 1, "label": "Budget (s)"}},
+        {{"id": "walkers", "type": "integer", "domain": "discrete", "min": 1, "quantization": 1, "label": "Walks"}},
         {{"id": "slots", "type": "integer", "domain": "discrete", "min": 1, "quantization": 1, "label": "Slots"}},
         {{"id": "flags", "type": "integer", "domain": "discrete", "min": 0, "quantization": 1, "label": "Flags"}},
         {{"id": "slack", "type": "integer", "domain": "discrete", "min": 0, "quantization": 1, "label": "Slack"}},
-        {{"id": "seed", "type": "string", "label": "Seed"}},
-        {{"id": "budget_s", "type": "number", "domain": "continuous", "min": 0, "unit": "s", "precision": 1, "label": "Budget (s)"}},
         {{"id": "a2_run_id", "type": "string", "label": "A2 run"}}
       ]
-    }}
+    }},
+    {{
+      "id": "summary",
+      "mode": "snapshot",
+      "dimensions": [
+        {{"id": "policy", "type": "string", "label": "Policy"}},
+        {{"id": "start_rank", "type": "integer", "domain": "discrete", "min": 1, "quantization": 1, "label": "Start rank"}},
+        {{"id": "best_rank", "type": "integer", "domain": "discrete", "min": 1, "quantization": 1, "label": "Best rank"}},
+        {{"id": "target", "type": "integer", "domain": "discrete", "min": 0, "quantization": 1, "label": "Target rank"}},
+        {{"id": "wall_s", "type": "number", "domain": "continuous", "min": 0, "unit": "s", "precision": 1, "label": "Wall time (s)"}}
+      ]
+    }}{ref_dataset}
   ],
   "widgets": [
     {{
@@ -370,7 +394,7 @@ fn build_definition_json(meta: &MvRunMeta) -> String {
         "series": [
           {{"name": "Tested", "type": "line", "showSymbol": false, "yAxisIndex": 0, "encode": {{"x": "time", "y": "tested"}}}},
           {{"name": "Mod-4/9 pass", "type": "line", "showSymbol": false, "yAxisIndex": 1, "encode": {{"x": "time", "y": "mod4_pass"}}}},
-          {{"name": "Ternary/ZT lifts", "type": "line", "showSymbol": false, "yAxisIndex": 1, "encode": {{"x": "time", "y": "lifted"}}}}
+          {{"name": "Verified lifts (ZT/Q)", "type": "line", "showSymbol": false, "yAxisIndex": 1, "encode": {{"x": "time", "y": "lifted"}}}}
         ]
       }}
     }},
@@ -389,15 +413,16 @@ fn build_definition_json(meta: &MvRunMeta) -> String {
           {{"name": "Tested", "type": "bar", "yAxisIndex": 0, "encode": {{"x": "rank", "y": "tested"}}}},
           {{"name": "General mod-4/9", "type": "bar", "yAxisIndex": 1, "encode": {{"x": "rank", "y": "general_mod4"}}}},
           {{"name": "Ternary mod-4/exact", "type": "bar", "yAxisIndex": 1, "encode": {{"x": "rank", "y": "ternary_mod4"}}}},
-          {{"name": "Lifted", "type": "bar", "yAxisIndex": 1, "encode": {{"x": "rank", "y": "lifted"}}}}
+          {{"name": "Ternary ZT lifts", "type": "bar", "yAxisIndex": 1, "encode": {{"x": "rank", "y": "lifted_zt"}}}},
+          {{"name": "Verified lifts (ZT/Q)", "type": "bar", "yAxisIndex": 1, "encode": {{"x": "rank", "y": "lifted"}}}}
         ]
       }}
     }},
     {{
-      "id": "run_info_table",
-      "title": "Configuration & summary",
+      "id": "trial_identity_table",
+      "title": "Configuration & parameters",
       "kind": "table",
-      "datasets": ["run_info"]
+      "datasets": ["trial-identity"]
     }}
   ],
   "layout": [
@@ -427,7 +452,7 @@ fn build_definition_json(meta: &MvRunMeta) -> String {
         {{
           "title": "Parameters",
           "columns": 1,
-          "widgets": ["run_info_table"]
+          "widgets": ["trial_identity_table"]
         }}
       ]
     }}
@@ -446,13 +471,25 @@ fn build_measurement_json(meta: &MvRunMeta, mid: &str, observed_at: &str, s: &Mv
         .iter()
         .map(|(r, e)| {
             format!(
-                r#"{{"rank":{r},"tested":{},"general_mod4":{},"ternary_mod4":{},"lifted":{}}}"#,
-                e[0], e[1], e[2], e[3]
+                r#"{{"rank":{r},"tested":{},"general_mod4":{},"ternary_mod4":{},"lifted_zt":{},"lifted":{}}}"#,
+                e[0], e[1], e[2], e[3], e[4]
             )
         })
         .collect();
     let a2_run = meta.a2_run_id.as_deref().unwrap_or("-");
     let seed_hex = format!("{:#x}", meta.seed);
+    let policy = format!("fmm-{}", meta.ring.to_ascii_lowercase());
+    let verified_best = if meta.has_harvester {
+        s.lifted_rank.unwrap_or(meta.start_rank)
+    } else {
+        s.mod_rank
+    }
+    .min(meta.start_rank)
+    .max(1);
+    let ref_entry = match meta.ref_zt {
+        Some(zt) => format!(r#","rank-reference":[{{"catalog_zt":{zt}}}]"#),
+        None => String::new(),
+    };
 
     format!(
         r#"{{
@@ -481,24 +518,31 @@ fn build_measurement_json(meta: &MvRunMeta, mid: &str, observed_at: &str, s: &Mv
       }}
     ],
     "rank_buckets": [{}],
-    "run_info": [
+    "trial-identity": [
       {{
-        "format": {},
         "ring": {},
+        "tensor": {},
         "start_rank": {},
         "target_rank": {},
-        "best_mod_rank": {},
-        "best_lifted_rank": {lifted_rank},
-        "best_maxden": {maxden},
-        "walks": {},
+        "policies": {},
+        "seed": {},
+        "budget_s": {:.1},
+        "walkers": {},
         "slots": {},
         "flags": {},
         "slack": {},
-        "seed": {},
-        "budget_s": {:.1},
         "a2_run_id": {}
       }}
-    ]
+    ],
+    "summary": [
+      {{
+        "policy": {},
+        "start_rank": {},
+        "best_rank": {verified_best},
+        "target": {},
+        "wall_s": {:.3}
+      }}
+    ]{ref_entry}
   }}
 }}"#,
         json_str(&meta.experiment_id),
@@ -515,18 +559,22 @@ fn build_measurement_json(meta: &MvRunMeta, mid: &str, observed_at: &str, s: &Mv
         s.lifted,
         s.resets,
         buckets_rows.join(","),
-        json_str(&meta.format),
         json_str(&meta.ring),
+        json_str(&meta.format),
         meta.start_rank,
         meta.target_rank,
-        s.mod_rank,
+        json_str(&policy),
+        json_str(&seed_hex),
+        meta.budget_s,
         meta.walks,
         meta.slots,
         meta.flags,
         meta.slack,
-        json_str(&seed_hex),
-        meta.budget_s,
         json_str(a2_run),
+        json_str(&policy),
+        meta.start_rank,
+        meta.target_rank,
+        s.elapsed_s,
     )
 }
 
@@ -558,8 +606,8 @@ fn json_str(s: &str) -> String {
     out
 }
 
-/// Converts a `BTreeMap<usize, [u64; 4]>` snapshot into sorted rows.
-pub fn snapshot_buckets(map: &BTreeMap<usize, [u64; 4]>) -> Vec<(usize, [u64; 4])> {
+/// Converts a `BTreeMap<usize, [u64; 5]>` snapshot into sorted rows.
+pub fn snapshot_buckets(map: &BTreeMap<usize, [u64; 5]>) -> Vec<(usize, [u64; 5])> {
     map.iter().map(|(&r, &v)| (r, v)).collect()
 }
 
@@ -674,6 +722,8 @@ mod tests {
             slack: 2,
             seed: 0xdeadbeef,
             budget_s: 30.0,
+            has_harvester: true,
+            ref_zt: Some(68),
             session_id: Some("sess-123".to_string()),
             a2_run_id: Some("run-abc".to_string()),
         };
@@ -708,7 +758,7 @@ mod tests {
             mod4_pass: 14,
             lifted: 3,
             resets: 42,
-            rank_buckets: vec![(63, [80, 10, 8, 3]), (64, [40, 4, 2, 0])],
+            rank_buckets: vec![(63, [80, 10, 8, 2, 3]), (64, [40, 4, 2, 0, 0])],
         });
         pub_h.finish();
 
