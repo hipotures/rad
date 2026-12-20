@@ -4,10 +4,14 @@ version = "0.1.0"
 edition = "2024"
 
 [[bin]]
-name="frontier"
-path="main.rs"
+name = "frontier"
+path = "main.rs"
+
+[[bin]]
+name = "hunt19"
+path = "hunt19.rs"
 
 [dependencies]
-rayon="1"
-serde={version="1",features=["derive"]}
-serde_json="1"
+rayon = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

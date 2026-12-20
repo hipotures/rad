@@ -399,6 +399,13 @@ impl PreparedLeg {
     }
 }
 
+/// Fast 0-helper target-basis check for a single leg.
+#[allow(dead_code)]
+pub fn try_zero_leg(rows: &[Row]) -> Option<(Basis, Vec<Step>)> {
+    let prep = PreparedLeg::new(unique_targets(rows))?;
+    prep.try_zero()
+}
+
 /// Solve a signed model with any unimodular target basis per leg and at most `cap` total additions.
 /// Uses exact `d_A + d_B + d_C - 13 <= cap` pruning and staged 0 -> 1 -> 2 helper search.
 pub fn solve_core(model: &Model, cap: usize) -> Option<Hit> {
