@@ -269,37 +269,70 @@ impl GpuSearch {
 
     /// Every walk's scheme: `best = false` its current state, `true` its best scheme so far.
     pub fn all_schemes(&self, best: bool) -> Result<Vec<Scheme>, String> {
+        self.all_schemes_ranked(best, 0, usize::MAX)
+    }
+
+    /// Schemes of walks whose rank lies in `min_rank..=max_rank`, filtering `ranks[w]`
+    /// before allocating or decoding `Scheme`s.
+    pub fn all_schemes_ranked(&self, best: bool, min_rank: usize, max_rank: usize) -> Result<Vec<Scheme>, String> {
         let per = self.slots * 3 * 32;
         let cells = self.walks * per;
         let mut ranks = vec![0i32; self.walks];
         let lanes = self.layout.words();
         let wb = unsafe { fg_word_bytes(self.h) };
-        let words = if wb == 4 {
-            let mut raw = vec![0u32; cells];
-            if unsafe { fg_get_all(self.h, best as i32, raw.as_mut_ptr().cast(), ranks.as_mut_ptr()) } != 0 {
+        enum RawWords {
+            U32(Vec<u32>),
+            U64(Vec<u64>),
+        }
+        let raw = if wb == 4 {
+            debug_assert_eq!(lanes, 1);
+            let mut v = vec![0u32; cells];
+            if unsafe { fg_get_all(self.h, best as i32, v.as_mut_ptr().cast(), ranks.as_mut_ptr()) } != 0 {
                 return Err(err());
             }
-            raw.into_iter().map(u64::from).collect()
+            RawWords::U32(v)
         } else {
-            let mut raw = vec![0u64; cells * lanes];
-            if unsafe { fg_get_all(self.h, best as i32, raw.as_mut_ptr().cast(), ranks.as_mut_ptr()) } != 0 {
+            let mut v = vec![0u64; cells * lanes];
+            if unsafe { fg_get_all(self.h, best as i32, v.as_mut_ptr().cast(), ranks.as_mut_ptr()) } != 0 {
                 return Err(err());
             }
-            raw
+            RawWords::U64(v)
         };
-        let mut out = Vec::with_capacity(self.walks);
+        let matching = ranks.iter().filter(|&&rk| rk >= 0 && (min_rank..=max_rank).contains(&(rk as usize))).count();
+        let mut out = Vec::with_capacity(matching);
+        if matching == 0 {
+            return Ok(out);
+        }
         for (w, &rank) in ranks.iter().enumerate() {
-            let base = &words[w * per * lanes..(w + 1) * per * lanes];
-            let mut scheme = self.empty_scheme(rank as usize);
+            if rank < 0 {
+                continue;
+            }
+            let r = rank as usize;
+            if r < min_rank || r > max_rank {
+                continue;
+            }
+            let mut scheme = self.empty_scheme(r);
             for slot in 0..self.slots {
                 for lane in 0..32 {
-                    self.append_term(&mut scheme, [0, 1, 2].map(|c| {
-                        let idx = ((slot * 3 + c) * 32 + lane) * lanes;
-                        &base[idx..idx + lanes]
-                    }));
+                    match &raw {
+                        RawWords::U32(v) => {
+                            let base = &v[w * per..(w + 1) * per];
+                            let a = [u64::from(base[(slot * 3) * 32 + lane])];
+                            let b = [u64::from(base[(slot * 3 + 1) * 32 + lane])];
+                            let c = [u64::from(base[(slot * 3 + 2) * 32 + lane])];
+                            self.append_term(&mut scheme, [&a, &b, &c]);
+                        }
+                        RawWords::U64(v) => {
+                            let base = &v[w * per * lanes..(w + 1) * per * lanes];
+                            self.append_term(&mut scheme, [0, 1, 2].map(|c| {
+                                let idx = ((slot * 3 + c) * 32 + lane) * lanes;
+                                &base[idx..idx + lanes]
+                            }));
+                        }
+                    }
                 }
             }
-            debug_assert_eq!(scheme.rank(), rank as usize);
+            debug_assert_eq!(scheme.rank(), r);
             out.push(scheme);
         }
         Ok(out)
@@ -401,6 +434,11 @@ mod tests {
             for s in &all {
                 s.verify().unwrap();
             }
+            let min_r = all.iter().map(|s| s.rank()).min().unwrap();
+            let filtered = g.all_schemes_ranked(best, min_r, min_r).unwrap();
+            let expected: Vec<Scheme> = all.into_iter().filter(|s| s.rank() == min_r).collect();
+            assert_eq!(filtered, expected);
+            assert!(g.all_schemes_ranked(best, 1, 0).unwrap().is_empty());
         }
     }
 

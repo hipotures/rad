@@ -34,7 +34,8 @@
 //!   (default 4) Hensel tries per factorization with free targets 0/1, -1, random -1/+1 (2-adic) and
 //!   the same count of 3-adic tries for F3 harvests. With --lift-as the harvest cap is the largest
 //!   lift-as rank (not --harvest), and the lift scheduler serves the highest non-empty rank on 50%
-//!   of picks. `fmm lift-f3 [--attempts N] [--out DIR] FILE...` (v18: --attempts).
+//!   of picks. `--f3-quad` enables step-2 free-digit rescue in F3/F5 lifting (`gpu` and `lift-f3`).
+//!   `fmm lift-f3 [--attempts N] [--f3-quad] [--out DIR] FILE...` (v18: --attempts).
 //!   --trace FILE: search-history JSONL for visualisation. One "start" line, then after every
 //!   launch a "d" line per walk whose best rank dropped (t, launch l, walk w, from, r, nnz of its
 //!   best scheme), a "c" line per pool copy (walk w restarted from walk src at rank r) and, for the
@@ -95,6 +96,7 @@ impl Harvester {
         max_mod4_files: usize,
         max_lifted_files: usize,
         ternary_only: bool,
+        f3_quad: bool,
         lift_targets: Vec<(Format, usize)>,
     ) -> Self {
         std::fs::create_dir_all(dir.join("lifted")).unwrap_or_else(|e| die(e.to_string()));
@@ -213,7 +215,7 @@ impl Harvester {
                         let fp = s.fingerprint();
                         let name = format!("{}_r{}_{fp:016x}", s.fmt, s.rank());
                         if matches!(s.ring, Ring::F3 | Ring::F5) {
-                            let r = fmm::f3lift::f3_support_lift_attempts(&s, hensel_attempts);
+                            let r = fmm::f3lift::f3_support_lift_attempts(&s, hensel_attempts, f3_quad);
                             let any_mod9 = r.supp_mod9 || r.full_mod9;
                             if any_mod9 && allow_mod4(s.fmt, s.rank()) {
                                 std::fs::write(dir.join("mod4").join(format!("{name}.scheme.txt")), s.to_text(&name, "fmm gpu f3 harvest"))
@@ -294,16 +296,14 @@ impl Harvester {
                                 };
                                 (r.mod4_consistent, r, hj, obs_i64, hensel_den)
                             } else {
-                                // v18: the fast early-exit general mod-4 test (2R-gauged) filters first: almost all
-                                // harvested schemes fail it, and a full factorization per failure halved the lift
-                                // throughput in the smoke test (4.4k vs 10k tests / 60 s). Passing schemes of rank <=
-                                // hensel_rank get one gauged factorization with `hensel_attempts` Hensel lifts.
-                                let gen4_fast = fmm::lift::general_mod4(&s2);
-                                let (gen4, full) = if gen4_fast && s2.rank() <= hensel_rank {
+                                // v22: single-pass general_mod4_and_hensel (early-exits on step-1 mod4
+                                // failure) avoids factorizing the full Jacobian twice when rank <=
+                                // hensel_rank; schemes above hensel_rank use the fast mod-4 test only.
+                                let (gen4, full) = if s2.rank() <= hensel_rank {
                                     let (g, h) = fmm::lift::general_mod4_and_hensel(&s2, hensel_attempts, fp);
                                     (g, Some(h))
                                 } else {
-                                    (gen4_fast, None)
+                                    (fmm::lift::general_mod4(&s2), None)
                                 };
                                 // A ternary lift is a special 2-adic lift (d = sign bits on the support, 0
                                 // elsewhere), so failing the general mod-4 test rules it out as well.
@@ -478,11 +478,16 @@ impl Harvester {
         let (st, bl, rank_buckets, queued) = self.snapshot();
         let by_rank: Vec<String> = rank_buckets
             .iter()
-            .map(|(r, e)| format!("\"{r}\":{{\"tested\":{},\"general_mod4\":{},\"ternary_mod4\":{},\"lifted\":{}}}", e[0], e[1], e[2], e[3]))
+            .map(|(r, e)| {
+                format!(
+                    "\"{r}\":{{\"tested\":{},\"general_mod4\":{},\"ternary_mod4\":{},\"lifted_zt\":{},\"lifted\":{}}}",
+                    e[0], e[1], e[2], e[3], e[4]
+                )
+            })
             .collect();
         let json = format!(
-            ",\"harvest_unique\":{},\"harvest_skipped\":{},\"harvest_dropped_at_stop\":{},\"lift_tested\":{},\"general_mod4_pass\":{},\"ternary_mod4_pass\":{},\"lifted\":{},\"lift_by_rank\":{{{}}}",
-            st[0], st[1], st[6], st[2], st[3], st[4], st[5], by_rank.join(",")
+            ",\"harvest_unique\":{},\"harvest_skipped\":{},\"harvest_dropped_at_stop\":{},\"lift_tested\":{},\"general_mod4_pass\":{},\"ternary_mod4_pass\":{},\"lifted_zt\":{},\"lifted_q\":{},\"lifted\":{},\"lift_by_rank\":{{{}}}",
+            st[0], st[1], st[6], st[2], st[3], st[4], st[5], st[7].saturating_sub(st[5]), st[7], by_rank.join(",")
         );
         (json, st, bl, rank_buckets, queued)
     }
@@ -561,6 +566,7 @@ struct Opts {
     max_mod4_files: usize,
     max_lifted_files: usize,
     ternary_only: bool,
+    f3_quad: bool,
     lift_as: Vec<(Format, Option<usize>)>,
     trace: Option<std::path::PathBuf>,
     trace_sample: usize,
@@ -612,6 +618,7 @@ fn parse_opts(args: &[String]) -> Opts {
         max_mod4_files: 500,
         max_lifted_files: 2000,
         ternary_only: false,
+        f3_quad: false,
         lift_as: Vec::new(),
         trace: None,
         trace_sample: 32,
@@ -667,6 +674,7 @@ fn parse_opts(args: &[String]) -> Opts {
             "--max-mod4-files" => o.max_mod4_files = num(val()) as usize,
             "--max-lifted-files" => o.max_lifted_files = num(val()) as usize,
             "--ternary-only" => o.ternary_only = true,
+            "--f3-quad" => o.f3_quad = true,
             "--lift-as" => {
                 o.lift_as = val()
                     .split(',')
@@ -883,12 +891,17 @@ fn main() {
         "lift-f3" => {
             let (mut out_dir, mut files) = (None::<String>, Vec::new());
             let mut attempts = 1u32;
+            let mut f3_quad = false;
             let mut i = 2;
             while i < args.len() {
                 if args[i] == "--out" { out_dir = Some(args[i + 1].clone()); i += 2; }
                 else if args[i] == "--attempts" {
                     attempts = args[i + 1].parse().unwrap_or_else(|e| die(format!("--attempts: {e}")));
                     i += 2;
+                }
+                else if args[i] == "--f3-quad" {
+                    f3_quad = true;
+                    i += 1;
                 }
                 else { files.push(args[i].clone()); i += 1; }
             }
@@ -897,7 +910,7 @@ fn main() {
                 let s = Scheme::parse(&text).and_then(|s| s.verify().map(|_| s)).unwrap_or_else(|e| die(format!("{f}: {e}")));
                 if !matches!(s.ring, Ring::F3 | Ring::F5) { die(format!("{f}: lift-f3 needs an F3 or F5 scheme")); }
                 let t0 = Instant::now();
-                let res = fmm::f3lift::f3_support_lift_attempts(&s, attempts);
+                let res = fmm::f3lift::f3_support_lift_attempts(&s, attempts, f3_quad);
                 if let (Some(q), Some(dir)) = (&res.rational, &out_dir) {
                     std::fs::create_dir_all(dir).unwrap_or_else(|e| die(format!("{dir}: {e}")));
                     let name = format!("{}_r{}_{:016x}_q", s.fmt, s.rank(), s.fingerprint());
@@ -1254,6 +1267,7 @@ fn gpu_main(args: &[String]) {
             o.max_mod4_files,
             o.max_lifted_files,
             o.ternary_only,
+            o.f3_quad,
             lift_targets,
         )
     });
@@ -1401,9 +1415,9 @@ fn gpu_main(args: &[String]) {
         if let Some(h) = &harvester
             && launches % o.harvest_every == 0
         {
-            for sch in g.all_schemes(false).unwrap_or_else(|e| die(e)) {
+            for sch in g.all_schemes_ranked(false, o.harvest_min, harvest_cap).unwrap_or_else(|e| die(e)) {
                 let fp = sch.fingerprint();
-                if sch.rank() <= harvest_cap && sch.rank() >= o.harvest_min && !seen.contains(&fp) && h.submit(sch, t0.elapsed().as_secs_f64()) {
+                if !seen.contains(&fp) && h.submit(sch, t0.elapsed().as_secs_f64()) {
                     seen.insert(fp);
                 }
             }
