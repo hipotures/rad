@@ -164,7 +164,7 @@ def reason(path, data=None):
         extensions = extensions | {".zip", ".pdf"}
     if parts[0] == "research":
         # Authored mathematical proof sources follow the ordinary text budget.
-        extensions = extensions | {".tex"}
+        extensions = extensions | {".tex", ".lean", ".bits", ".slegs"}
     if parts[:2] == ("tools", "agent-runtime"):
         # Authored agent runtime CLI and user systemd unit definitions.
         names = names | {"rad-agent"}

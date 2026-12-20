@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "inputs": [
+    {
+      "id": "paper-2611.12907v1",
+      "source": "https://arxiv.org/html/2611.12907v1",
+      "title": "Sidebottom, 51 Additions for 3x3 Matrix Multiplication over Arbitrary Rings (arXiv:2611.12907v1)",
+      "usage": "Problem definition, open (F_2 only) classification of i12w219c23fg, target legs [11, 13, 13]"
+    },
+    {
+      "id": "sidebottom-logic-repo",
+      "source": "https://github.com/gsidebottom/logic",
+      "revision": "cf93ec591556faab6d5d651b8ddb3e800184a323",
+      "acquisition": "git clone --depth 1 https://github.com/gsidebottom/logic /tmp/sidebottom-logic",
+      "usage": "Reference scripts/binaries (fbsmin.rs, fblift.py, fbmodel.py, fbsloop.py, lift.py, modelconv.py, gen_ring51_lean.py), frontier616.list (line 22: i12w219c23fg-000), and leg support scheme"
+    },
+    {
+      "id": "kauers-333x23-archive",
+      "source": "http://www.algebra.uni-linz.ac.at/people/mkauers/333x23.tgz",
+      "status": "downloaded transiently to /tmp/ during initial equivalence lookup (not retained locally; hash/size unavailable)",
+      "usage": "Cross-check of HKS class directory canonic/17x2+52x+4y6+5y4+14y3+z32+2z27/ (695 .exp files)"
+    },
+    {
+      "id": "fixture-i12w219c23fg-bits",
+      "durable_copy": "fixtures/i12w219c23fg.bits",
+      "bytes": 622,
+      "sha256": "1004103845dad64f3e53d549e2865ae72bafcebf0247a95596b2dec0be9ac238",
+      "usage": "Exact F2 bit support extracted from C-transposed scheme matching frontier616.list line 22 (i12w219c23fg-000)"
+    },
+    {
+      "id": "fixture-i12w219c23fg-zt",
+      "durable_copy": "fixtures/i12w219c23fg_zt.scheme.txt",
+      "bytes": 893,
+      "sha256": "03945b487fc1c2c19a538b8bf7404eb30404ca1cd141cad34e577c3b6e53b50a",
+      "generator": "fmm lift --hensel --attempts 64 on F2 support (0.001 s, vars=114, eqs=123, dim=11, exhaustive=true, violations=0)",
+      "usage": "Ternary {-1, 0, +1} lifted 3x3x3 rank-23 scheme over Z"
+    }
+  ]
+}

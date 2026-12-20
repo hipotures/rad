@@ -1,0 +1,29 @@
+{
+  "run_id": "20261220T1535Z-model12-ring51",
+  "target_class": "i12w219c23fg",
+  "shape": "3x3x3",
+  "rank": 23,
+  "leg_targets": [11, 13, 13],
+  "core_additions_target": 51,
+  "upstream_logic_repo": "https://github.com/gsidebottom/logic",
+  "upstream_logic_commit": "cf93ec591556faab6d5d651b8ddb3e800184a323",
+  "sat_solver": "kissat 4.0.4-1",
+  "fbsmin_source": "src/bin/fbsmin.rs (compiled standalone with rayon = 1)",
+  "cpu_workers": 8,
+  "conversion_minimization_timeout_s": 60,
+  "input_fixtures": [
+    "fixtures/i12w219c23fg.bits",
+    "fixtures/i12w219c23fg_zt.scheme.txt"
+  ],
+  "verification": [
+    "fmm verify (F2 and Z ternary)",
+    "exact 729 Z Brent equations",
+    "integer basis determinant check (|det| = 1)",
+    "unary negation count check (core and output conversions)",
+    "symbolic non-commutative Z<A,B> matrix product check",
+    "non-commutative 2x2 block 3x3 MatMul check"
+  ],
+  "external_not_run": [
+    "Lean 4 / lake build (lean/lake not installed on host)"
+  ]
+}
