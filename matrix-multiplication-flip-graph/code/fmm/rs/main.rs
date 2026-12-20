@@ -432,11 +432,12 @@ impl Harvester {
         }
     }
 
-    fn snapshot(&self) -> ([u64; 8], Option<(usize, u64)>, Vec<(usize, [u64; 5])>) {
+    fn snapshot(&self) -> ([u64; 8], Option<(usize, u64)>, Vec<(usize, [u64; 5])>, u64) {
         let st = *self.stats.lock().unwrap();
         let bl = *self.best_lifted.lock().unwrap();
         let buckets = mv::snapshot_buckets(&self.tested_by_rank.lock().unwrap());
-        (st, bl, buckets)
+        let queued = self.shared.0.lock().unwrap().items.len() as u64;
+        (st, bl, buckets, queued)
     }
 
     /// Queue a scheme; returns false if its rank's queue is full (the caller may offer it again later).
@@ -461,7 +462,7 @@ impl Harvester {
     }
 
     /// Stops: queued schemes of rank <= `keep_rank` are still tested, the rest are dropped (counted).
-    fn finish(mut self, keep_rank: usize, drain: usize) -> (String, [u64; 8], Option<(usize, u64)>, Vec<(usize, [u64; 5])>) {
+    fn finish(mut self, keep_rank: usize, drain: usize) -> (String, [u64; 8], Option<(usize, u64)>, Vec<(usize, [u64; 5])>, u64) {
         {
             let (m, cv) = &*self.shared;
             let mut q = m.lock().unwrap();
@@ -474,7 +475,7 @@ impl Harvester {
             let _ = w.join();
         }
         self.stats.lock().unwrap()[6] = self.shared.0.lock().unwrap().items.len() as u64;
-        let (st, bl, rank_buckets) = self.snapshot();
+        let (st, bl, rank_buckets, queued) = self.snapshot();
         let by_rank: Vec<String> = rank_buckets
             .iter()
             .map(|(r, e)| format!("\"{r}\":{{\"tested\":{},\"general_mod4\":{},\"ternary_mod4\":{},\"lifted\":{}}}", e[0], e[1], e[2], e[3]))
@@ -483,7 +484,7 @@ impl Harvester {
             ",\"harvest_unique\":{},\"harvest_skipped\":{},\"harvest_dropped_at_stop\":{},\"lift_tested\":{},\"general_mod4_pass\":{},\"ternary_mod4_pass\":{},\"lifted\":{},\"lift_by_rank\":{{{}}}",
             st[0], st[1], st[6], st[2], st[3], st[4], st[5], by_rank.join(",")
         );
-        (json, st, bl, rank_buckets)
+        (json, st, bl, rank_buckets, queued)
     }
 }
 
@@ -1324,6 +1325,7 @@ fn gpu_main(args: &[String]) {
                 mod4_pass: 0,
                 lifted: 0,
                 resets: 0,
+                harvest_queued: 0,
                 rank_buckets: Vec::new(),
             });
         }
@@ -1446,7 +1448,7 @@ fn gpu_main(args: &[String]) {
             break;
         }
         if let Some(ref ph) = mv_pub {
-            let (hst, cur_bl, buckets) = harvester.as_ref().map_or(([0u64; 8], None, Vec::new()), |h| h.snapshot());
+            let (hst, cur_bl, buckets, queued) = harvester.as_ref().map_or(([0u64; 8], None, Vec::new(), 0), |h| h.snapshot());
             let since_emit = last_mv_emit.elapsed().as_secs_f64();
             let improved = best < last_mv_mod_rank || cur_bl != last_mv_lifted;
             if since_emit >= 30.0 || (improved && since_emit >= 2.0) {
@@ -1469,6 +1471,7 @@ fn gpu_main(args: &[String]) {
                     mod4_pass: hst[3],
                     lifted: hst[7],
                     resets: last.resets,
+                    harvest_queued: queued,
                     rank_buckets: buckets,
                 });
                 last_mv_emit = Instant::now();
@@ -1497,8 +1500,8 @@ fn gpu_main(args: &[String]) {
         std::fs::write(path, scheme.to_text(&name, "fmm gpu verified final best"))
             .unwrap_or_else(|e| die(e.to_string()));
     }
-    let (harvest_json, mv_hst, mv_bl, mv_buckets) = harvester
-        .map_or_else(|| (String::new(), [0u64; 8], None, Vec::new()), |h| h.finish(best, o.harvest_drain));
+    let (harvest_json, mv_hst, mv_bl, mv_buckets, mv_queued) = harvester
+        .map_or_else(|| (String::new(), [0u64; 8], None, Vec::new(), 0), |h| h.finish(best, o.harvest_drain));
     let el = t0.elapsed().as_secs_f64();
     let c = last;
     let ks = kernel_ms / 1e3;
@@ -1520,6 +1523,7 @@ fn gpu_main(args: &[String]) {
             mod4_pass: mv_hst[3],
             lifted: mv_hst[7],
             resets: c.resets,
+            harvest_queued: mv_queued,
             rank_buckets: mv_buckets,
         });
         ph.finish();

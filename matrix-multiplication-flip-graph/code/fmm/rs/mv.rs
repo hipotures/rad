@@ -65,6 +65,7 @@ pub struct MvSample {
     pub mod4_pass: u64,
     pub lifted: u64,
     pub resets: u64,
+    pub harvest_queued: u64,
     pub rank_buckets: Vec<(usize, [u64; 5])>,
 }
 
@@ -270,7 +271,8 @@ fn build_definition_json(meta: &MvRunMeta) -> String {
         {{"id": "tested", "type": "integer", "domain": "discrete", "min": 0, "quantization": 1, "label": "Harvest tested"}},
         {{"id": "mod4_pass", "type": "integer", "domain": "discrete", "min": 0, "quantization": 1, "label": "Mod-4/9 pass"}},
         {{"id": "lifted", "type": "integer", "domain": "discrete", "min": 0, "quantization": 1, "label": "Verified lifts (ZT/Q)"}},
-        {{"id": "resets", "type": "integer", "domain": "discrete", "min": 0, "quantization": 1, "label": "Walk resets"}}
+        {{"id": "resets", "type": "integer", "domain": "discrete", "min": 0, "quantization": 1, "label": "Walk resets"}},
+        {{"id": "harvest_queued", "type": "integer", "domain": "discrete", "min": 0, "quantization": 1, "label": "Harvester queue"}}
       ]
     }},
     {{
@@ -293,9 +295,12 @@ fn build_definition_json(meta: &MvRunMeta) -> String {
         {{"id": "tensor", "type": "string", "label": "Tensor"}},
         {{"id": "start_rank", "type": "integer", "domain": "discrete", "min": 1, "quantization": 1, "label": "Start rank"}},
         {{"id": "target_rank", "type": "integer", "domain": "discrete", "min": 0, "quantization": 1, "label": "Target rank"}},
+        {{"id": "best_mod_rank", "type": "integer", "domain": "discrete", "min": 1, "quantization": 1, "label": "Best mod rank"}},
+        {{"id": "best_lifted_rank", "type": "integer", "domain": "discrete", "min": 1, "quantization": 1, "nullable": true, "label": "Best lifted rank"}},
+        {{"id": "best_maxden", "type": "integer", "domain": "discrete", "min": 1, "quantization": 1, "nullable": true, "label": "Best max_den"}},
         {{"id": "policies", "type": "string", "label": "Policy"}},
         {{"id": "seed", "type": "string", "label": "Seed"}},
-        {{"id": "budget_s", "type": "number", "domain": "continuous", "min": 0, "unit": "s", "precision": 1, "label": "Budget (s)"}},
+        {{"id": "budget_s", "type": "number", "domain": "continuous", "min": 0, "unit": "s", "precision": 1, "label": "Budget"}},
         {{"id": "walkers", "type": "integer", "domain": "discrete", "min": 1, "quantization": 1, "label": "Walks"}},
         {{"id": "slots", "type": "integer", "domain": "discrete", "min": 1, "quantization": 1, "label": "Slots"}},
         {{"id": "flags", "type": "integer", "domain": "discrete", "min": 0, "quantization": 1, "label": "Flags"}},
@@ -311,7 +316,7 @@ fn build_definition_json(meta: &MvRunMeta) -> String {
         {{"id": "start_rank", "type": "integer", "domain": "discrete", "min": 1, "quantization": 1, "label": "Start rank"}},
         {{"id": "best_rank", "type": "integer", "domain": "discrete", "min": 1, "quantization": 1, "label": "Best rank"}},
         {{"id": "target", "type": "integer", "domain": "discrete", "min": 0, "quantization": 1, "label": "Target rank"}},
-        {{"id": "wall_s", "type": "number", "domain": "continuous", "min": 0, "unit": "s", "precision": 1, "label": "Wall time (s)"}}
+        {{"id": "wall_s", "type": "number", "domain": "continuous", "min": 0, "unit": "s", "precision": 1, "label": "Wall time"}}
       ]
     }}{ref_dataset}
   ],
@@ -419,6 +424,23 @@ fn build_definition_json(meta: &MvRunMeta) -> String {
       }}
     }},
     {{
+      "id": "dynamics_chart",
+      "title": "Walk resets & CPU queue",
+      "kind": "chart",
+      "datasets": ["progress"],
+      "option": {{
+        "xAxis": {{"type": "time"}},
+        "yAxis": [
+          {{"name": "Walk resets", "type": "value", "min": 0, "minInterval": 1, "position": "left"}},
+          {{"name": "Queued", "type": "value", "min": 0, "minInterval": 1, "position": "right"}}
+        ],
+        "series": [
+          {{"name": "Walk resets", "type": "line", "showSymbol": false, "yAxisIndex": 0, "encode": {{"x": "time", "y": "resets"}}}},
+          {{"name": "Harvester queue", "type": "line", "showSymbol": false, "yAxisIndex": 1, "encode": {{"x": "time", "y": "harvest_queued"}}}}
+        ]
+      }}
+    }},
+    {{
       "id": "trial_identity_table",
       "title": "Configuration & parameters",
       "kind": "table",
@@ -445,9 +467,9 @@ fn build_definition_json(meta: &MvRunMeta) -> String {
       "title": "Harvester & Configuration",
       "panels": [
         {{
-          "title": "Lifting pipeline",
-          "columns": 2,
-          "widgets": ["harvester_chart", "rank_buckets_chart"]
+          "title": "Lifting & dynamics",
+          "columns": 3,
+          "widgets": ["harvester_chart", "rank_buckets_chart", "dynamics_chart"]
         }},
         {{
           "title": "Parameters",
@@ -514,7 +536,8 @@ fn build_measurement_json(meta: &MvRunMeta, mid: &str, observed_at: &str, s: &Mv
         "tested": {},
         "mod4_pass": {},
         "lifted": {},
-        "resets": {}
+        "resets": {},
+        "harvest_queued": {}
       }}
     ],
     "rank_buckets": [{}],
@@ -524,6 +547,9 @@ fn build_measurement_json(meta: &MvRunMeta, mid: &str, observed_at: &str, s: &Mv
         "tensor": {},
         "start_rank": {},
         "target_rank": {},
+        "best_mod_rank": {},
+        "best_lifted_rank": {lifted_rank},
+        "best_maxden": {maxden},
         "policies": {},
         "seed": {},
         "budget_s": {:.1},
@@ -558,11 +584,13 @@ fn build_measurement_json(meta: &MvRunMeta, mid: &str, observed_at: &str, s: &Mv
         s.mod4_pass,
         s.lifted,
         s.resets,
+        s.harvest_queued,
         buckets_rows.join(","),
         json_str(&meta.ring),
         json_str(&meta.format),
         meta.start_rank,
         meta.target_rank,
+        s.mod_rank,
         json_str(&policy),
         json_str(&seed_hex),
         meta.budget_s,
@@ -742,6 +770,7 @@ mod tests {
             mod4_pass: 0,
             lifted: 0,
             resets: 0,
+            harvest_queued: 0,
             rank_buckets: Vec::new(),
         });
         pub_h.emit(MvSample {
@@ -758,6 +787,7 @@ mod tests {
             mod4_pass: 14,
             lifted: 3,
             resets: 42,
+            harvest_queued: 5,
             rank_buckets: vec![(63, [80, 10, 8, 2, 3]), (64, [40, 4, 2, 0, 0])],
         });
         pub_h.finish();
