@@ -1318,7 +1318,6 @@ fn gpu_main(args: &[String]) {
             slack: p.slack,
             seed: o.seed,
             budget_s: o.seconds,
-            has_harvester: harvester.is_some(),
             ref_zt,
             session_id,
             a2_run_id,

@@ -44,7 +44,6 @@ pub struct MvRunMeta {
     pub slack: u32,
     pub seed: u64,
     pub budget_s: f64,
-    pub has_harvester: bool,
     pub ref_zt: Option<usize>,
     pub session_id: Option<String>,
     pub a2_run_id: Option<String>,
@@ -501,13 +500,7 @@ fn build_measurement_json(meta: &MvRunMeta, mid: &str, observed_at: &str, s: &Mv
     let a2_run = meta.a2_run_id.as_deref().unwrap_or("-");
     let seed_hex = format!("{:#x}", meta.seed);
     let policy = format!("fmm-{}", meta.ring.to_ascii_lowercase());
-    let verified_best = if meta.has_harvester {
-        s.lifted_rank.unwrap_or(meta.start_rank)
-    } else {
-        s.mod_rank
-    }
-    .min(meta.start_rank)
-    .max(1);
+    let best_rank = s.mod_rank.min(meta.start_rank).max(1);
     let ref_entry = match meta.ref_zt {
         Some(zt) => format!(r#","rank-reference":[{{"catalog_zt":{zt}}}]"#),
         None => String::new(),
@@ -564,7 +557,7 @@ fn build_measurement_json(meta: &MvRunMeta, mid: &str, observed_at: &str, s: &Mv
       {{
         "policy": {},
         "start_rank": {},
-        "best_rank": {verified_best},
+        "best_rank": {best_rank},
         "target": {},
         "wall_s": {:.3}
       }}
@@ -750,7 +743,6 @@ mod tests {
             slack: 2,
             seed: 0xdeadbeef,
             budget_s: 30.0,
-            has_harvester: true,
             ref_zt: Some(68),
             session_id: Some("sess-123".to_string()),
             a2_run_id: Some("run-abc".to_string()),
@@ -766,6 +758,23 @@ mod tests {
             flips_per_s: None,
             interval_flips_per_s: None,
             flips_exact: 0,
+            tested: 0,
+            mod4_pass: 0,
+            lifted: 0,
+            resets: 0,
+            harvest_queued: 0,
+            rank_buckets: Vec::new(),
+        });
+        pub_h.emit(MvSample {
+            status: "running",
+            elapsed_s: 1.0,
+            kernel_s: 1.0,
+            mod_rank: 65,
+            lifted_rank: None,
+            best_maxden: None,
+            flips_per_s: None,
+            interval_flips_per_s: None,
+            flips_exact: 100,
             tested: 0,
             mod4_pass: 0,
             lifted: 0,
@@ -796,6 +805,9 @@ mod tests {
         assert!(exp_dir.join("definitions/00000001.json").is_file());
         assert!(exp_dir.join("pending/m_000001.json").is_file());
         assert!(exp_dir.join("pending/m_000002.json").is_file());
+        let m2 = std::fs::read_to_string(exp_dir.join("pending/m_000002.json")).unwrap();
+        assert!(m2.contains("\"best_rank\": 65"), "summary should track live mod_rank even before lift: {m2}");
+        assert!(exp_dir.join("pending/m_000003.json").is_file());
         let _ = std::fs::remove_dir_all(&tmp_root);
     }
 }
