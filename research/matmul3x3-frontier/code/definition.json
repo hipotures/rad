@@ -49,6 +49,22 @@
           "nullable": false
         },
         {
+          "id": "global_unique",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": null,
+          "nullable": false
+        },
+        {
+          "id": "global_duplicates",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": null,
+          "nullable": false
+        },
+        {
           "id": "screened",
           "type": "integer",
           "domain": "discrete",
@@ -71,6 +87,86 @@
           "min": 0,
           "max": null,
           "nullable": false
+        },
+        {
+          "id": "lifted_ok",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": null,
+          "nullable": false
+        },
+        {
+          "id": "lifted_fail",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": null,
+          "nullable": false
+        },
+        {
+          "id": "lifted_models",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": null,
+          "nullable": false
+        },
+        {
+          "id": "shear_proposed",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": null,
+          "nullable": false
+        },
+        {
+          "id": "shear_accepted",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": null,
+          "nullable": false
+        },
+        {
+          "id": "elites",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": null,
+          "nullable": false
+        },
+        {
+          "id": "best_metric",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": null,
+          "nullable": true
+        },
+        {
+          "id": "best_f2_d",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": null,
+          "nullable": true
+        },
+        {
+          "id": "best_z_d",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": null,
+          "nullable": true
+        },
+        {
+          "id": "best_floor",
+          "type": "integer",
+          "domain": "discrete",
+          "min": 0,
+          "max": null,
+          "nullable": true
         },
         {
           "id": "best",
@@ -155,6 +251,37 @@
       }
     },
     {
+      "id": "metric",
+      "title": "Best basis-independent d_A+d_B+d_C (core) or std floor (one-shot)",
+      "kind": "chart",
+      "datasets": [
+        "progress"
+      ],
+      "option": {
+        "legend": {},
+        "xAxis": {
+          "type": "value",
+          "name": "walks"
+        },
+        "yAxis": {
+          "type": "value",
+          "scale": true,
+          "minInterval": 1
+        },
+        "series": [
+          {
+            "name": "best_metric",
+            "type": "line",
+            "datasetIndex": 0,
+            "encode": {
+              "x": "walks",
+              "y": "best_metric"
+            }
+          }
+        ]
+      }
+    },
+    {
       "id": "speed",
       "title": "Walks per second",
       "kind": "chart",
@@ -187,7 +314,7 @@
     },
     {
       "id": "moves",
-      "title": "Flip proposals and within-walk repeats",
+      "title": "Global unique schemas and move counts",
       "kind": "chart",
       "datasets": [
         "progress"
@@ -205,21 +332,21 @@
         },
         "series": [
           {
-            "name": "proposed",
+            "name": "global_unique",
             "type": "line",
             "datasetIndex": 0,
             "encode": {
               "x": "walks",
-              "y": "proposed"
+              "y": "global_unique"
             }
           },
           {
-            "name": "accepted",
+            "name": "global_duplicates",
             "type": "line",
             "datasetIndex": 0,
             "encode": {
               "x": "walks",
-              "y": "accepted"
+              "y": "global_duplicates"
             }
           },
           {
@@ -324,6 +451,7 @@
           "columns": 2,
           "widgets": [
             "costs",
+            "metric",
             "speed",
             "moves",
             "checks",
