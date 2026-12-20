@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Check positive ring51 JSON records using exact Python arithmetic only."""
 import argparse
+import gzip
 import json
 from fractions import Fraction
 from itertools import product
 from pathlib import Path
+
+from ring51_slp import audit, emit
 
 
 def require(condition, message):
@@ -117,7 +120,7 @@ def check_circuit(legs):
     return adds
 
 
-def verify(record, bits):
+def verify(record, bits, slp_path=None):
     require(type(record["version"]) is int and record["version"] == 1, "unknown version")
     require(type(record["orbit"]) is int and record["orbit"] >= 0, "invalid orbit label")
     require(record["failed_leg"] is None, "negative checkpoint has no complete witness")
@@ -125,15 +128,36 @@ def verify(record, bits):
     check_model(record["model"], bits)
     legs = [replay(*args) for args in zip("ABC", record["legs"], record["model"], (11, 13, 13))]
     counts = [len(legs[0][2]), len(legs[1][2]), check_circuit(legs)]
+    program, outputs, branches = emit(legs)
+    # Try individual orientation changes if a final sum needs a minus.
+    def negatives(ops):
+        return sum(op[2] == "neg" for op in ops)
+
+    for bit in range(branches):
+        if not negatives(program):
+            break
+        candidate, names, _ = emit(legs, 1 << bit)
+        if negatives(candidate) < negatives(program):
+            program, outputs = candidate, names
+    tally, source = audit(program, outputs)
+    require([tally[k, "add"] for k in "ABC"] == counts, "SLP count mismatch")
+    core_neg = sum(tally[k, "neg"] for k in ("A", "B", "mul", "C"))
+    if slp_path is not None:
+        slp_path.write_text(source)
     return (f"PASS orbit label {record['orbit']}, Brent 729/729, outputs 9/9, "
-            f"det {[leg[0] for leg in legs]}, core {counts} = {sum(counts)}")
+            f"det {[leg[0] for leg in legs]}, core {counts} = {sum(counts)}, "
+            f"unary negations core={core_neg} input={tally['in', 'neg']} output={tally['out', 'neg']}, "
+            f"conversion adds input={tally['in', 'add']} output={tally['out', 'add']}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("bits", type=Path)
     parser.add_argument("records", type=Path, nargs="+")
+    parser.add_argument("--slp-dir", type=Path, help="write explicit straight-line assignments")
     args = parser.parse_args()
+    if args.slp_dir:
+        args.slp_dir.mkdir(parents=True, exist_ok=True)
     try:
         bits = args.bits.read_text().strip()
     except (OSError, UnicodeError) as error:
@@ -141,7 +165,10 @@ def main():
     status = 0
     for path in args.records:
         try:
-            print(path, verify(json.loads(path.read_text()), bits))
+            slp = args.slp_dir / (path.name.removesuffix(".gz").removesuffix(".json") + "_slp.py") if args.slp_dir else None
+            opener = gzip.open if path.suffix == ".gz" else open
+            with opener(path, "rt") as stream:
+                print(path, verify(json.load(stream), bits, slp))
         except (OSError, ValueError, KeyError, TypeError) as error:
             print(path, "FAIL", error)
             status = 1

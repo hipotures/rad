@@ -1,5 +1,9 @@
 """Translate the archived signed chains to Rust wire numbering without search."""
+import ast
+import gzip
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
 from verify_and_emit_lean import RES, ROOT, parse_cert_block
@@ -36,6 +40,26 @@ class CheckWitness(unittest.TestCase):
 
     def test_reference(self):
         self.assertIn("[11, 13, 27] = 51", verify(self.r, self.bits))
+
+    def test_explicit_orbit_four(self):
+        with gzip.open(ROOT / "evidence/20261220T1617Z-signs/orbit-0004.json.gz") as f:
+            record = json.load(f)
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "slp.py"
+            summary = verify(record, self.bits, path)
+            source = path.read_text()
+        self.assertIn("unary negations core=0 input=0 output=0", summary)
+        nodes = list(ast.walk(ast.parse(source)))
+        self.assertFalse(any(isinstance(n, ast.UnaryOp) for n in nodes))
+        self.assertEqual(sum(isinstance(n, ast.Mult) for n in nodes), 23)
+        self.assertEqual(sum(isinstance(n, (ast.Add, ast.Sub)) for n in nodes), 51 + 21 + 10)
+        namespace = {}
+        exec(source, {"__builtins__": {}}, namespace)
+        for i in range(9):
+            for j in range(9):
+                args = [int(k in (i, 9+j)) for k in range(18)]
+                expected = tuple(int(i%3 == j//3 and k == 3*(i//3) + j%3) for k in range(9))
+                self.assertEqual(namespace["multiply"](*args), expected)
 
     def test_negative(self):
         self.r["failed_leg"] = 1

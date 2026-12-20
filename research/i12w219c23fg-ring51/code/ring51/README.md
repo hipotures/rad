@@ -113,3 +113,10 @@ inequivalence, search completeness or a runtime comparison.
 Run `python3 code/test_verify_ring51.py` for the local regression tests.
 These use the archived model 12 converted to the JSON wire convention
 and five invalid variants. The server sweep files are external to Git.
+
+The checker also emits and replays explicit operations in memory. Add
+`--slp-dir work/audit` to save a Python function for each record.
+Check the separate unary counts for core, input and output. PASS indicates
+correct multiplication even if an output negation was needed. See the
+[orbit 4 sign audit](../../runs/20261220T1617Z-signs/report.md) for a
+retained zero-negation example.
