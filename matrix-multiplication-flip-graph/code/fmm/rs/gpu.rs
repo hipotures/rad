@@ -1,4 +1,4 @@
-//! Safe wrapper over the CUDA warp-per-walk F2 search (cuda/walk.cu).
+//! Safe wrapper over the CUDA warp-per-walk flip-graph search (cuda/).
 
 use crate::scheme::{Ring, Scheme};
 use crate::walk::Walker;
@@ -783,5 +783,68 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn gpu_kernel_occupancy_and_plateau_scaling() {
+        // Verify F2 S=2 (same kernel as kw5 r53, kSmem) and S=3 (kw5 naive) stay <= 80 regs (>= 6 blocks/SM).
+        let f443 = Scheme::naive_in(Format::new(4, 4, 3).unwrap(), Ring::F2);
+        let mut g_s2 = GpuSearch::new(&f443, GpuParams {
+            walks: 64,
+            flags: 1 | 2 | 8 | 16 | 32 | 1024 | 2048 | 65536 | 131072,
+            slack: 4,
+            ..params(0, 5000, 0)
+        }).unwrap();
+        assert_eq!(g_s2.slots, 2);
+        let r_s2 = g_s2.step(120_000).unwrap();
+        let info_s2 = g_s2.kernel_info();
+        eprintln!("F2 S=2 kernel_info: regs={} blocks/SM={} wpb={} sms={} smem={}",
+                  info_s2[0], info_s2[1], info_s2[2], info_s2[3], info_s2[4]);
+        assert!(info_s2[0] > 0 && info_s2[0] <= 80, "expected F2 S=2 regs <= 80, got {:?}", info_s2);
+        assert!(info_s2[1] >= 6, "expected F2 S=2 >= 6 blocks/SM, got {:?}", info_s2);
+        // Dynamic plateau scaling: at plateau=5000, 120k steps (< 320k) should not trigger stag>=16 reset storms.
+        assert!(r_s2.counters.resets < 64, "unexpected reset storm at plateau=5000: {}", r_s2.counters.resets);
+
+        let kw5 = Scheme::naive_in(Format::parse("kw5").unwrap(), Ring::F2);
+        let mut g_s3 = GpuSearch::new(&kw5, GpuParams {
+            walks: 64,
+            flags: 1 | 2 | 8 | 16 | 32 | 1024 | 2048 | 65536 | 131072,
+            slack: 4,
+            ..params(0, 5000, 0)
+        }).unwrap();
+        assert_eq!(g_s3.slots, 3);
+        let r_kw5 = g_s3.step(120_000).unwrap();
+        let info_s3 = g_s3.kernel_info();
+        eprintln!("F2 kw5 S=3 kernel_info: regs={} blocks/SM={} wpb={} sms={} smem={}",
+                  info_s3[0], info_s3[1], info_s3[2], info_s3[3], info_s3[4]);
+        assert!(info_s3[0] > 0 && info_s3[0] <= 80, "expected F2 kw5 S=3 regs <= 80, got {:?}", info_s3);
+        assert!(info_s3[1] >= 6, "expected F2 kw5 S=3 >= 6 blocks/SM, got {:?}", info_s3);
+        assert!(r_kw5.counters.resets < 64, "unexpected reset storm on kw5 plateau=5000: {}", r_kw5.counters.resets);
+
+        let ww5 = Scheme::naive_in(Format::parse("ww5").unwrap(), Ring::F2);
+        let mut g_ww5 = GpuSearch::new(&ww5, GpuParams {
+            walks: 32,
+            flags: 1 | 2 | 8 | 16 | 32 | 65536 | 131072,
+            slack: 1,
+            ..params(0, 25_000, 0)
+        }).unwrap();
+        let r_ww5 = g_ww5.step(100_000).unwrap();
+        assert!(r_ww5.counters.flips > 0);
+        g_ww5.best_scheme(r_ww5.best_walk).unwrap().verify().unwrap();
+
+        let f5_3 = Scheme::naive_in(Format::new(3, 3, 3).unwrap(), Ring::F5);
+        let mut g_f5 = GpuSearch::new(&f5_3, GpuParams {
+            walks: 32,
+            flags: 3947,
+            slack: 4,
+            ..params(0, 500, 0)
+        }).unwrap();
+        g_f5.step(1000).unwrap();
+        let info_f5 = g_f5.kernel_info();
+        eprintln!("F5V32 S=2 kernel_info: regs={} blocks/SM={} wpb={} sms={} smem={}",
+                  info_f5[0], info_f5[1], info_f5[2], info_f5[3], info_f5[4]);
+        assert!(info_f5[0] > 0 && info_f5[0] <= 128, "expected F5V32 regs <= 128, got {:?}", info_f5);
+        assert!(info_f5[1] >= 4, "expected F5V32 >= 4 blocks/SM, got {:?}", info_f5);
+        assert_eq!(info_f5[4], 12288);
     }
 }
