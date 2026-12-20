@@ -19,6 +19,8 @@ Independent Python verification ([`verify_and_emit_lean.py`](code/verify_and_emi
 
 ## Repository Layout
 
+- [Native Rust CPU search](code/ring51/README.md) — build, resume and verify on a CPU server. Historical model 12 maps to Rust orbit 16.
+
 - [GOAL.md](GOAL.md): Objective, constraints, and completion criteria.
 - [input-manifest.json](input-manifest.json): Upstream inputs, pinned revisions, and fixture hashes.
 - [reproduce.md](reproduce.md): Ordered build, search, verification, and Lean instructions.
