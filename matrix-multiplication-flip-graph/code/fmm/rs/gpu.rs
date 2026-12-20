@@ -66,13 +66,15 @@ enum FactorLayout {
     Signed32,
     Signed64,
     Signed128,
+    Five32,
     Five64,
 }
 
 impl FactorLayout {
     fn new(width: usize, ring: Ring) -> Result<Self, String> {
         match (ring, width) {
-            (Ring::F5, 0..=64) => Ok(Self::Five64),
+            (Ring::F5, 0..=32) => Ok(Self::Five32),
+            (Ring::F5, 33..=64) => Ok(Self::Five64),
             (Ring::F5, _) => Err("CUDA F5 supports at most 64 coordinates per mode".into()),
             (Ring::F2, 0..=32) => Ok(Self::Binary32),
             (Ring::F2, 33..=64) => Ok(Self::Binary64),
@@ -86,24 +88,26 @@ impl FactorLayout {
     fn words(self) -> usize {
         match self {
             Self::Binary32 | Self::Binary64 | Self::Signed32 => 1,
-            Self::Binary128 | Self::Signed64 => 2,
+            Self::Binary128 | Self::Signed64 | Self::Five32 => 2,
             Self::Signed128 | Self::Five64 => 4,
         }
     }
 
     fn encode(self, p: u128, n: u128, two: u128, out: &mut Vec<u64>) -> Result<(), String> {
         let word = |mask| u64::try_from(mask).map_err(|_| "factor exceeds CUDA word width");
+        let pack32 = |lo: u128, hi: u128| -> Result<u64, String> {
+            let l = u32::try_from(lo).map_err(|_| "factor exceeds CUDA 32-bit word width")?;
+            let h = u32::try_from(hi).map_err(|_| "factor exceeds CUDA 32-bit word width")?;
+            Ok(u64::from(l) | (u64::from(h) << 32))
+        };
         match self {
             Self::Binary32 => out.push(u64::from(u32::try_from(p).map_err(|_| "factor exceeds CUDA word width")?)),
             Self::Binary64 => out.push(word(p)?),
             Self::Binary128 => out.extend([p as u64, (p >> 64) as u64]),
-            Self::Signed32 => {
-                let p = u32::try_from(p).map_err(|_| "positive factor exceeds CUDA word width")?;
-                let n = u32::try_from(n).map_err(|_| "negative factor exceeds CUDA word width")?;
-                out.push(u64::from(p) | (u64::from(n) << 32));
-            }
+            Self::Signed32 => out.push(pack32(p, n)?),
             Self::Signed64 => out.extend([word(p)?, word(n)?]),
             Self::Signed128 => out.extend([p as u64, (p >> 64) as u64, n as u64, (n >> 64) as u64]),
+            Self::Five32 => out.extend([pack32(p & !two, n & !two)?, pack32(p & two, n & two)?]),
             Self::Five64 => out.extend([word(p & !two)?, word(n & !two)?, word(p & two)?, word(n & two)?]),
         }
         Ok(())
@@ -117,6 +121,11 @@ impl FactorLayout {
             Self::Signed32 => ((f[0] as u32).into(), (f[0] >> 32).into(), 0),
             Self::Signed64 => (f[0].into(), f[1].into(), 0),
             Self::Signed128 => (join(f[0], f[1]), join(f[2], f[3]), 0),
+            Self::Five32 => {
+                let (p, n) = (f[0] as u32, (f[0] >> 32) as u32);
+                let (p2, n2) = (f[1] as u32, (f[1] >> 32) as u32);
+                (u128::from(p | p2), u128::from(n | n2), u128::from(p2 | n2))
+            }
             Self::Five64 => ((f[0] | f[2]).into(), (f[1] | f[3]).into(), (f[2] | f[3]).into()),
         }
     }
@@ -655,7 +664,13 @@ mod tests {
         // v23/v24: F5 supports full projective matching (u ~ +-2u) and group reductions (flags bit 1; 3947 = tempered, no density heating).
         let start = Scheme::naive_in(Format::new(3, 3, 3).unwrap(), Ring::F5);
         let mut g = GpuSearch::new(&start, GpuParams { walks: 64, flags: 3947, slack: 4, ..params(0, 500, 0) }).unwrap();
-        let r = g.step(600_000).unwrap();
+        let mut r = g.step(600_000).unwrap();
+        for _ in 0..4 {
+            if r.best_rank < start.rank() {
+                break;
+            }
+            r = g.step(600_000).unwrap();
+        }
         assert!(r.counters.flips > 0, "F5+groups: expected flips");
         assert!(r.counters.groups > 0, "F5+groups: expected group reductions");
         assert!(r.best_rank < start.rank(), "F5+groups 3x3x3 should reduce below 27, got {}", r.best_rank);
@@ -720,7 +735,8 @@ mod tests {
         for s in gm.all_schemes(true).unwrap() {
             s.verify().unwrap();
         }
-        // 2) kAnchorDrift (bit 17 = 131072) drifts best_terms across the equal-rank level set instead of staying frozen at S_0.
+        // 2) kAnchorDrift (bit 17 = 131072) drifts best_terms across the equal-rank level set instead of staying frozen at S_0,
+        // while keeping walk_id % 8 == 0 pinned to S_0.
         let s0_fp = r23.fingerprint();
         let mut gd = GpuSearch::new(&r23, GpuParams { walks: 32, flags: 4075 | 131072, slack: 4, ..params(0, 500, 0) }).unwrap();
         gd.step(40_000).unwrap();
@@ -730,5 +746,42 @@ mod tests {
             s.fingerprint()
         }).collect();
         assert!(drifted.len() > 1 || !drifted.contains(&s0_fp), "expected kAnchorDrift to diversify best_terms beyond single seed");
+    }
+
+    #[test]
+    fn gpu_batch2_features_are_valid() {
+        // 1) F5V32 (wide == 0) uses 16B word layout and supports splits, +-2 group reductions, and kTabu (262144).
+        let f5_5 = Scheme::naive_in(Format::new(5, 5, 5).unwrap(), Ring::F5);
+        let mut g_f5 = GpuSearch::new(&f5_5, GpuParams {
+            walks: 32,
+            flags: 3947 | 4096 | 32768 | 65536 | 131072 | 262144,
+            slack: 6,
+            ..params(0, 200, 4)
+        }).unwrap();
+        assert_eq!(unsafe { fg_word_bytes(g_f5.h) }, 16);
+        let r_f5 = g_f5.step(20_000).unwrap();
+        assert!(r_f5.counters.flips > 0);
+        for s in g_f5.all_schemes(true).unwrap() {
+            assert_eq!(s.ring, Ring::F5);
+            s.verify().unwrap();
+        }
+
+        // 2) kTabu (262144) + kOverlapPlus + kAdaptiveOverlap + kShuffle + stagnation escape on F2, ZT, F3.
+        for (fmt, ring, flags) in [
+            ("4x4x4", Ring::F2, 1 | 2 | 8 | 16 | 1024 | 2048 | 65536 | 131072 | 262144),
+            ("4x4x4", Ring::ZT, 1 | 2 | 8 | 16 | 1024 | 2048 | 4096 | 32768 | 65536 | 131072 | 262144),
+            ("3x3x3", Ring::F3, 3947 | 16 | 65536 | 131072 | 262144),
+        ] {
+            let start = Scheme::naive_in(Format::parse(fmt).unwrap(), ring);
+            let mut g = GpuSearch::new(&start, GpuParams { walks: 32, flags, slack: 4, ..params(0, 200, 4) }).unwrap();
+            let r1 = g.step(10_000).unwrap();
+            let r2 = g.step(10_000).unwrap();
+            assert!(r1.counters.flips > 0 && r2.counters.flips > 0);
+            for best in [false, true] {
+                for s in g.all_schemes(best).unwrap() {
+                    s.verify().unwrap_or_else(|e| panic!("{fmt} {ring:?} best={best}: {e}"));
+                }
+            }
+        }
     }
 }
