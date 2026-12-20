@@ -1,0 +1,72 @@
+Verified Z records: 2881 (cleared from Q: 0)
+Verified Q-only (non-unit term scale) records: 313
+Verified F2-only records: 1
+Failures: 0 []
+
+=== max_abs distribution across verified Z ===
+Counter({1: 1601, 2: 883, 3: 392, 4: 5})
+
+=== f2_ok and f2_zero_terms distribution ===
+f2_ok: Counter({True: 2881})
+f2_zero_terms: Counter({0: 2881})
+
+=== sum_d_z distribution by max_abs==1 vs max_abs>=2 ===
+
+binary (max_abs=1): n=1601, min_d_Z=60, min_floor=53
+  sum_d_z hist (lowest 15): [(60, 6), (61, 9), (62, 38), (63, 119), (64, 113), (65, 308), (66, 469), (67, 425), (68, 105), (69, 9)]
+  std_floor hist (lowest 10): [(53, 1), (54, 3), (55, 6), (56, 12), (57, 10), (58, 27), (59, 55), (60, 63), (61, 125), (62, 158)]
+  Top 15 lowest sum_d_z:
+    d_Z=[21, 19, 20](60) floor=54 d_F2=[21, 19, 20](60) f2_ok=True zt=0 max=1 nnz=143 fmm/3x3x3_m23_c88_ZT.json
+    d_Z=[21, 20, 19](60) floor=54 d_F2=[21, 20, 19](60) f2_ok=True zt=0 max=1 nnz=143 r23ds/3x3x3_m23_def7680b4abcb2253b6db06340a5a0e7e4d85e7a_ZT
+    d_Z=[21, 20, 19](60) floor=54 d_F2=[21, 20, 19](60) f2_ok=True zt=0 max=1 nnz=144 r23ds/3x3x3_m23_f9165fbd01ac86b6b3b7e805cacf3e7279227015_ZT
+    d_Z=[20, 20, 20](60) floor=55 d_F2=[20, 20, 20](60) f2_ok=True zt=0 max=1 nnz=152 fmm/3x3x3_m23_additions60_ZT.json
+    d_Z=[20, 20, 20](60) floor=55 d_F2=[20, 20, 20](60) f2_ok=True zt=0 max=1 nnz=152 kparasha_best.json
+    d_Z=[20, 20, 20](60) floor=58 d_F2=[20, 20, 20](60) f2_ok=True zt=0 max=1 nnz=148 r23ds/3x3x3_m23_973dc09cb9820edb30408362f980b04d9c6bef8d_ZT
+    d_Z=[22, 20, 19](61) floor=53 d_F2=[22, 20, 19](61) f2_ok=True zt=0 max=1 nnz=177 gg611_r23_Q.json
+    d_Z=[19, 20, 22](61) floor=55 d_F2=[19, 20, 22](61) f2_ok=True zt=0 max=1 nnz=146 r23ds/3x3x3_m23_317a868554f879345dc935b71509cafcc249d08e_ZT
+    d_Z=[20, 21, 20](61) floor=55 d_F2=[20, 21, 20](61) f2_ok=True zt=0 max=1 nnz=146 r23ds/3x3x3_m23_526f4e15810e5dac5d6288dea502c00eed371485_ZT
+    d_Z=[22, 20, 19](61) floor=55 d_F2=[22, 20, 19](61) f2_ok=True zt=0 max=1 nnz=147 r23ds/3x3x3_m23_527824d8a9666ed58d61900ba78d8d3618c6dfc6_ZT
+    d_Z=[22, 20, 19](61) floor=55 d_F2=[21, 20, 19](60) f2_ok=True zt=0 max=1 nnz=152 r23ds/3x3x3_m23_3afeda532248ee46036a121a5e4992f47c08b188_ZT
+    d_Z=[22, 19, 20](61) floor=56 d_F2=[22, 19, 20](61) f2_ok=True zt=0 max=1 nnz=148 r23ds/3x3x3_m23_46468efd78fbc73ee5c8db9e041473ebcdc2ace7_ZT
+    d_Z=[22, 20, 19](61) floor=57 d_F2=[21, 20, 19](60) f2_ok=True zt=0 max=1 nnz=151 r23ds/3x3x3_m23_e0f4ef7d067b4ee6ce386a0135e58dfff6fe4621_ZT
+    d_Z=[19, 22, 20](61) floor=59 d_F2=[19, 22, 20](61) f2_ok=True zt=0 max=1 nnz=145 r23ds/3x3x3_m23_e8ce03a08e935f93c788f4ae181d8faa4e543dac_ZT
+    d_Z=[22, 19, 20](61) floor=60 d_F2=[22, 19, 20](61) f2_ok=True zt=0 max=1 nnz=146 r23ds/3x3x3_m23_33c3c0f51cf1ddde65db6eb347e27434ec2eb61e_ZT
+
+NON-BINARY (max_abs>=2): n=1280, min_d_Z=63, min_floor=58
+  sum_d_z hist (lowest 15): [(63, 3), (64, 18), (65, 111), (66, 326), (67, 633), (68, 178), (69, 11)]
+  std_floor hist (lowest 10): [(58, 1), (59, 1), (60, 8), (61, 8), (62, 35), (63, 105), (64, 162), (65, 145), (66, 193), (67, 176)]
+  Top 15 lowest sum_d_z:
+    d_Z=[21, 21, 21](63) floor=58 d_F2=[21, 21, 21](63) f2_ok=True zt=0 max=2 nnz=161 r23ds/3x3x3_m23_738c2ed15a9d64f6aa4fe214c24d61693837a57b_Z
+    d_Z=[23, 21, 19](63) floor=60 d_F2=[23, 21, 19](63) f2_ok=True zt=0 max=2 nnz=165 alphatensor/factorizations_r.npz
+    d_Z=[23, 21, 19](63) floor=60 d_F2=[23, 21, 19](63) f2_ok=True zt=0 max=2 nnz=165 fmm/3x3x3_m23_Z.json
+    d_Z=[22, 20, 22](64) floor=59 d_F2=[22, 19, 21](62) f2_ok=True zt=0 max=2 nnz=162 r23ds/3x3x3_m23_48d755c0d70ff3eec90fbc822352d8e63b7ea875_Z
+    d_Z=[22, 20, 22](64) floor=60 d_F2=[22, 20, 22](64) f2_ok=True zt=0 max=2 nnz=161 r23ds/3x3x3_m23_6d9f1d99530cd11fb4d105340c85b18225031101_Z
+    d_Z=[21, 23, 20](64) floor=60 d_F2=[21, 22, 19](62) f2_ok=True zt=0 max=2 nnz=171 r23ds/3x3x3_m23_4ea869bd45be30ed897356fbaf532b35237e4071_Z
+    d_Z=[20, 21, 23](64) floor=61 d_F2=[20, 21, 23](64) f2_ok=True zt=0 max=2 nnz=160 r23ds/3x3x3_m23_b86160346ce72297856dbf12f9cc90ae75878cfb_Z
+    d_Z=[21, 23, 20](64) floor=61 d_F2=[21, 23, 20](64) f2_ok=True zt=0 max=2 nnz=161 r23ds/3x3x3_m23_ebac43034503c1f63c50b04ba8bebf0c17c5c3e7_Z
+    d_Z=[21, 20, 23](64) floor=62 d_F2=[21, 20, 22](63) f2_ok=True zt=0 max=2 nnz=170 r23ds/3x3x3_m23_f6fd950b93960c76ec4d65a72d773ed8d065dd54_Z
+    d_Z=[20, 22, 22](64) floor=63 d_F2=[20, 22, 22](64) f2_ok=True zt=0 max=2 nnz=181 r23ds/3x3x3_m23_1cedcf08f8bf2893618075f6f651794e44d280aa_Z
+    d_Z=[23, 20, 21](64) floor=64 d_F2=[23, 20, 20](63) f2_ok=True zt=0 max=2 nnz=160 r23ds/3x3x3_m23_62721e863e9a0a97fa3e88a2baca187716b4191e_Z
+    d_Z=[23, 20, 21](64) floor=64 d_F2=[23, 20, 21](64) f2_ok=True zt=0 max=2 nnz=160 r23ds/3x3x3_m23_a3a629613543bb98075a189a33dfb020e101b935_Z
+    d_Z=[23, 20, 21](64) floor=64 d_F2=[23, 20, 21](64) f2_ok=True zt=0 max=2 nnz=160 r23ds/3x3x3_m23_ac5bf991aa5d120a59ae3945ec86661a4519be09_Z
+    d_Z=[20, 23, 21](64) floor=64 d_F2=[20, 23, 21](64) f2_ok=True zt=0 max=3 nnz=161 r23ds/3x3x3_m23_506ae1f91e7c8ae41872ba6b91251d28a4d30220_Z
+    d_Z=[23, 20, 21](64) floor=64 d_F2=[22, 20, 21](63) f2_ok=True zt=0 max=3 nnz=162 r23ds/3x3x3_m23_364a070533b0d4aa58673cd18f5cfbe7cd85460b_Z
+
+=== Q-only summary ===
+d_Q min: 63 hist: [(63, 2), (64, 4), (65, 43), (66, 76), (67, 112), (68, 71), (69, 5)]
+L (lcm scale denom) counts: [(2, 252), (4, 57), (3, 4)]
+dens top: [((1, 2), 309), ((1, 3), 4)]
+Top 10 lowest sum_d_q:
+    d_Q=[21, 22, 20](63) L=2 dens=[1, 2] nnz=153 r23ds/3x3x3_m23_51f66bde746f3f854285e8e8af1d72ebd355f959_Q
+    d_Q=[21, 22, 20](63) L=2 dens=[1, 2] nnz=156 r23ds/3x3x3_m23_4c70f5e09dbd6b650e281aaeb712207ed6d1eb47_Q
+    d_Q=[20, 22, 22](64) L=2 dens=[1, 2] nnz=156 r23ds/3x3x3_m23_8bdd4a7c2d9ac2360069e54eadeda39164653971_Q
+    d_Q=[22, 23, 19](64) L=2 dens=[1, 2] nnz=158 r23ds/3x3x3_m23_b6b940c38ed42ea89028b4f5fe573c1483bd17fe_Q
+    d_Q=[22, 21, 21](64) L=2 dens=[1, 2] nnz=164 r23ds/3x3x3_m23_f586ba170124b47f82b4403529cda47fb675770f_Q
+    d_Q=[22, 21, 21](64) L=2 dens=[1, 2] nnz=183 r23ds/3x3x3_m23_04d90488ffc0de42a8bc085f7653e84dfa9d363d_Q
+    d_Q=[21, 23, 21](65) L=2 dens=[1, 2] nnz=154 r23ds/3x3x3_m23_7e218604d9de63311c142a0eabaca196b97aae70_Q
+    d_Q=[21, 23, 21](65) L=2 dens=[1, 2] nnz=155 r23ds/3x3x3_m23_303c64af388e874b5034b0a2b437ce49a576b9eb_Q
+    d_Q=[21, 23, 21](65) L=2 dens=[1, 2] nnz=155 r23ds/3x3x3_m23_a99e6a206fb4d2158affb598c909d12ae357f057_Q
+    d_Q=[20, 22, 23](65) L=2 dens=[1, 2] nnz=155 r23ds/3x3x3_m23_76120ac2a8e3c1818d5804df59a36bd596f3ad26_Q
+
+=== Non-binary Z with f2_zero_terms > 0 (mod-2 rank collapse!) ===
+Count: 0
