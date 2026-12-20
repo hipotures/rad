@@ -414,6 +414,173 @@ fn inv_mod(x: u8, p: u8) -> u8 {
     (1..p).find(|&y| mul_mod(x, y, p) == 1).unwrap_or(0)
 }
 
+const EARLY_DENS: &[i64] = &[1, 2, 3, 4, 5, 6, 8, 10, 12, 16];
+
+/// De Groote / Pullagurla p-adic cyclic trace obstruction gate (`T0, T1, T2, T3`) for rational schemes.
+/// Delegates to [`crate::lift::check_z_orbit_trace_obstruction`] and applies strictly to `Format::MatMul`.
+pub fn check_z_orbit_trace_obstruction(
+    fmt: crate::scheme::Format,
+    q: &[[Vec<(i64, i64)>; 3]],
+) -> Option<crate::lift::TraceObstruction> {
+    let converted: Vec<[Vec<(i64, u64)>; 3]> = q
+        .iter()
+        .map(|term| {
+            [0, 1, 2].map(|m_idx| {
+                term[m_idx]
+                    .iter()
+                    .map(|&(p, d)| {
+                        if d < 0 {
+                            (-p, (-d) as u64)
+                        } else {
+                            (p, d as u64)
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            })
+        })
+        .collect();
+    crate::lift::check_z_orbit_trace_obstruction(fmt, &converted)
+}
+
+/// Fixed-denominator early-exit check at intermediate p-adic steps (`step >= 4`).
+/// Checks `d in EARLY_DENS` (skipping `p | d`) and verifies exact Brent equations (`mismatches == 0`)
+/// before constructing reduced rational terms.
+#[allow(clippy::too_many_arguments)]
+fn f3_try_fixed_den_early_exit(
+    r: usize,
+    da: usize,
+    db: usize,
+    dc: usize,
+    pi: i128,
+    a: &[i128],
+    b: &[i128],
+    c: &[i128],
+    targets: &[i128],
+    modulus: i128,
+    a_num: &mut Vec<i128>,
+    b_num: &mut Vec<i128>,
+    c_num: &mut Vec<i128>,
+    exact: &mut [i128],
+    ia: &mut Vec<(usize, i128)>,
+    ib: &mut Vec<(usize, i128)>,
+    ic: &mut Vec<(usize, i128)>,
+) -> Option<(Vec<[Vec<(i64, i64)>; 3]>, i64)> {
+    let bound = modulus / 4;
+    if bound <= 0 {
+        return None;
+    }
+    let m = da * db * dc;
+    a_num.resize(da * r, 0);
+    b_num.resize(db * r, 0);
+    c_num.resize(dc * r, 0);
+
+    'dens: for &den in EARLY_DENS {
+        let den_i = den as i128;
+        if den_i % pi == 0 {
+            continue;
+        }
+        for idx in 0..(da * r) {
+            let v = balanced(a[idx] * den_i, modulus);
+            if v.abs() > bound { continue 'dens; }
+            a_num[idx] = v;
+        }
+        for idx in 0..(db * r) {
+            let v = balanced(b[idx] * den_i, modulus);
+            if v.abs() > bound { continue 'dens; }
+            b_num[idx] = v;
+        }
+        for idx in 0..(dc * r) {
+            let v = balanced(c[idx] * den_i, modulus);
+            if v.abs() > bound { continue 'dens; }
+            c_num[idx] = v;
+        }
+        let Some(d3) = den_i.checked_mul(den_i).and_then(|v| v.checked_mul(den_i)) else {
+            continue;
+        };
+        exact.fill(0);
+        for t in 0..r {
+            ia.clear();
+            ib.clear();
+            ic.clear();
+            for i in 0..da {
+                let v = a_num[i * r + t];
+                if v != 0 { ia.push((i, v)); }
+            }
+            if ia.is_empty() { continue; }
+            for j in 0..db {
+                let v = b_num[j * r + t];
+                if v != 0 { ib.push((j, v)); }
+            }
+            if ib.is_empty() { continue; }
+            for k in 0..dc {
+                let v = c_num[k * r + t];
+                if v != 0 { ic.push((k, v)); }
+            }
+            if ic.is_empty() { continue; }
+            for &(i, av) in ia.iter() {
+                for &(j, bv) in ib.iter() {
+                    let Some(ab) = av.checked_mul(bv) else { continue 'dens; };
+                    let row = (i * db + j) * dc;
+                    for &(k, cv) in ic.iter() {
+                        let Some(prod) = ab.checked_mul(cv) else { continue 'dens; };
+                        let Some(acc) = exact[row + k].checked_add(prod) else { continue 'dens; };
+                        exact[row + k] = acc;
+                    }
+                }
+            }
+        }
+        for pos in 0..m {
+            let Some(want) = d3.checked_mul(targets[pos]) else { continue 'dens; };
+            if exact[pos] != want {
+                continue 'dens;
+            }
+        }
+        let mut q_terms = Vec::with_capacity(r);
+        let mut max_den = 1i64;
+        for t in 0..r {
+            let mut va = Vec::with_capacity(da);
+            let mut vb = Vec::with_capacity(db);
+            let mut vc = Vec::with_capacity(dc);
+            for i in 0..da {
+                let num = a_num[i * r + t];
+                if num == 0 {
+                    va.push((0, 1));
+                } else {
+                    let g = gcd_i128(num, den_i);
+                    let q = (den_i / g) as i64;
+                    max_den = max_den.max(q);
+                    va.push(((num / g) as i64, q));
+                }
+            }
+            for j in 0..db {
+                let num = b_num[j * r + t];
+                if num == 0 {
+                    vb.push((0, 1));
+                } else {
+                    let g = gcd_i128(num, den_i);
+                    let q = (den_i / g) as i64;
+                    max_den = max_den.max(q);
+                    vb.push(((num / g) as i64, q));
+                }
+            }
+            for k in 0..dc {
+                let num = c_num[k * r + t];
+                if num == 0 {
+                    vc.push((0, 1));
+                } else {
+                    let g = gcd_i128(num, den_i);
+                    let q = (den_i / g) as i64;
+                    max_den = max_den.max(q);
+                    vc.push(((num / g) as i64, q));
+                }
+            }
+            q_terms.push([va, vb, vc]);
+        }
+        return Some((q_terms, max_den));
+    }
+    None
+}
+
 /// Residue prime of the scheme's ring (F3 -> 3, F5 -> 5, D003 5-adic lift).
 fn ring_prime(s: &Scheme) -> u8 {
     if s.ring == Ring::F5 { 5 } else { 3 }
@@ -1034,12 +1201,278 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
             let kind = if searched_targets.is_some() { attempt - 1 } else { attempt };
             make_slice_targets(kind, &mut rng)
         };
-        // Hensel lift mod p -> p^k using sparse forward tape + back-substitution.
+        // Hensel lift mod p -> p^k using sparse forward tape + back-substitution,
+        // with fixed-denominator early-exit checks (k >= 4) and quadratic Newton doubling (p^k -> p^{2k}).
+        let target_prec = max_steps + 1;
         let mut modulus: i128 = pi;
+        let mut prec: u32 = 1;
+        let mut doubling_failed = false;
         let mut rhs = vec![0u8; nrows];
         let mut dv = vec![0u8; n];
+        let mut rem_b = vec![0i128; m];
+        let mut j_buf = vec![0i128; m];
+        let mut a_cand = vec![0i128; da * r];
+        let mut b_cand = vec![0i128; db * r];
+        let mut c_cand = vec![0i128; dc * r];
+        let mut a_num = Vec::new();
+        let mut b_num = Vec::new();
+        let mut c_num = Vec::new();
+        let mut exact_buf = vec![0i128; m];
+        let mut da_terms: Vec<(usize, i128)> = Vec::with_capacity(da);
+        let mut db_terms: Vec<(usize, i128)> = Vec::with_capacity(db);
+        let mut dc_terms: Vec<(usize, i128)> = Vec::with_capacity(dc);
+        let mut vw_entries: Vec<(u32, i128)> = Vec::new();
+        let mut uw_entries: Vec<(u32, i128)> = Vec::new();
+        let mut uv_entries: Vec<(u32, i128)> = Vec::new();
+        let mut vw_ranges: Vec<(usize, usize)> = vec![(0, 0); r];
+        let mut uw_ranges: Vec<(usize, usize)> = vec![(0, 0); r];
+        let mut uv_ranges: Vec<(usize, usize)> = vec![(0, 0); r];
 
-        for step in 1..=max_steps {
+        let replay_ops = |rhs_buf: &mut [u8]| {
+            for &op in &ops {
+                let tag = op >> 62;
+                let f = ((op >> 58) & 0xf) as u8;
+                let dst = ((op >> 29) & 0x1fff_ffff) as usize;
+                let src = (op & 0x1fff_ffff) as usize;
+                if tag == 0 {
+                    rhs_buf[dst] = mul_mod(rhs_buf[dst], f, pr);
+                } else {
+                    let v = rhs_buf[src];
+                    if v != 0 {
+                        rhs_buf[dst] = sub_mod(rhs_buf[dst], mul_mod(f, v, pr), pr);
+                    }
+                }
+            }
+        };
+
+        let back_sub = |rhs_buf: &[u8],
+                        a_cur: &[i128],
+                        b_cur: &[i128],
+                        c_cur: &[i128],
+                        cur_mod: i128,
+                        next_m: i128,
+                        dv_out: &mut [u8]| {
+            dv_out.fill(0);
+            for (&f, &tgt) in free_cols.iter().zip(&free_target) {
+                let (mode, entry, tt) = vars[f];
+                let cur_v = match mode {
+                    0 => a_cur[entry * r + tt],
+                    1 => b_cur[entry * r + tt],
+                    _ => c_cur[entry * r + tt],
+                };
+                let diff = (tgt - cur_v).rem_euclid(next_m);
+                dv_out[f] = ((diff / cur_mod) % pi) as u8;
+            }
+            for &(pcol, row_id) in pivot_order.iter().rev() {
+                let mut v = rhs_buf[row_id];
+                if let Some((_, tail)) = &pivots[pcol] {
+                    for &(c_idx, pv) in tail {
+                        let dc_ = dv_out[c_idx];
+                        if dc_ != 0 {
+                            v = sub_mod(v, mul_mod(pv, dc_, pr), pr);
+                        }
+                    }
+                }
+                dv_out[pcol] = v;
+            }
+        };
+
+        while prec < target_prec {
+            if prec >= 5 && !doubling_failed {
+                let next_prec = (prec * 2).min(target_prec);
+                let step_prec = next_prec - prec;
+                let m_step = pi.pow(step_prec);
+                let m_next = pi.pow(next_prec);
+                compute_residual_term_first(r, da, db, dc, &a, &b, &c, &targets, Some(m_next), &mut sum, &mut ia, &mut ib, &mut ic);
+                if sum.iter().any(|&v| v % modulus != 0) {
+                    doubling_failed = true;
+                    continue;
+                }
+                for pos in 0..m {
+                    rem_b[pos] = (-(sum[pos] / modulus)).rem_euclid(m_step);
+                }
+
+                // Precompute sparse Jacobian slices modulo m_step for J(x) * dv.
+                vw_entries.clear();
+                uw_entries.clear();
+                uv_entries.clear();
+                for t in 0..r {
+                    ia.clear();
+                    ib.clear();
+                    ic.clear();
+                    for i in 0..da {
+                        let v = a[i * r + t].rem_euclid(m_step);
+                        if v != 0 { ia.push((i, v)); }
+                    }
+                    for j in 0..db {
+                        let v = b[j * r + t].rem_euclid(m_step);
+                        if v != 0 { ib.push((j, v)); }
+                    }
+                    for k in 0..dc {
+                        let v = c[k * r + t].rem_euclid(m_step);
+                        if v != 0 { ic.push((k, v)); }
+                    }
+                    let vw_s = vw_entries.len();
+                    for &(j, bv) in &ib {
+                        let j_off = j * dc;
+                        for &(k, cv) in &ic {
+                            vw_entries.push(((j_off + k) as u32, (bv * cv) % m_step));
+                        }
+                    }
+                    vw_ranges[t] = (vw_s, vw_entries.len());
+
+                    let uw_s = uw_entries.len();
+                    for &(i, av) in &ia {
+                        let i_off = i * db * dc;
+                        for &(k, cv) in &ic {
+                            uw_entries.push(((i_off + k) as u32, (av * cv) % m_step));
+                        }
+                    }
+                    uw_ranges[t] = (uw_s, uw_entries.len());
+
+                    let uv_s = uv_entries.len();
+                    for &(i, av) in &ia {
+                        let i_off = i * db;
+                        for &(j, bv) in &ib {
+                            uv_entries.push((((i_off + j) * dc) as u32, (av * bv) % m_step));
+                        }
+                    }
+                    uv_ranges[t] = (uv_s, uv_entries.len());
+                }
+
+                a_cand.copy_from_slice(&a);
+                b_cand.copy_from_slice(&b);
+                c_cand.copy_from_slice(&c);
+                let mut p_j = 1i128;
+                let mut sub_ok = true;
+                for j in 0..step_prec {
+                    let cur_m = modulus * p_j;
+                    let cur_next_m = cur_m * pi;
+                    let z_bad = zero_pos.iter().filter(|&&pos| (rem_b[pos] / p_j) % pi != 0).count();
+                    for (row_id, &pos) in active_pos.iter().enumerate() {
+                        rhs[row_id] = ((rem_b[pos] / p_j) % pi) as u8;
+                    }
+                    replay_ops(&mut rhs);
+                    let d_bad = check_rows.iter().filter(|&&id| rhs[id] != 0).count();
+                    if z_bad + d_bad > 0 {
+                        if j == 0 {
+                            if std::env::var_os("FMM_LIFT_DEBUG").is_some() {
+                                eprintln!(
+                                    "lift-debug: attempt {attempt} step {prec}: {z_bad} zero + {d_bad} dep rows inconsistent (support_only={support_only}, free={})",
+                                    free_cols.len()
+                                );
+                            }
+                            continue 'att;
+                        }
+                        sub_ok = false;
+                        break;
+                    }
+                    back_sub(&rhs, &a_cand, &b_cand, &c_cand, cur_m, cur_next_m, &mut dv);
+                    for pcol in 0..n {
+                        let dg = dv[pcol];
+                        if dg == 0 {
+                            continue;
+                        }
+                        let d_bal = if dg as i128 * 2 < pi { dg as i128 } else { dg as i128 - pi };
+                        let (mode, entry, t) = vars[pcol];
+                        match mode {
+                            0 => a_cand[entry * r + t] = balanced(a_cand[entry * r + t] + cur_m * d_bal, m_next),
+                            1 => b_cand[entry * r + t] = balanced(b_cand[entry * r + t] + cur_m * d_bal, m_next),
+                            _ => c_cand[entry * r + t] = balanced(c_cand[entry * r + t] + cur_m * d_bal, m_next),
+                        }
+                    }
+                    if j + 1 < step_prec {
+                        j_buf.fill(0);
+                        for t in 0..r {
+                            da_terms.clear();
+                            db_terms.clear();
+                            dc_terms.clear();
+                            for i in 0..da {
+                                let col = a_col[i * r + t];
+                                if col != usize::MAX && dv[col] != 0 {
+                                    let dg = dv[col] as i128;
+                                    da_terms.push((i, if dg * 2 < pi { dg } else { dg - pi }));
+                                }
+                            }
+                            if !da_terms.is_empty() {
+                                let (s, e) = vw_ranges[t];
+                                for &(i, di) in &da_terms {
+                                    let i_off = i * db * dc;
+                                    for &(jk, vw) in &vw_entries[s..e] {
+                                        j_buf[i_off + jk as usize] += di * vw;
+                                    }
+                                }
+                            }
+                            for jj in 0..db {
+                                let col = b_col[jj * r + t];
+                                if col != usize::MAX && dv[col] != 0 {
+                                    let dg = dv[col] as i128;
+                                    db_terms.push((jj, if dg * 2 < pi { dg } else { dg - pi }));
+                                }
+                            }
+                            if !db_terms.is_empty() {
+                                let (s, e) = uw_ranges[t];
+                                for &(jj, dj) in &db_terms {
+                                    let j_off = jj * dc;
+                                    for &(ik, uw) in &uw_entries[s..e] {
+                                        j_buf[ik as usize + j_off] += dj * uw;
+                                    }
+                                }
+                            }
+                            for k in 0..dc {
+                                let col = c_col[k * r + t];
+                                if col != usize::MAX && dv[col] != 0 {
+                                    let dg = dv[col] as i128;
+                                    dc_terms.push((k, if dg * 2 < pi { dg } else { dg - pi }));
+                                }
+                            }
+                            if !dc_terms.is_empty() {
+                                let (s, e) = uv_ranges[t];
+                                for &(k, dk) in &dc_terms {
+                                    for &(ij, uv) in &uv_entries[s..e] {
+                                        j_buf[ij as usize + k] += dk * uv;
+                                    }
+                                }
+                            }
+                        }
+                        for pos in 0..m {
+                            rem_b[pos] = (rem_b[pos] - p_j * (j_buf[pos] % m_step)).rem_euclid(m_step);
+                        }
+                        p_j *= pi;
+                    }
+                }
+                if sub_ok {
+                    compute_residual_term_first(r, da, db, dc, &a_cand, &b_cand, &c_cand, &targets, Some(m_next), &mut sum, &mut ia, &mut ib, &mut ic);
+                    if sum.iter().all(|&v| v.rem_euclid(m_next) == 0) {
+                        a.copy_from_slice(&a_cand);
+                        b.copy_from_slice(&b_cand);
+                        c.copy_from_slice(&c_cand);
+                        modulus = m_next;
+                        prec = next_prec;
+                        let completed_step = prec - 1;
+                        out.lifted_steps = out.lifted_steps.max(completed_step);
+                        if completed_step >= 4 {
+                            limit_attempts = max_attempts;
+                        }
+                        if prec < target_prec {
+                            if let Some((q_terms, max_den)) = f3_try_fixed_den_early_exit(
+                                r, da, db, dc, pi, &a, &b, &c, &targets, modulus,
+                                &mut a_num, &mut b_num, &mut c_num, &mut exact_buf, &mut ia, &mut ib, &mut ic,
+                            ) {
+                                out.recon_fails = 0;
+                                out.max_den = max_den;
+                                out.rational = Some(q_terms);
+                                return out;
+                            }
+                        }
+                        continue;
+                    }
+                }
+                doubling_failed = true;
+                continue;
+            }
+
+            let step = prec;
             let next_mod = modulus * pi;
             if step > 1 {
                 compute_residual_term_first(r, da, db, dc, &a, &b, &c, &targets, Some(next_mod), &mut sum, &mut ia, &mut ib, &mut ic);
@@ -1049,18 +1482,7 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
             for (row_id, &pos) in active_pos.iter().enumerate() {
                 rhs[row_id] = (-(sum[pos] / modulus)).rem_euclid(pi) as u8;
             }
-            for &op in &ops {
-                let tag = op >> 62;
-                let f = ((op >> 58) & 0xf) as u8;
-                let dst = ((op >> 29) & 0x1fff_ffff) as usize;
-                let src = (op & 0x1fff_ffff) as usize;
-                if tag == 0 {
-                    rhs[dst] = mul_mod(rhs[dst], f, pr);
-                } else {
-                    let v = rhs[src];
-                    if v != 0 { rhs[dst] = sub_mod(rhs[dst], mul_mod(f, v, pr), pr); }
-                }
-            }
+            replay_ops(&mut rhs);
             let d_bad = check_rows.iter().filter(|&&id| rhs[id] != 0).count();
             if z_bad + d_bad > 0 {
                 if step == 2 {
@@ -1074,29 +1496,7 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
             if step == 2 {
                 out.step2_obs = 0;
             }
-            dv.fill(0);
-            for (&f, &tgt) in free_cols.iter().zip(&free_target) {
-                let (mode, entry, tt) = vars[f];
-                let cur_v = match mode {
-                    0 => a[entry * r + tt],
-                    1 => b[entry * r + tt],
-                    _ => c[entry * r + tt],
-                };
-                let diff = (tgt - cur_v).rem_euclid(next_mod);
-                dv[f] = ((diff / modulus) % pi) as u8;
-            }
-            for &(pcol, row_id) in pivot_order.iter().rev() {
-                let mut v = rhs[row_id];
-                if let Some((_, tail)) = &pivots[pcol] {
-                    for &(c_idx, pv) in tail {
-                        let dc_ = dv[c_idx];
-                        if dc_ != 0 {
-                            v = sub_mod(v, mul_mod(pv, dc_, pr), pr);
-                        }
-                    }
-                }
-                dv[pcol] = v;
-            }
+            back_sub(&rhs, &a, &b, &c, modulus, next_mod, &mut dv);
             for pcol in 0..n {
                 let dg = dv[pcol];
                 if dg == 0 {
@@ -1112,9 +1512,21 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
                 }
             }
             modulus = next_mod;
+            prec += 1;
             out.lifted_steps = out.lifted_steps.max(step);
             if step >= 4 {
                 limit_attempts = max_attempts;
+            }
+            if matches!(step, 4 | 6 | 8 | 10 | 12 | 14) {
+                if let Some((q_terms, max_den)) = f3_try_fixed_den_early_exit(
+                    r, da, db, dc, pi, &a, &b, &c, &targets, modulus,
+                    &mut a_num, &mut b_num, &mut c_num, &mut exact_buf, &mut ia, &mut ib, &mut ic,
+                ) {
+                    out.recon_fails = 0;
+                    out.max_den = max_den;
+                    out.rational = Some(q_terms);
+                    return out;
+                }
             }
         }
 
@@ -1447,5 +1859,72 @@ mod tests {
         let q = res.rational.expect("quad_search=true should lift mixed Z / Z[1/2] F3 scheme");
         assert_eq!(res.max_den, 2);
         assert!(verify_rational(&s, &q));
+    }
+
+    #[test]
+    fn f3_and_f5_fixed_den_early_exit() {
+        // Dyadic <2,2,2> over F3 (Z[1/2], den=2) must early-exit by step 4..6 instead of running 23 steps.
+        let m = |v: &[usize]| v.iter().fold(0u128, |a, &i| a | 1u128 << i);
+        let z = |p: &[usize], n: &[usize]| (m(p), m(n));
+        let pairs = vec![
+            [z(&[0, 1], &[]), z(&[0, 2], &[]), z(&[], &[0])],
+            [z(&[0], &[1]), z(&[0], &[2]), z(&[], &[0])],
+            [z(&[0], &[]), z(&[1], &[]), z(&[1], &[])],
+            [z(&[1], &[]), z(&[3], &[]), z(&[1], &[])],
+            [z(&[2], &[]), z(&[0], &[]), z(&[2], &[])],
+            [z(&[3], &[]), z(&[2], &[]), z(&[2], &[])],
+            [z(&[2], &[]), z(&[1], &[]), z(&[3], &[])],
+            [z(&[3], &[]), z(&[3], &[]), z(&[3], &[])],
+        ];
+        let terms: Vec<[u128; 3]> = pairs.iter().map(|t| [t[0].0, t[1].0, t[2].0]).collect();
+        let neg: Vec<[u128; 3]> = pairs.iter().map(|t| [t[0].1, t[1].1, t[2].1]).collect();
+        let s3 = Scheme { fmt: Format::new(2, 2, 2).unwrap(), ring: Ring::F3, terms: terms.clone(), neg: neg.clone(), two: Vec::new() };
+        let r3 = f3_support_lift(&s3);
+        let q3 = r3.rational.expect("expected F3 early exit");
+        assert!(r3.lifted_steps <= 6, "expected early exit <= step 6, got {}", r3.lifted_steps);
+        assert!(verify_rational(&s3, &q3));
+
+        // Same dyadic <2,2,2> over F5 must also early-exit by step 4..6.
+        let mut two = vec![[0u128; 3]; pairs.len()];
+        two[0][2] = 1;
+        two[1][2] = 1;
+        let s5 = Scheme { fmt: Format::new(2, 2, 2).unwrap(), ring: Ring::F5, terms, neg, two };
+        let r5 = f3_support_lift_attempts(&s5, 3, false);
+        let q5 = r5.rational.expect("expected F5 early exit");
+        assert!(r5.lifted_steps <= 6, "expected F5 early exit <= step 6, got {}", r5.lifted_steps);
+        assert!(verify_rational(&s5, &q5));
+    }
+
+    #[test]
+    fn f3_trace_obstruction_gate_and_no_false_rejections() {
+        // 1. Dyadic <2,2,2> Z[1/2] scheme lifted from F3 has T0(0) = -1/2 (v_2 = -1 < 0),
+        // proving no Z-equivalent exists in its De Groote orbit.
+        let m = |v: &[usize]| v.iter().fold(0u128, |a, &i| a | 1u128 << i);
+        let z = |p: &[usize], n: &[usize]| (m(p), m(n));
+        let pairs = vec![
+            [z(&[0, 1], &[]), z(&[0, 2], &[]), z(&[], &[0])],
+            [z(&[0], &[1]), z(&[0], &[2]), z(&[], &[0])],
+            [z(&[0], &[]), z(&[1], &[]), z(&[1], &[])],
+            [z(&[1], &[]), z(&[3], &[]), z(&[1], &[])],
+            [z(&[2], &[]), z(&[0], &[]), z(&[2], &[])],
+            [z(&[3], &[]), z(&[2], &[]), z(&[2], &[])],
+            [z(&[2], &[]), z(&[1], &[]), z(&[3], &[])],
+            [z(&[3], &[]), z(&[3], &[]), z(&[3], &[])],
+        ];
+        let terms = pairs.iter().map(|t| [t[0].0, t[1].0, t[2].0]).collect();
+        let neg = pairs.iter().map(|t| [t[0].1, t[1].1, t[2].1]).collect();
+        let s3 = Scheme { fmt: Format::new(2, 2, 2).unwrap(), ring: Ring::F3, terms, neg, two: Vec::new() };
+        let q3 = f3_support_lift(&s3).rational.unwrap();
+        let obs = check_z_orbit_trace_obstruction(s3.fmt, &q3);
+        assert!(matches!(obs, Some(crate::lift::TraceObstruction { prime: 2, valuation, .. }) if valuation < 0), "{obs:?}");
+
+        // 2. Structured formats (kw5, ww5, ug6) must have zero false rejections.
+        for fmt_str in ["kw5", "ww5", "ug6"] {
+            let fmt = Format::parse(fmt_str).unwrap();
+            let s_f3 = Scheme::naive_in(fmt, Ring::F3);
+            let res = f3_support_lift(&s_f3);
+            let q = res.rational.expect("naive F3 should lift");
+            assert_eq!(check_z_orbit_trace_obstruction(fmt, &q), None);
+        }
     }
 }
