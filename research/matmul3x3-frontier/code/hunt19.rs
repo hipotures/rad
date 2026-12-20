@@ -241,7 +241,9 @@ struct DeepPlusDiscovery {
 }
 
 /// Lane D: deep `plus` (23 -> 25/26 -> 23) escape search looking for genuinely new
-/// F_2 flip-graph components (size != 10,560), `sum_d_f2 <= 59`, `core <= 50`, or `one-shot <= 54`.
+/// F_2 flip-graph components (size outside {10560, 13248}), `sum_d_f2 <= 59`,
+/// `aligned_floor <= 52`, `core <= 50` (and logging `core = 51` outside known classes),
+/// or `one-shot <= 54`.
 fn run_deep_plus(seconds: u64, threads: usize, seed: u64, out_dir: &Path, jsonl_path: &str) {
     fs::create_dir_all(out_dir).unwrap();
     let flat_f2 = to_f2(&starts(false)[0].model);
@@ -253,7 +255,7 @@ fn run_deep_plus(seconds: u64, threads: usize, seed: u64, out_dir: &Path, jsonl_
     let mut seen_s = HashSet::new();
     seeds.retain(|m| seen_s.insert(hash_f2(m)));
     println!(
-        "deep-plus: {} seeds, target_rank=25/26, threads={}, seconds={}, seed={}",
+        "deep-plus: {} seeds, target_rank=25/26, bfs_cap=20000, threads={}, seconds={}, seed={}",
         seeds.len(),
         threads,
         seconds,
@@ -263,21 +265,27 @@ fn run_deep_plus(seconds: u64, threads: usize, seed: u64, out_dir: &Path, jsonl_
     let mut known_hashes = f2_component_hashes(flat_f2, 20_000);
     known_hashes.extend(f2_component_hashes(core_f2, 20_000));
     let mut dedup = DedupSet::new(MAX_DEDUP);
-    let mut saved_hashes = HashSet::new();
+    let mut class_counts: HashMap<(usize, bool, bool), usize> = HashMap::new();
+    let mut saved_classes = 0usize;
+    let mut saved_d59 = HashSet::new();
+    let mut saved_f52 = HashSet::new();
+    let mut saved_51 = 0usize;
     let mut comp_size_hist: std::collections::BTreeMap<usize, u64> = std::collections::BTreeMap::new();
     let mut elites = seeds.clone();
     let mut walks = 0u64;
     let mut attempts = 0u64;
     let mut reduced = 0u64;
     let mut new_states = 0u64;
-    let mut weird_comps = 0u64;
+    let mut novel_size_count = 0u64;
     let mut d59_count = 0u64;
     let mut min_f2_d = usize::MAX;
     let mut best_aligned_floor = usize::MAX;
     let mut core_evals = 0u64;
     let mut best_core: Option<Hit> = None;
     let mut best_oneshot: Option<Hit> = None;
-    let disc_path = out_dir.join("discoveries.jsonl");
+    let classes_path = out_dir.join("classes.jsonl");
+    let d59_path = out_dir.join("d59.jsonl");
+    let f52_path = out_dir.join("floor52.jsonl");
 
     let start = Instant::now();
     let mut last_log = start;
@@ -301,6 +309,7 @@ fn run_deep_plus(seconds: u64, threads: usize, seed: u64, out_dir: &Path, jsonl_
                 let mut baf = usize::MAX;
                 let mut ce = 0u64;
                 let mut hc: Option<Hit> = None;
+                let mut h51_list: Vec<Hit> = Vec::new();
                 let mut ho: Option<Hit> = None;
                 let mut nh = Vec::new();
                 let mut disks = Vec::new();
@@ -335,16 +344,16 @@ fn run_deep_plus(seconds: u64, threads: usize, seed: u64, out_dir: &Path, jsonl_
                     if !dedup.contains(h) && !known_hashes.contains(&h) {
                         nst += 1;
                         nh.push(h);
-                        let (csz, capped) = f2_component_size(m, 12_000);
+                        let (csz, capped) = f2_component_size(m, 20_000);
                         *cs_local.entry(csz).or_insert(0) += 1;
-                        let is_weird = capped || csz != 10_560;
-                        if is_weird {
+                        let is_novel_size = capped || (csz != 10_560 && csz != 13_248);
+                        if is_novel_size {
                             wc += 1;
                         }
                         if cur_d <= 59 {
                             d59 += 1;
                         }
-                        if is_weird || cur_d <= 59 || (cur_d == 60 && disks.len() < 1) {
+                        if is_novel_size || cur_d <= 59 || cur_d == 60 {
                             let (lifted, min_zd, best_af) = match core_solve::lift_f2(&m) {
                                 Ok(models) => {
                                     let mut mzd = usize::MAX;
@@ -357,6 +366,12 @@ fn run_deep_plus(seconds: u64, threads: usize, seed: u64, out_dir: &Path, jsonl_
                                             if let Some(c) = core_solve::solve_core(&zm, 50) {
                                                 assert!(c.check(true));
                                                 hc = Some(c);
+                                            }
+                                        }
+                                        if is_novel_size && h51_list.is_empty() && zd.saturating_sub(13) <= 51 {
+                                            if let Some(c) = core_solve::solve_core(&zm, 51) {
+                                                assert!(c.check(true));
+                                                h51_list.push(c);
                                             }
                                         }
                                         let (am, af, _) = align_std_beam(zm, 4, 6);
@@ -372,7 +387,7 @@ fn run_deep_plus(seconds: u64, threads: usize, seed: u64, out_dir: &Path, jsonl_
                             if let Some(af) = best_af {
                                 baf = baf.min(af);
                             }
-                            if is_weird || cur_d <= 59 || best_af.is_some_and(|a| a <= 52) {
+                            if is_novel_size || cur_d <= 59 || best_af.is_some_and(|a| a <= 52) {
                                 disks.push(DeepPlusDiscovery {
                                     f2_hash: h,
                                     comp_size: csz,
@@ -386,21 +401,21 @@ fn run_deep_plus(seconds: u64, threads: usize, seed: u64, out_dir: &Path, jsonl_
                                 });
                             }
                         }
-                        if (is_weird || cur_d <= 61) && celites.len() < 2 {
+                        if (is_novel_size || cur_d <= 61) && celites.len() < 2 {
                             celites.push(m);
                         }
                     }
                 }
-                (att, red, nst, wc, d59, lf2, baf, ce, hc, ho, nh, disks, cs_local, celites)
+                (att, red, nst, wc, d59, lf2, baf, ce, hc, h51_list, ho, nh, disks, cs_local, celites)
             })
             .collect();
 
         walks += batch_n;
-        for (att, red, nst, wc, d59, lf2, baf, ce, hc, ho, nh, disks, csl, celites) in batch {
+        for (att, red, nst, wc, d59, lf2, baf, ce, hc, h51s, ho, nh, disks, csl, celites) in batch {
             attempts += att;
             reduced += red;
             new_states += nst;
-            weird_comps += wc;
+            novel_size_count += wc;
             d59_count += d59;
             min_f2_d = min_f2_d.min(lf2);
             best_aligned_floor = best_aligned_floor.min(baf);
@@ -420,8 +435,32 @@ fn run_deep_plus(seconds: u64, threads: usize, seed: u64, out_dir: &Path, jsonl_
                 }
             }
             for d in disks {
-                if saved_hashes.insert(d.f2_hash) && saved_hashes.len() <= 200 {
-                    append_jsonl(&disc_path, &d);
+                if d.sum_d_f2 <= 59 && saved_d59.insert(d.f2_hash) && saved_d59.len() <= 500 {
+                    append_jsonl(&d59_path, &d);
+                }
+                if d.best_aligned_floor.is_some_and(|a| a <= 52)
+                    && saved_f52.insert(d.f2_hash)
+                    && saved_f52.len() <= 500
+                {
+                    append_jsonl(&f52_path, &d);
+                }
+                let is_novel = d.comp_capped || (d.comp_size != 10_560 && d.comp_size != 13_248);
+                if is_novel {
+                    let slot = class_counts
+                        .entry((d.comp_size, d.comp_capped, d.lifted))
+                        .or_insert(0);
+                    let cap_per_bucket = if d.lifted { 5 } else { 1 };
+                    if *slot < cap_per_bucket {
+                        *slot += 1;
+                        saved_classes += 1;
+                        append_jsonl(&classes_path, &d);
+                    }
+                }
+            }
+            for h51 in h51s {
+                if saved_51 < 20 {
+                    saved_51 += 1;
+                    save_json(out_dir, &format!("novel-core51-{saved_51:02}.json"), &h51);
                 }
             }
             if let Some(c) = hc
@@ -439,7 +478,7 @@ fn run_deep_plus(seconds: u64, threads: usize, seed: u64, out_dir: &Path, jsonl_
                 best_oneshot = Some(c);
             }
         }
-        if last_log.elapsed().as_secs() >= 10 || best_core.is_some() || best_oneshot.is_some() {
+        if last_log.elapsed().as_secs() >= 15 || best_core.is_some() || best_oneshot.is_some() {
             let row = json!({
                 "lane": "deep-plus",
                 "elapsed_s": start.elapsed().as_secs(),
@@ -447,13 +486,16 @@ fn run_deep_plus(seconds: u64, threads: usize, seed: u64, out_dir: &Path, jsonl_
                 "attempts": attempts,
                 "reduced": reduced,
                 "new_states": new_states,
-                "weird_comp_count": weird_comps,
+                "novel_size_count": novel_size_count,
                 "comp_size_hist": comp_size_hist,
                 "d59_count": d59_count,
                 "min_f2_d": if min_f2_d == usize::MAX { None } else { Some(min_f2_d) },
                 "best_aligned_floor": if best_aligned_floor == usize::MAX { None } else { Some(best_aligned_floor) },
                 "core_evals": core_evals,
-                "saved_discoveries": saved_hashes.len(),
+                "saved_classes": saved_classes,
+                "saved_d59": saved_d59.len(),
+                "saved_floor52": saved_f52.len(),
+                "saved_novel_core51": saved_51,
                 "best_core": best_core.as_ref().map(Hit::cost),
                 "best_oneshot": best_oneshot.as_ref().map(Hit::cost),
             });
@@ -473,13 +515,16 @@ fn run_deep_plus(seconds: u64, threads: usize, seed: u64, out_dir: &Path, jsonl_
         "attempts": attempts,
         "reduced": reduced,
         "new_states": new_states,
-        "weird_comp_count": weird_comps,
+        "novel_size_count": novel_size_count,
         "comp_size_hist": comp_size_hist,
         "d59_count": d59_count,
         "min_f2_d": if min_f2_d == usize::MAX { None } else { Some(min_f2_d) },
         "best_aligned_floor": if best_aligned_floor == usize::MAX { None } else { Some(best_aligned_floor) },
         "core_evals": core_evals,
-        "saved_discoveries": saved_hashes.len(),
+        "saved_classes": saved_classes,
+        "saved_d59": saved_d59.len(),
+        "saved_floor52": saved_f52.len(),
+        "saved_novel_core51": saved_51,
         "best_core": best_core.as_ref().map(Hit::cost),
         "best_oneshot": best_oneshot.as_ref().map(Hit::cost),
     });
