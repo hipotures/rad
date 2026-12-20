@@ -253,18 +253,20 @@ pub fn verify_rational(s: &Scheme, q: &[[Vec<(i64, i64)>; 3]]) -> bool {
 /// full-Jacobian 3-adic Hensel (`support_only = false`) whenever support-preserving fails or does
 /// not reconstruct (recovering schemes containing factor-of-3 entries like `+-3` or `+-3/2`).
 pub fn f3_support_lift(s: &Scheme) -> F3LiftResult {
-    f3_support_lift_attempts(s, 1)
+    f3_support_lift_attempts(s, 1, false)
 }
 
 /// v18: [`f3_support_lift`] with `attempts` 3-adic Hensel tries per factorization (attempt 0 keeps the
 /// free variables at their F3 values, later attempts give free support entries a random small target).
-pub fn f3_support_lift_attempts(s: &Scheme, attempts: u32) -> F3LiftResult {
-    let mut best = f3_lift_core(s, [2, 0, 1], true, attempts);
+/// When `quad_search` is `true`, enables step-2 free-digit search (default 512 evals, overridable
+/// by `FMM_LIFT_SEARCH`).
+pub fn f3_support_lift_attempts(s: &Scheme, attempts: u32, quad_search: bool) -> F3LiftResult {
+    let mut best = f3_lift_core(s, [2, 0, 1], true, attempts, quad_search);
     if best.rational.is_some() {
         return best;
     }
     if best.supp_mod9 && (best.recon_fails > 0 || best.verify_failed) {
-        let alt = f3_lift_core(s, [0, 1, 2], true, attempts);
+        let alt = f3_lift_core(s, [0, 1, 2], true, attempts, quad_search);
         if alt.rational.is_some() {
             return alt;
         }
@@ -279,7 +281,7 @@ pub fn f3_support_lift_attempts(s: &Scheme, attempts: u32) -> F3LiftResult {
     let full_vars = s.rank() * (da + db + dc);
     // v18: 20_000 -> 45_000 so the full-Jacobian fallback also covers n = 8 (24k-34k unknowns).
     if full_vars <= 45_000 {
-        let full = f3_lift_core(s, [2, 0, 1], false, attempts);
+        let full = f3_lift_core(s, [2, 0, 1], false, attempts, quad_search);
         if full.rational.is_some() {
             return full;
         }
@@ -293,7 +295,7 @@ pub fn f3_support_lift_attempts(s: &Scheme, attempts: u32) -> F3LiftResult {
             }
             // Also try A-first ordering on full Jacobian if C-first reached mod 3^24 without recon.
             if full.recon_fails > 0 || full.verify_failed {
-                let full_alt = f3_lift_core(s, [0, 1, 2], false, attempts);
+                let full_alt = f3_lift_core(s, [0, 1, 2], false, attempts, quad_search);
                 if full_alt.rational.is_some() {
                     return full_alt;
                 }
@@ -311,15 +313,17 @@ pub fn f3_full_lift(s: &Scheme) -> F3LiftResult {
 
 /// v18: [`f3_full_lift`] with `attempts` Hensel tries per factorization.
 pub fn f3_full_lift_attempts(s: &Scheme, attempts: u32) -> F3LiftResult {
-    let r = f3_lift_core(s, [2, 0, 1], false, attempts);
+    let r = f3_lift_core(s, [2, 0, 1], false, attempts, false);
     if r.rational.is_some() || !r.full_mod9 {
         return r;
     }
-    let alt = f3_lift_core(s, [0, 1, 2], false, attempts);
+    let alt = f3_lift_core(s, [0, 1, 2], false, attempts, false);
     if alt.rational.is_some() { alt } else { r }
 }
 
-/// Term-first exact residual `sum_t a_t (x) b_t (x) c_t - targets` into `sum`.
+/// Term-first exact (or modular) residual `sum_t a_t (x) b_t (x) c_t - targets` into `sum`.
+/// When `mod_red` is `Some(m)`, reduces products and sums modulo `m` to avoid `i128` overflow
+/// at high p-adic precisions.
 fn compute_residual_term_first(
     r: usize,
     da: usize,
@@ -329,13 +333,20 @@ fn compute_residual_term_first(
     b: &[i128],
     c: &[i128],
     targets: &[i128],
+    mod_red: Option<i128>,
     sum: &mut [i128],
     ia: &mut Vec<(usize, i128)>,
     ib: &mut Vec<(usize, i128)>,
     ic: &mut Vec<(usize, i128)>,
 ) {
-    for (dst, &tgt) in sum.iter_mut().zip(targets.iter()) {
-        *dst = -tgt;
+    if let Some(m_red) = mod_red {
+        for (dst, &tgt) in sum.iter_mut().zip(targets.iter()) {
+            *dst = (-tgt) % m_red;
+        }
+    } else {
+        for (dst, &tgt) in sum.iter_mut().zip(targets.iter()) {
+            *dst = -tgt;
+        }
     }
     for t in 0..r {
         ia.clear();
@@ -356,12 +367,24 @@ fn compute_residual_term_first(
             if v != 0 { ic.push((k, v)); }
         }
         if ic.is_empty() { continue; }
-        for &(i, av) in ia.iter() {
-            for &(j, bv) in ib.iter() {
-                let ab = av * bv;
-                let row = (i * db + j) * dc;
-                for &(k, cv) in ic.iter() {
-                    sum[row + k] += ab * cv;
+        if let Some(m_red) = mod_red {
+            for &(i, av) in ia.iter() {
+                for &(j, bv) in ib.iter() {
+                    let ab = (av * bv) % m_red;
+                    let row = (i * db + j) * dc;
+                    for &(k, cv) in ic.iter() {
+                        sum[row + k] = (sum[row + k] + (ab * cv) % m_red) % m_red;
+                    }
+                }
+            }
+        } else {
+            for &(i, av) in ia.iter() {
+                for &(j, bv) in ib.iter() {
+                    let ab = av * bv;
+                    let row = (i * db + j) * dc;
+                    for &(k, cv) in ic.iter() {
+                        sum[row + k] += ab * cv;
+                    }
                 }
             }
         }
@@ -396,7 +419,7 @@ fn ring_prime(s: &Scheme) -> u8 {
     if s.ring == Ring::F5 { 5 } else { 3 }
 }
 
-fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32) -> F3LiftResult {
+fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32, quad_search: bool) -> F3LiftResult {
     debug_assert!(matches!(s.ring, Ring::F3 | Ring::F5));
     // D003: the same p-adic machinery for p = 3 (F3) and p = 5 (F5). For p = 3 every step below is
     // the previous 3-adic code (row multipliers 1/2 are the old sub/add tags, the pivot scale 2 is
@@ -513,7 +536,7 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
     let mut ia: Vec<(usize, i128)> = Vec::with_capacity(da);
     let mut ib: Vec<(usize, i128)> = Vec::with_capacity(db);
     let mut ic: Vec<(usize, i128)> = Vec::with_capacity(dc);
-    compute_residual_term_first(r, da, db, dc, &a, &b, &c, &targets, &mut sum, &mut ia, &mut ib, &mut ic);
+    compute_residual_term_first(r, da, db, dc, &a, &b, &c, &targets, None, &mut sum, &mut ia, &mut ib, &mut ic);
 
     // Build sparse Jacobian rows term-by-term.
     let mut raw_rows: Vec<Vec<(usize, u8)>> = vec![Vec::new(); m];
@@ -768,8 +791,8 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
     let (a_init, b_init, c_init, sum_init) = (a.clone(), b.clone(), c.clone(), sum.clone());
     let mut rng = Rng::new(s.fingerprint() ^ 0xf3f3_0000);
     let mut best_recon_fails = usize::MAX;
-    // 3^24 = 282_429_536_481, 5^16 = 152_587_890_625 (balanced |v| <= 1.41e11, safe in i128)
-    let max_steps: u32 = if pr == 3 { 23 } else { 15 };
+    // 3^24 = 282_429_536_481, 5^27 = 7_450_580_596_923_828_125 (modular reduction keeps products in i128)
+    let max_steps: u32 = if pr == 3 { 23 } else { 26 };
     let m_full: i128 = pi.pow(max_steps + 1);
     let p2: i128 = pi * pi;
     let padic_half = rat_mod_padic(1, 2, m_full).unwrap();
@@ -857,9 +880,12 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
     };
 
     // v19/v20 free-digit search: the step-2 obstruction is quadratic in the step-1 free digits z.
-    // FMM_LIFT_SEARCH=<evals> (or automatic small search when enabled) minimizes violated step-2 rows,
-    // and then decodes each free variable's mod p^2 value into its exact congruent rational target mod p^(max_steps+1)!
-    let search_budget: usize = std::env::var("FMM_LIFT_SEARCH").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    // Enabled via `quad_search` (--f3-quad) or `FMM_LIFT_SEARCH=<evals>`, minimizing violated step-2
+    // rows and decoding each free variable's mod p^2 value into its exact congruent rational target.
+    let search_budget: usize = std::env::var("FMM_LIFT_SEARCH")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(if quad_search { 512 } else { 0 });
     let mut searched_targets: Option<Vec<i128>> = None;
     if search_budget > 0 && !free_cols.is_empty() {
         // Step-1 right-hand side (independent of z).
@@ -910,7 +936,7 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
             }
             let mut s2 = vec![0i128; m];
             let (mut ja, mut jb, mut jc) = (Vec::new(), Vec::new(), Vec::new());
-            compute_residual_term_first(r, da, db, dc, &a1, &b1, &c1, &targets, &mut s2, &mut ja, &mut jb, &mut jc);
+            compute_residual_term_first(r, da, db, dc, &a1, &b1, &c1, &targets, None, &mut s2, &mut ja, &mut jb, &mut jc);
             let mut bad = zero_pos.iter().filter(|&&pos| (-(s2[pos] / p2)).rem_euclid(pi) != 0).count();
             let mut rhs2 = vec![0u8; nrows];
             for (row_id, &pos) in active_pos.iter().enumerate() {
@@ -1014,15 +1040,10 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
         let mut dv = vec![0u8; n];
 
         for step in 1..=max_steps {
+            let next_mod = modulus * pi;
             if step > 1 {
-                compute_residual_term_first(r, da, db, dc, &a, &b, &c, &targets, &mut sum, &mut ia, &mut ib, &mut ic);
+                compute_residual_term_first(r, da, db, dc, &a, &b, &c, &targets, Some(next_mod), &mut sum, &mut ia, &mut ib, &mut ic);
                 debug_assert!(sum.iter().all(|&v| v % modulus == 0), "residual not divisible by modulus at step {step}");
-            }
-            // Early stop if exact Z already reached!
-            if sum.iter().all(|&v| v == 0) {
-                out.lifted_steps = max_steps;
-                out.step2_obs = 0;
-                break;
             }
             let z_bad = zero_pos.iter().filter(|&&pos| (-(sum[pos] / modulus)).rem_euclid(pi) != 0).count();
             for (row_id, &pos) in active_pos.iter().enumerate() {
@@ -1053,7 +1074,6 @@ fn f3_lift_core(s: &Scheme, order: [usize; 3], support_only: bool, attempts: u32
             if step == 2 {
                 out.step2_obs = 0;
             }
-            let next_mod = modulus * pi;
             dv.fill(0);
             for (&f, &tgt) in free_cols.iter().zip(&free_target) {
                 let (mode, entry, tt) = vars[f];
@@ -1199,7 +1219,7 @@ mod tests {
         let txt = s.to_text("t", "test");
         assert!(txt.contains('P') || txt.contains('M'));
         assert_eq!(Scheme::parse(&txt).unwrap(), s);
-        let r = f3_support_lift_attempts(&s, 4);
+        let r = f3_support_lift_attempts(&s, 4, false);
         let q = r.rational.expect("F5 scheme should lift to an exact rational scheme");
         assert!(verify_rational(&s, &q));
         // The plain Strassen scheme over F5 is exact over Z already.
@@ -1329,9 +1349,103 @@ mod tests {
         // Scale term 0 A by 2 and C by 3=-2 (so 2*3=1 mod 5 -> -1/2 * 2 * 3 = 1/2 mod 5 -> -2).
         let s5 = Scheme { fmt: Format::new(2, 2, 2).unwrap(), ring: Ring::F5, terms, neg, two };
         s5.verify().unwrap();
-        let r5 = f3_support_lift_attempts(&s5, 3);
+        let r5 = f3_support_lift_attempts(&s5, 3, false);
         assert!(r5.rational.is_some(), "expected exact Q lift of dyadic <2,2,2> mod 5: {r5:?}");
         assert_eq!(r5.step2_obs, 0);
         assert!(r5.max_den <= 4);
+    }
+
+    #[test]
+    fn f5_high_precision_residual_and_lift_beyond_15_steps() {
+        // 1. Direct modular check of `compute_residual_term_first` at 5^27 precision without i128 overflow.
+        let m_red: i128 = 5i128.pow(27);
+        let a_val = 5i128.pow(26) / 2 + 123_456_789;
+        let b_val = -(5i128.pow(26) / 3) - 987_654_321;
+        let c_val = 5i128.pow(26) / 5 + 42_424_242;
+        let a = vec![a_val, -a_val];
+        let b = vec![b_val, b_val];
+        let c = vec![c_val, c_val];
+        let targets = vec![17i128];
+        let mut sum = vec![0i128; 1];
+        let (mut ia, mut ib, mut ic) = (Vec::new(), Vec::new(), Vec::new());
+        compute_residual_term_first(2, 1, 1, 1, &a, &b, &c, &targets, Some(m_red), &mut sum, &mut ia, &mut ib, &mut ic);
+        // t0 + t1 = a_val*b_val*c_val + (-a_val)*b_val*c_val = 0, so residual mod 5^27 is -17.
+        assert_eq!(sum[0].rem_euclid(m_red), (-17i128).rem_euclid(m_red));
+
+        // 2. End-to-end F5 lift requiring den >= 2^20 (>> 5^16 recon bound 276_213).
+        // Format 1x24x1 (da=24, db=24, dc=1): T = sum_i a_i b_i c_0.
+        // B_t = 2 e_t - e_{t+1} (t<23), B_23 = 2 e_23; C_t = e_0; A_t = sum_{i<=t} 2^{-(t-i+1)} e_i.
+        let n_dim = 24usize;
+        let fmt = Format::new(1, n_dim, 1).unwrap();
+        let inv2_p5 = [1u128, 3, 4, 2]; // 2^0=1, 2^-1=3(-2), 2^-2=4(-1), 2^-3=2 mod 5
+        let enc = |res: usize| -> (bool, bool, bool) {
+            match res % 5 {
+                1 => (true, false, false),
+                2 => (true, false, true),
+                3 => (false, true, true),  // -2
+                4 => (false, true, false), // -1
+                _ => (false, false, false),
+            }
+        };
+        let mut terms = Vec::with_capacity(n_dim);
+        let mut neg = Vec::with_capacity(n_dim);
+        let mut two = Vec::with_capacity(n_dim);
+        for t in 0..n_dim {
+            let (mut pa, mut na, mut ta) = (0u128, 0u128, 0u128);
+            for i in 0..=t {
+                let res = inv2_p5[(t - i + 1) % 4] as usize;
+                let (p, n, w) = enc(res);
+                if p { pa |= 1u128 << i; }
+                if n { na |= 1u128 << i; }
+                if w { ta |= 1u128 << i; }
+            }
+            let mut pb = 0u128;
+            let mut nb = 0u128;
+            let mut tb = 0u128;
+            pb |= 1u128 << t;
+            tb |= 1u128 << t; // +2 e_t
+            if t + 1 < n_dim {
+                nb |= 1u128 << (t + 1); // -1 e_{t+1}
+            }
+            terms.push([pa, pb, 1]);
+            neg.push([na, nb, 0]);
+            two.push([ta, tb, 0]);
+        }
+        let s = Scheme { fmt, ring: Ring::F5, terms, neg, two };
+        s.verify().unwrap();
+        let res = f3_support_lift_attempts(&s, 1, false);
+        assert!(res.lifted_steps >= 25, "expected >=25 F5 steps, got {}", res.lifted_steps);
+        assert!(res.max_den >= (1 << 20), "expected den >= 2^20 (> 5^16 limit), got {}", res.max_den);
+        let q = res.rational.expect("expected exact Q lift with den >= 2^20");
+        assert!(verify_rational(&s, &q));
+    }
+
+    #[test]
+    fn f3_quad_search_parameter_rescues_mixed_rational_slice() {
+        // Build a 1x8x1 scheme over F3 with mixed Z (+1) and Z[1/2] (-1 mod 3) terms:
+        // For i in 0..4, pair (2*i, 2*i+1) encodes e_{2i}*e_{2i} + e_{2i+1}*e_{2i+1} using
+        // 1/2 (e_{2i}+e_{2i+1})(e_{2i}+e_{2i+1}) + 1/2 (e_{2i}-e_{2i+1})(e_{2i}-e_{2i+1}) for i=0..2
+        // and plain integer e_6*e_6 + e_7*e_7 for i=3.
+        let fmt = Format::new(1, 8, 1).unwrap();
+        let mut terms = Vec::new();
+        let mut neg = Vec::new();
+        for i in 0..3usize {
+            let (m0, m1) = (1u128 << (2 * i), 1u128 << (2 * i + 1));
+            // mod 3: 1/2 == -1, so C has -1 on c0
+            terms.push([m0 | m1, m0 | m1, 0]);
+            neg.push([0, 0, 1]);
+            terms.push([m0, m0, 0]);
+            neg.push([m1, m1, 1]);
+        }
+        terms.push([1u128 << 6, 1u128 << 6, 1]);
+        neg.push([0, 0, 0]);
+        terms.push([1u128 << 7, 1u128 << 7, 1]);
+        neg.push([0, 0, 0]);
+        let s = Scheme { fmt, ring: Ring::F3, terms, neg, two: Vec::new() };
+        s.verify().unwrap();
+        let res = f3_support_lift_attempts(&s, 1, true);
+        let q = res.rational.expect("quad_search=true should lift mixed Z / Z[1/2] F3 scheme");
+        assert_eq!(res.max_den, 2);
+        assert!(verify_rational(&s, &q));
     }
 }

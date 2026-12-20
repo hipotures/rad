@@ -171,10 +171,10 @@ pub fn ternary_lift(s: &Scheme, budget: u64, seed: u64) -> LiftReport {
             }
         }
     }
-    let mut sys = F2System::new(n);
-    let mut hard: Vec<((usize, usize, usize), i32)> = Vec::new();
     let mut keys: Vec<_> = cover.keys().copied().collect();
     keys.sort_unstable();
+    let mut rows: Vec<(Vec<usize>, bool)> = Vec::with_capacity(keys.len());
+    let mut hard: Vec<((usize, usize, usize), i32)> = Vec::new();
     for &(a, b, c) in &keys {
         let ts = &cover[&(a, b, c)];
         let tgt = target(fmt, a, b, c);
@@ -187,25 +187,38 @@ pub fn ternary_lift(s: &Scheme, budget: u64, seed: u64) -> LiftReport {
                 }
             }
         }
-        sys.push(&vs, ((k - tgt) / 2) & 1 == 1);
+        rows.push((vs, ((k - tgt) / 2) & 1 == 1));
         if k >= 3 {
             hard.push(((a, b, c), tgt));
         }
     }
-    let equations = sys.rows.len();
+    let equations = rows.len();
+    if !fast_f2_consistent(n, rows.clone()) {
+        return LiftReport {
+            vars: n,
+            equations,
+            mod4_consistent: false,
+            dim: 0,
+            hard_positions: hard.len(),
+            best_violations: usize::MAX,
+            ..Default::default()
+        };
+    }
+    let mut sys = F2System::new(n);
+    for (vs, rhs) in rows {
+        sys.push(&vs, rhs);
+    }
     let sol = sys.solve();
+    debug_assert!(sol.consistent);
     let mut rep = LiftReport {
         vars: n,
         equations,
-        mod4_consistent: sol.consistent,
+        mod4_consistent: true,
         dim: sol.free.len(),
         hard_positions: hard.len(),
         best_violations: usize::MAX,
         ..Default::default()
     };
-    if !sol.consistent {
-        return rep;
-    }
     // Each hard position: list of (term) products; a product's sign bit is the XOR of its entry bits.
     let hard_terms: Vec<(Vec<[Option<usize>; 3]>, i32)> = hard
         .iter()
@@ -527,13 +540,25 @@ enum PivotMask {
     Dense(usize, Vec<u64>),
 }
 
+/// Exact 2-adic representation of `p / q` modulo `2^64` for odd `q`.
+fn rat_mod_2adic(p: i64, q: u64) -> u64 {
+    debug_assert!(q & 1 == 1);
+    let mut inv = q; // q^2 == 1 (mod 8)
+    for _ in 0..5 {
+        inv = inv.wrapping_mul(2u64.wrapping_sub(q.wrapping_mul(inv)));
+    }
+    (p as u64).wrapping_mul(inv)
+}
+
 /// Build row-by-row sparse/dense F2 pivot factorization for Hensel lifting.
-/// Returns `(pivots_by_col, pivot_order, free_cols, check_rows, ops)` where `ops` is a list of
-/// `(dst_row, src_row)` XORs transforming `rhs` into echelon form.
+/// Returns `Ok((pivots_by_col, pivot_order, free_cols, check_rows, ops))` where `ops` is a list
+/// of `(dst_row, src_row)` XORs transforming `rhs` into echelon form. When `step1_rhs` is `Some`,
+/// replays row XORs on step-1 RHS and exits early with `Err(1)` on the first `0 == 1` check row.
 fn build_sparse_echelon(
     n: usize,
     active_vars: Vec<Vec<usize>>,
-) -> (Vec<Option<(usize, PivotMask)>>, Vec<(usize, usize)>, Vec<usize>, Vec<usize>, Vec<(u32, u32)>) {
+    mut step1_rhs: Option<Vec<bool>>,
+) -> Result<(Vec<Option<(usize, PivotMask)>>, Vec<(usize, usize)>, Vec<usize>, Vec<usize>, Vec<(u32, u32)>), usize> {
     let words = n.div_ceil(64).max(1);
     let mut pivots: Vec<Option<(usize, PivotMask)>> = (0..n).map(|_| None).collect();
     let mut check_rows: Vec<usize> = Vec::new();
@@ -564,6 +589,10 @@ fn build_sparse_echelon(
             let col = (w << 6) + word.trailing_zeros() as usize;
             if let Some((src_row, mask)) = &pivots[col] {
                 ops.push((row_idx as u32, *src_row as u32));
+                if let Some(r1) = step1_rhs.as_mut() {
+                    let prhs = r1[*src_row];
+                    r1[row_idx] ^= prhs;
+                }
                 match mask {
                     PivotMask::Sparse(sp) => {
                         for &c in sp {
@@ -633,6 +662,9 @@ fn build_sparse_echelon(
                 buf[tw] = 0;
             }
             touched.clear();
+            if step1_rhs.as_ref().is_some_and(|r1| r1[row_idx]) {
+                return Err(1);
+            }
             check_rows.push(row_idx);
         }
     }
@@ -646,7 +678,7 @@ fn build_sparse_echelon(
             free.push(col);
         }
     }
-    (pivots, pivot_order, free, check_rows, ops)
+    Ok((pivots, pivot_order, free, check_rows, ops))
 }
 
 /// v18.1: the 2R scaling gauge is off in the Hensel lift. It leaves the solution set unchanged, but it
@@ -698,7 +730,18 @@ fn hensel_lift_core(s: &Scheme, support_only: bool, attempts: u32, seed: u64) ->
         }
     }
 
-    // Build sparse Jacobian rows term-first, skipping identically-zero rows.
+    let mut targets = vec![0i32; positions];
+    for a in 0..da {
+        for b in 0..db {
+            for c in 0..dc {
+                targets[(a * db + b) * dc + c] = target(fmt, a, b, c);
+            }
+        }
+    }
+
+    // Build sparse Jacobian rows term-first, skipping identically-zero rows, and track F2 support count
+    // so step-1 mod-4 contradictions exit immediately without completing full factorization.
+    let mut count = vec![0i32; positions];
     let mut row_vars: Vec<Vec<usize>> = vec![Vec::new(); positions];
     if support_only {
         for (t, &[u, v, w]) in s.terms.iter().enumerate() {
@@ -708,6 +751,7 @@ fn hensel_lift_core(s: &Scheme, support_only: bool, attempts: u32, seed: u64) ->
                     let cb = col_of[t * width + off[1] + b];
                     let ab = (a * db + b) * dc;
                     for c in bits(w) {
+                        count[ab + c] += 1;
                         let rv = &mut row_vars[ab + c];
                         rv.push(ca);
                         rv.push(cb);
@@ -722,6 +766,9 @@ fn hensel_lift_core(s: &Scheme, support_only: bool, attempts: u32, seed: u64) ->
             for a in bits(u) {
                 for b in bits(v) {
                     let ab = (a * db + b) * dc;
+                    for c in bits(w) {
+                        count[ab + c] += 1;
+                    }
                     for c in 0..dc {
                         row_vars[ab + c].push(col_of[t * width + off[2] + c]);
                     }
@@ -748,9 +795,13 @@ fn hensel_lift_core(s: &Scheme, support_only: bool, attempts: u32, seed: u64) ->
 
     // Separate empty vs active rows and sort active rows lightest-first to minimize fill-in.
     let mut zero_pos: Vec<usize> = Vec::new();
-    let mut active_pairs: Vec<(usize, Vec<usize>)> = Vec::new();
+    let mut active_pairs: Vec<(usize, Vec<usize>, bool)> = Vec::new();
     for (pos, mut vars) in row_vars.into_iter().enumerate() {
+        let rhs1 = ((targets[pos] as i64 as u64).wrapping_sub(count[pos] as u64) >> 1) & 1 == 1;
         if vars.is_empty() {
+            if rhs1 {
+                return HenselOutcome::Stuck { step: 1, obs: 1 };
+            }
             zero_pos.push(pos);
             continue;
         }
@@ -770,29 +821,27 @@ fn hensel_lift_core(s: &Scheme, support_only: bool, attempts: u32, seed: u64) ->
             idx += cnt;
         }
         if deduped.is_empty() {
+            if rhs1 {
+                return HenselOutcome::Stuck { step: 1, obs: 1 };
+            }
             zero_pos.push(pos);
         } else {
-            active_pairs.push((pos, deduped));
+            active_pairs.push((pos, deduped, rhs1));
         }
     }
-    active_pairs.sort_unstable_by_key(|(_, v)| v.len());
+    active_pairs.sort_unstable_by_key(|(_, v, _)| v.len());
     let mut active_pos = Vec::with_capacity(active_pairs.len());
     let mut active_vars = Vec::with_capacity(active_pairs.len());
-    for (p, v) in active_pairs {
+    let mut step1_rhs = Vec::with_capacity(active_pairs.len());
+    for (p, v, r1) in active_pairs {
         active_pos.push(p);
         active_vars.push(v);
+        step1_rhs.push(r1);
     }
     let nrows = active_pos.len();
-    let (pivots, pivot_order, free, check_rows, ops) = build_sparse_echelon(n, active_vars);
-
-    let mut targets = vec![0i32; positions];
-    for a in 0..da {
-        for b in 0..db {
-            for c in 0..dc {
-                targets[(a * db + b) * dc + c] = target(fmt, a, b, c);
-            }
-        }
-    }
+    let Ok((pivots, pivot_order, free, check_rows, ops)) = build_sparse_echelon(n, active_vars, Some(step1_rhs)) else {
+        return HenselOutcome::Stuck { step: 1, obs: 1 };
+    };
 
     let mut rng = Rng::new(seed);
     let mut first = None;
@@ -868,9 +917,48 @@ fn hensel_attempt(
     // random -1/+1 on the free support; 0 off the support; frozen gauge entries stay 1.
     let mut free_target: Vec<u64> = x.clone();
     if attempt >= 1 {
+        let third_p = rat_mod_2adic(1, 3);
+        let third_n = rat_mod_2adic(-1, 3);
+        let two_thirds_p = rat_mod_2adic(2, 3);
+        let two_thirds_n = rat_mod_2adic(-2, 3);
+        let fifth_p = rat_mod_2adic(1, 5);
+        let fifth_n = rat_mod_2adic(-1, 5);
         for &f in free {
-            if init_one[f] && !frozen[f] {
-                free_target[f] = if attempt == 1 || rng.coin() { u64::MAX } else { 1 };
+            if frozen[f] {
+                continue;
+            }
+            if init_one[f] {
+                free_target[f] = match attempt {
+                    1 => u64::MAX,
+                    2 => if rng.coin() { u64::MAX } else { 1 },
+                    3 => match rng.below(4) {
+                        0 => 1,
+                        1 => u64::MAX,
+                        2 => third_p,
+                        _ => third_n,
+                    },
+                    4 => match rng.below(4) {
+                        0 => 1,
+                        1 => u64::MAX,
+                        2 => fifth_p,
+                        _ => fifth_n,
+                    },
+                    _ => match rng.below(6) {
+                        0 => 1,
+                        1 => u64::MAX,
+                        2 => third_p,
+                        3 => third_n,
+                        4 => fifth_p,
+                        _ => fifth_n,
+                    },
+                };
+            } else if attempt >= 3 && (attempt == 3 || attempt % 2 == 1) && rng.below(8) == 0 {
+                free_target[f] = match rng.below(4) {
+                    0 => 2,
+                    1 => (-2i64) as u64,
+                    2 => two_thirds_p,
+                    _ => two_thirds_n,
+                };
             }
         }
     }
@@ -1275,6 +1363,18 @@ pub fn hensel_quad_lift(
     tries: usize,
     seed: u64,
 ) -> (HenselOutcome, QuadDiag) {
+    hensel_quad_lift_inner(s, support_only, max_free, max_steps, tries, seed, false)
+}
+
+fn hensel_quad_lift_inner(
+    s: &Scheme,
+    support_only: bool,
+    max_free: usize,
+    max_steps: usize,
+    tries: usize,
+    seed: u64,
+    verify_sens: bool,
+) -> (HenselOutcome, QuadDiag) {
     let fmt = s.fmt;
     let dims = fmt.dims();
     let [da, db, dc] = dims;
@@ -1378,7 +1478,7 @@ pub fn hensel_quad_lift(
         active_vars.push(v);
     }
     let nrows = active_pos.len();
-    let (pivots, pivot_order, free, check_rows, ops) = build_sparse_echelon(n, active_vars);
+    let (pivots, pivot_order, free, check_rows, ops) = build_sparse_echelon(n, active_vars, None).unwrap();
 
     let mut targets = vec![0i32; positions];
     for a in 0..da {
@@ -1621,23 +1721,35 @@ pub fn hensel_quad_lift(
                 }
             }
         } else if attempt >= 3 {
+            let third_p = rat_mod_2adic(1, 3);
+            let third_n = rat_mod_2adic(-1, 3);
+            let two_thirds_p = rat_mod_2adic(2, 3);
+            let two_thirds_n = rat_mod_2adic(-2, 3);
+            let fifth_p = rat_mod_2adic(1, 5);
+            let fifth_n = rat_mod_2adic(-1, 5);
             let sparse = attempt % 2 == 1;
             for &fc in &free {
                 if sparse && rng.below(8) != 0 {
                     continue;
                 }
                 if init_one[fc] {
-                    free_target[fc] = match rng.below(4) {
+                    free_target[fc] = match rng.below(8) {
                         0 => 1u64,
                         1 => (-1i64) as u64,
                         2 => 3u64,
-                        _ => (-3i64) as u64,
+                        3 => (-3i64) as u64,
+                        4 => third_p,
+                        5 => third_n,
+                        6 => fifth_p,
+                        _ => fifth_n,
                     };
                 } else {
-                    free_target[fc] = match rng.below(4) {
+                    free_target[fc] = match rng.below(6) {
                         0 | 1 => 0u64,
                         2 => 2u64,
-                        _ => (-2i64) as u64,
+                        3 => (-2i64) as u64,
+                        4 => two_thirds_p,
+                        _ => two_thirds_n,
                     };
                 }
             }
@@ -1811,6 +1923,56 @@ pub fn hensel_quad_lift(
                 }
                 if !active_idx.is_empty() {
                     let mut sens: Vec<Vec<u64>> = active_idx.iter().map(|&i| std::mem::take(&mut sens_all[i])).collect();
+                    let mut term_to_ai: Vec<Vec<usize>> = vec![Vec::new(); r];
+                    for (ai, &bi) in active_idx.iter().enumerate() {
+                        for &t in &basis[bi].terms {
+                            term_to_ai[t].push(ai);
+                        }
+                    }
+                    let mut dirty_mark = vec![0u32; active_idx.len()];
+                    let mut dirty_epoch = 0u32;
+                    let mut dirty_ais: Vec<usize> = Vec::new();
+                    let mut dirty_bis: Vec<usize> = Vec::new();
+                    let mut update_sens = |flips: &[usize],
+                                           sens_vec: &mut [Vec<u64>],
+                                           d_c: &[bool],
+                                           x_c: &[u64],
+                                           sum_c: &[u64],
+                                           pos_flip: &mut [u64],
+                                           rhs_m: &mut [u64],
+                                           d_buf: &mut [u64],
+                                           t_pos: &mut Vec<usize>| {
+                        if dirty_epoch == u32::MAX {
+                            dirty_mark.fill(0);
+                            dirty_epoch = 0;
+                        }
+                        dirty_epoch += 1;
+                        dirty_ais.clear();
+                        for &fi in flips {
+                            for &t in &basis[active_idx[fi]].terms {
+                                for &ai in &term_to_ai[t] {
+                                    if dirty_mark[ai] != dirty_epoch {
+                                        dirty_mark[ai] = dirty_epoch;
+                                        dirty_ais.push(ai);
+                                    }
+                                }
+                            }
+                        }
+                        dirty_bis.clear();
+                        dirty_bis.extend(dirty_ais.iter().map(|&ai| active_idx[ai]));
+                        let mut updated = compute_sens(
+                            &dirty_bis, d_c, x_c, sum_c, pos_flip, rhs_m, d_buf, t_pos,
+                        );
+                        for (slot, &ai) in dirty_ais.iter().enumerate() {
+                            sens_vec[ai] = std::mem::take(&mut updated[slot]);
+                        }
+                        if verify_sens {
+                            let full = compute_sens(
+                                &active_idx, d_c, x_c, sum_c, pos_flip, rhs_m, d_buf, t_pos,
+                            );
+                            assert_eq!(sens_vec, full.as_slice(), "incremental compute_sens mismatch at k={k}");
+                        }
+                    };
                     let apply_flips = |flips: &[usize], d_c: &mut [bool], x_c: &mut [u64], sum_c: &mut [u64]| {
                         let mut ts = Vec::new();
                         for &ai in flips {
@@ -1848,8 +2010,9 @@ pub fn hensel_quad_lift(
                                         diag.newton_accepts += 1;
                                         if k == 1 && cur_w < diag.best_obs { diag.best_obs = cur_w; }
                                         if cur_w == 0 { break; }
-                                        sens = compute_sens(
-                                            &active_idx, &d_cur, &x_cur, &sum_cur, &mut pos_flip_mask, &mut rhs_mask, &mut delta_buf, &mut touched_pos,
+                                        update_sens(
+                                            &delta, &mut sens, &d_cur, &x_cur, &sum_cur,
+                                            &mut pos_flip_mask, &mut rhs_mask, &mut delta_buf, &mut touched_pos,
                                         );
                                         continue;
                                     }
@@ -1893,8 +2056,9 @@ pub fn hensel_quad_lift(
                         cur_w = zf + cf;
                         if k == 1 && cur_w < diag.best_obs { diag.best_obs = cur_w; }
                         if cur_w == 0 { break; }
-                        sens = compute_sens(
-                            &active_idx, &d_cur, &x_cur, &sum_cur, &mut pos_flip_mask, &mut rhs_mask, &mut delta_buf, &mut touched_pos,
+                        update_sens(
+                            &[chosen], &mut sens, &d_cur, &x_cur, &sum_cur,
+                            &mut pos_flip_mask, &mut rhs_mask, &mut delta_buf, &mut touched_pos,
                         );
                     }
                 }
@@ -2048,5 +2212,96 @@ mod tests {
             let got = fast_f2_consistent(n, rows);
             assert_eq!(got, want, "mismatch on case {case} (n={n}, nrows={nrows}, planted={planted})");
         }
+    }
+
+    #[test]
+    fn rat_mod_2adic_identities_and_rational_lift() {
+        for &(p, q) in &[(1i64, 3u64), (-1, 3), (2, 3), (-2, 3), (1, 5), (-1, 5)] {
+            let v = rat_mod_2adic(p, q);
+            assert_eq!(v.wrapping_mul(q) as i64, p, "failed 2-adic inverse for {p}/{q}");
+            assert_eq!(v & 1, (p.unsigned_abs() & 1), "parity mismatch for {p}/{q}");
+        }
+        // Build a 1x2x1 F2 scheme with an off-support Z[1/3] decomposition:
+        // a0*b0*c0 + a1*b1*c0 = 1/3*(a0+a1)*(b0+b1)*c0 + 2/3*a0*b0*c0 + 2/3*a1*b1*c0 - 1/3*a0*b1*c0 - 1/3*a1*b0*c0
+        let s = Scheme {
+            fmt: Format::new(1, 2, 1).unwrap(),
+            ring: Ring::F2,
+            terms: vec![[3, 3, 1], [1, 2, 1], [2, 1, 1]],
+            neg: Vec::new(),
+            two: Vec::new(),
+        };
+        s.verify().unwrap();
+        let (gen4, out) = general_mod4_and_hensel(&s, 6, 42);
+        assert!(gen4);
+        assert!(matches!(out, HenselOutcome::Lifted { .. }), "{out:?}");
+    }
+
+    #[test]
+    fn ternary_lift_and_general_mod4_single_pass_match_reference() {
+        use crate::walk::{WalkParams, Walker};
+        let base = Scheme::naive(Format::new(3, 3, 3).unwrap());
+        let mut w = Walker::new(&base, 0xBEEF_1234);
+        let mut best = w.terms.to_vec();
+        let p = WalkParams::default();
+        let mut seen_inconsistent_ternary = false;
+        let mut seen_consistent_ternary = false;
+        let mut seen_inconsistent_gen4 = false;
+        let mut seen_consistent_gen4 = false;
+
+        for step in 0..400 {
+            w.run(5, &p, &mut best, 0, |_| {});
+            if step % 10 != 0 {
+                continue;
+            }
+            let s = Scheme { fmt: base.fmt, ring: Ring::F2, terms: w.terms.to_vec(), neg: Vec::new(), two: Vec::new() };
+            let r = ternary_lift(&s, 1 << 10, step as u64 + 1);
+            if r.mod4_consistent {
+                seen_consistent_ternary = true;
+            } else {
+                seen_inconsistent_ternary = true;
+                assert!(r.lifted.is_none());
+                assert_eq!(r.best_violations, usize::MAX);
+            }
+            let g_ref = general_mod4(&s);
+            let (g_single, out) = general_mod4_and_hensel(&s, 1, step as u64 + 1);
+            assert_eq!(g_single, g_ref, "general_mod4_and_hensel disagreed with general_mod4 at step {step}");
+            if g_single {
+                seen_consistent_gen4 = true;
+                assert!(!matches!(out, HenselOutcome::Stuck { step: 1, .. }));
+            } else {
+                seen_inconsistent_gen4 = true;
+                assert!(matches!(out, HenselOutcome::Stuck { step: 1, .. }));
+            }
+            if seen_inconsistent_ternary && seen_consistent_ternary && seen_inconsistent_gen4 && seen_consistent_gen4 {
+                break;
+            }
+        }
+        assert!(seen_consistent_ternary && seen_consistent_gen4);
+        assert!(seen_inconsistent_ternary || seen_inconsistent_gen4);
+    }
+
+    #[test]
+    fn incremental_compute_sens_matches_full() {
+        use crate::walk::{WalkParams, Walker};
+        let base = Scheme::naive(Format::parse("sw3").unwrap());
+        let mut w = Walker::new(&base, 0xA11C_E555);
+        let mut best = w.terms.to_vec();
+        let p = WalkParams { plateau: 20, ..WalkParams::default() };
+        let mut verified_steps = 0usize;
+        for iter in 0..800 {
+            w.run(10, &p, &mut best, 0, |_| {});
+            let s = Scheme { fmt: base.fmt, ring: Ring::F2, terms: w.terms.to_vec(), neg: Vec::new(), two: Vec::new() };
+            if !general_mod4(&s) {
+                continue;
+            }
+            let (_, diag) = hensel_quad_lift_inner(&s, false, 128, 16, 2, iter as u64 + 1, true);
+            if diag.walk_steps > 0 {
+                verified_steps += diag.walk_steps;
+                if verified_steps >= 10 {
+                    break;
+                }
+            }
+        }
+        assert!(verified_steps > 0, "expected at least one scheme to exercise incremental compute_sens");
     }
 }
