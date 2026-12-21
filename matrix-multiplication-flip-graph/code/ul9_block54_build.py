@@ -65,7 +65,12 @@ def load_zt_text(text: str) -> List[Term]:
     return terms
 
 
-def build_ul9(ul5_path: Path, ug4_path: Path, mm445_path: Path) -> Tuple[int, int, int, List[Term]]:
+def build_ul9(
+    ul5_path: Path,
+    ug4_path: Path,
+    mm445_path: Path | None = None,
+    mm455_path: Path | None = None,
+) -> Tuple[int, int, int, List[Term]]:
     n, p, q = 9, 5, 4
     du = n * (n + 1) // 2  # 45
     dc = n * n  # 81
@@ -129,29 +134,49 @@ def build_ul9(ul5_path: Path, ug4_path: Path, mm445_path: Path) -> Tuple[int, in
         emit(u, v, w)
 
     # 3. U12 * L21 (5x4 * 4x5 -> rows 0..4, cols 0..4)
-    #    Rows 0..3 via 4x4x5_r62_zt; row 4 directly (1x4x5 = 20 terms).
-    for su, sv, sw in load_zt_or_csv(mm445_path):
-        u, v, w = [0] * du, [0] * du, [0] * dc
-        for idx, val in enumerate(su):
-            if val:
-                r, k = idx // q, idx % q
-                u[u_pos(r, p + k)] += val
-        for idx, val in enumerate(sv):
-            if val:
-                k, c = idx // p, idx % p
-                v[l_pos(p + k, c)] += val
-        for idx, val in enumerate(sw):
-            if val:
-                r, c = idx // p, idx % p
-                w[r * n + c] += val
-        emit(u, v, w)
-    for k in range(q):
-        for c in range(p):
+    if mm455_path is not None:
+        # Cyclic permutation of <4, 5, 5> -> <5, 4, 5> (exact pure Z_T rank 76):
+        # sw (4x5: m, c) -> U12[c, p+m], su (4x5: m, k) -> L21[p+m, k], sv (5x5: k, c) -> C[c, k].
+        for su, sv, sw in load_zt_or_csv(mm455_path):
             u, v, w = [0] * du, [0] * du, [0] * dc
-            u[u_pos(4, p + k)] = 1
-            v[l_pos(p + k, c)] = 1
-            w[4 * n + c] = 1
+            for idx, val in enumerate(sw):
+                if val:
+                    m, c = idx // p, idx % p
+                    u[u_pos(c, p + m)] += val
+            for idx, val in enumerate(su):
+                if val:
+                    m, k = idx // p, idx % p
+                    v[l_pos(p + m, k)] += val
+            for idx, val in enumerate(sv):
+                if val:
+                    k, c = idx // p, idx % p
+                    w[c * n + k] += val
             emit(u, v, w)
+    else:
+        assert mm445_path is not None
+        # Rows 0..3 via 4x4x5_r62_zt; row 4 directly (1x4x5 = 20 terms).
+        for su, sv, sw in load_zt_or_csv(mm445_path):
+            u, v, w = [0] * du, [0] * du, [0] * dc
+            for idx, val in enumerate(su):
+                if val:
+                    r, k = idx // q, idx % q
+                    u[u_pos(r, p + k)] += val
+            for idx, val in enumerate(sv):
+                if val:
+                    k, c = idx // p, idx % p
+                    v[l_pos(p + k, c)] += val
+            for idx, val in enumerate(sw):
+                if val:
+                    r, c = idx // p, idx % p
+                    w[r * n + c] += val
+            emit(u, v, w)
+        for k in range(q):
+            for c in range(p):
+                u, v, w = [0] * du, [0] * du, [0] * dc
+                u[u_pos(4, p + k)] = 1
+                v[l_pos(p + k, c)] = 1
+                w[4 * n + c] = 1
+                emit(u, v, w)
 
     # 4. U12 * L22 (5x4 * 4x4_lower -> rows 0..4, cols 5..8)
     #    Note (U12 * L22)^T = L22^T * U12^T = U'_4 * G_{4x5}!
@@ -231,10 +256,11 @@ def main() -> None:
     ap.add_argument("--ul5", type=Path, default=Path("runs/20261129T1003Z-structured-formats-n6/results/ul5_r47_zt.scheme.txt"))
     ap.add_argument("--ug4", type=Path, default=Path("runs/20261129T1003Z-structured-formats-n6/results/ug4_r34_rec12_zt.scheme.txt"))
     ap.add_argument("--mm445", type=Path, default=Path("runs/20261128T0330Z-lift-gap/results/smoke-445/4x4x5_r62_804dc0eb8695f81f_zt.scheme.txt"))
+    ap.add_argument("--mm455", type=Path, default=None, help="Optional lifted pure-Z_T 4x5x5 scheme (rank 76 -> ul9 rank 240)")
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
 
-    da, db, dc, terms = build_ul9(args.ul5, args.ug4, args.mm445)
+    da, db, dc, terms = build_ul9(args.ul5, args.ug4, args.mm445, args.mm455)
     write_zt("ul", 9, da, db, dc, terms, args.out)
     nnz = sum(sum(x != 0 for x in vec) for t in terms for vec in t)
     print(f"wrote {args.out}: op=ul n=9 rank={len(terms)} nnz={nnz}")
