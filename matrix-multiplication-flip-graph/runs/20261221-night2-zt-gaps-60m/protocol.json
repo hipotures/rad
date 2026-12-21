@@ -1,0 +1,103 @@
+{
+  "campaign": "night2-zt-gaps-60m",
+  "date_utc": "2026-12-21",
+  "session_id": "db07c4bf-2961-4e93-a787-b0fe03bdf661",
+  "host": "gpu",
+  "gpu": "NVIDIA GeForce RTX 4090 (24564 MiB VRAM, 128 SMs)",
+  "queue": "gpu0",
+  "profile": "gpu-session",
+  "binary": {
+    "path": "work/builds/cargo-v25/release/fmm",
+    "source_commit": "bd86b9991",
+    "recompiled": false,
+    "isolation": "hardlinked bin/fmm inside each step session-dir"
+  },
+  "common_flags": {
+    "ring": "zt",
+    "flags": 52797,
+    "plateau": 2000,
+    "plus_denom": 0,
+    "pool_delta": 2,
+    "pool_every": 5,
+    "islands": 8,
+    "slack": 8,
+    "harvest_every": 4,
+    "seconds": 600,
+    "save_best": true,
+    "mv_spool": "$MV_SPOOL"
+  },
+  "steps": [
+    {
+      "step": 1,
+      "name": "step1-st8-zt",
+      "a2_run_id": "1f6375ee-faee-489a-8d51-84d2140c9dae",
+      "format": "st8",
+      "walks": 4096,
+      "waves": "4.00",
+      "target": 120,
+      "mv_ref_zt": 173,
+      "seed": 2026122121,
+      "starts_count": 1
+    },
+    {
+      "step": 2,
+      "name": "step2-st10-zt",
+      "a2_run_id": "6fd22982-6309-4f28-958b-37347c4c6e1b",
+      "format": "st10",
+      "walks": 2048,
+      "waves": "4.00",
+      "target": 220,
+      "mv_ref_zt": 550,
+      "seed": 2026122122,
+      "starts_count": 1
+    },
+    {
+      "step": 3,
+      "name": "step3-sk7-zt",
+      "a2_run_id": "428f57f2-5366-4c6d-b025-2257a2b69eb7",
+      "format": "sk7",
+      "walks": 4096,
+      "waves": "4.00",
+      "target": 142,
+      "mv_ref_zt": 156,
+      "seed": 2026122123,
+      "starts_count": 6
+    },
+    {
+      "step": 4,
+      "name": "step4-st7-zt",
+      "a2_run_id": "ae872922-8ff5-491c-a2c1-f4caf3aea25c",
+      "format": "st7",
+      "walks": 4096,
+      "waves": "2.00",
+      "target": 84,
+      "mv_ref_zt": 96,
+      "seed": 2026122124,
+      "starts_count": 3
+    },
+    {
+      "step": 5,
+      "name": "step5-ss6-zt",
+      "a2_run_id": "53ce74a4-9005-4abd-8a3c-3d1995ff8457",
+      "format": "ss6",
+      "walks": 4096,
+      "waves": "4.00",
+      "target": 95,
+      "mv_ref_zt": 105,
+      "seed": 2026122125,
+      "starts_count": 2
+    },
+    {
+      "step": 6,
+      "name": "step6-sk6-zt",
+      "a2_run_id": "f1bed0b2-d1b3-4f84-b7aa-6e8649e91f70",
+      "format": "sk6",
+      "walks": 4096,
+      "waves": "4.00",
+      "target": 85,
+      "mv_ref_zt": 93,
+      "seed": 2026122126,
+      "starts_count": 5
+    }
+  ]
+}
