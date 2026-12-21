@@ -1,0 +1,59 @@
+{
+  "batch": "night7-st9-st10-ktabu-deep-60m",
+  "session_id": "83a85c4e-4093-4d4e-9b00-879864917469",
+  "queue": "gpu0",
+  "profile": "gpu-session",
+  "node": "gpu",
+  "binary": "work/builds/cargo-v25/release/fmm",
+  "source_commit": "bd86b9991",
+  "common_flags": {
+    "ring": "zt",
+    "flags": 314941,
+    "plateau": 3000,
+    "harvest_every": 4,
+    "slack": 16,
+    "walks": 2048,
+    "waves": 4.0,
+    "plus_denom": 0,
+    "pool_delta": 2,
+    "pool_every": 5,
+    "islands": 8,
+    "seconds": 1800
+  },
+  "steps": [
+    {
+      "name": "step1-st9-ktabu",
+      "run_id": "dc91bb0f-59ac-4d79-b220-fc3865bdd021",
+      "format": "st9",
+      "target": 165,
+      "seed": 2026122171,
+      "mv_id": "night7-deep-step1-st9-ktabu",
+      "mv_ref_zt": 239,
+      "starts": [
+        "runs/20261129T1003Z-structured-formats-n6/results/st9_r239_zt.scheme.txt",
+        "runs/20261221-night3-st-followup-and-gaps-60m/results/st9_r278_block45_proj_zt.scheme.txt"
+      ],
+      "best_rank": 237,
+      "best_nnz": 1849,
+      "promoted": "runs/20261129T1003Z-structured-formats-n6/results/st9_r237_zt.scheme.txt",
+      "sha256": "40d87a13311eb2f1ba14814b409dc94e0732ac786ee29cd3d8f719357cbf0e13"
+    },
+    {
+      "name": "step2-st10-ktabu",
+      "run_id": "b0238e87-ffc6-4b9a-abc3-c016d8766038",
+      "format": "st10",
+      "target": 220,
+      "seed": 2026122172,
+      "mv_id": "night7-deep-step2-st10-ktabu",
+      "mv_ref_zt": 313,
+      "starts": [
+        "runs/20261129T1003Z-structured-formats-n6/results/st10_r313_zt.scheme.txt",
+        "runs/20261221-night2-zt-gaps-60m/results/st10_r354_block55_zt.scheme.txt"
+      ],
+      "best_rank": 312,
+      "best_nnz": 2552,
+      "promoted": "runs/20261129T1003Z-structured-formats-n6/results/st10_r312_zt.scheme.txt",
+      "sha256": "2a9c0962e4aae9026aa3b4bad428229a85467aa6704d684201de513030a3f225"
+    }
+  ]
+}
