@@ -1,0 +1,104 @@
+{
+  "campaign": "night5-ktabu-zt-blitz-60m",
+  "date_utc": "2026-12-21",
+  "session_id": "2c76424e-568d-4a6c-b71b-36ae9221373e",
+  "host": "gpu",
+  "gpu": "NVIDIA GeForce RTX 4090 (24564 MiB VRAM, 128 SMs)",
+  "queue": "gpu0",
+  "profile": "gpu-session",
+  "binary": {
+    "path": "work/builds/cargo-v25/release/fmm",
+    "source_commit": "bd86b9991",
+    "recompiled": false,
+    "isolation": "hardlinked bin/fmm inside each step session-dir"
+  },
+  "common_flags": {
+    "ring": "zt",
+    "flags": 314941,
+    "flags_note": "52797 | kTabu(262144)",
+    "plateau": 3000,
+    "plus_denom": 0,
+    "pool_delta": 2,
+    "pool_every": 5,
+    "islands": 8,
+    "slack": 8,
+    "harvest_every": 4,
+    "seconds": 600,
+    "save_best": true,
+    "mv_spool": "$MV_SPOOL"
+  },
+  "steps": [
+    {
+      "step": 1,
+      "name": "step1-st10-ktabu",
+      "a2_run_id": "eecc2d76-d2db-4886-a686-2c817533c000",
+      "format": "st10",
+      "walks": 2048,
+      "waves": "4.00",
+      "target": 220,
+      "mv_ref_zt": 316,
+      "seed": 2026122151,
+      "starts_count": 2
+    },
+    {
+      "step": 2,
+      "name": "step2-st9-ktabu",
+      "a2_run_id": "f89b7b7d-6551-4304-a63d-9a1291bc2191",
+      "format": "st9",
+      "walks": 2048,
+      "waves": "4.00",
+      "target": 165,
+      "mv_ref_zt": 243,
+      "seed": 2026122152,
+      "starts_count": 2
+    },
+    {
+      "step": 3,
+      "name": "step3-st8-ktabu",
+      "a2_run_id": "d3f8a5e9-5c88-479a-ab07-cad3c8780206",
+      "format": "st8",
+      "walks": 2048,
+      "waves": "2.00",
+      "target": 120,
+      "mv_ref_zt": 152,
+      "seed": 2026122153,
+      "starts_count": 2
+    },
+    {
+      "step": 4,
+      "name": "step4-sk7-ktabu",
+      "a2_run_id": "7bcc2b3d-e67c-415c-a701-7cca13a9f693",
+      "format": "sk7",
+      "walks": 2048,
+      "waves": "2.00",
+      "target": 142,
+      "mv_ref_zt": 156,
+      "seed": 2026122154,
+      "starts_count": 6
+    },
+    {
+      "step": 5,
+      "name": "step5-st7-ktabu",
+      "a2_run_id": "9aba77d0-54e7-4f8e-9f38-997f79862caf",
+      "format": "st7",
+      "walks": 3072,
+      "waves": "2.00",
+      "target": 84,
+      "mv_ref_zt": 96,
+      "seed": 2026122155,
+      "starts_count": 3
+    },
+    {
+      "step": 6,
+      "name": "step6-ss6-ktabu",
+      "a2_run_id": "84594a53-0984-413d-a282-dd2ecf8e15a4",
+      "format": "ss6",
+      "walks": 2048,
+      "waves": "2.00",
+      "target": 95,
+      "mv_ref_zt": 105,
+      "seed": 2026122156,
+      "starts_count": 2
+    }
+  ]
+}
