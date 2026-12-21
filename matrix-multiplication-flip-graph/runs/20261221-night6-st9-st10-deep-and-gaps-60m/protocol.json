@@ -1,0 +1,98 @@
+{
+  "run_id": "20261221-night6-st9-st10-deep-and-gaps-60m",
+  "session_name": "night6-st9-st10-deep-and-gaps-60m",
+  "session_id": "05f4cb50-e6fc-4ebf-b11f-50e4853ebc6d",
+  "host": "gpu",
+  "gpu": "NVIDIA GeForce RTX 4090 (24564 MiB VRAM, 128 SMs)",
+  "queue": "gpu0",
+  "binary": "work/builds/cargo-v25/release/fmm (source commit bd86b9991, FMM_CUDA_ARCH=sm_89, no recompile)",
+  "mode": "direct pure-ternary Z_T with kTabu",
+  "flags": 314941,
+  "plateau": 3000,
+  "plus_denom": 0,
+  "pool_delta": 2,
+  "pool_every": 5,
+  "islands": 8,
+  "harvest_every": 4,
+  "total_budget_seconds": 3600,
+  "steps": [
+    {
+      "step": 1,
+      "name": "step1-st10-ktabu",
+      "format": "st10",
+      "run_id": "a7d24392-43c1-40b4-af6b-e3185bfcb370",
+      "seconds": 1200,
+      "slack": 16,
+      "walks": 2048,
+      "waves": 4.0,
+      "seed": 2026122161,
+      "target": 220,
+      "ref_zt": 314,
+      "starts": [
+        "st10_r314_zt.scheme.txt",
+        "st10_r354_block55_zt.scheme.txt"
+      ],
+      "outcome_best_rank": 313,
+      "promoted": "st10_r313_zt.scheme.txt",
+      "nnz": 2516
+    },
+    {
+      "step": 2,
+      "name": "step2-st9-ktabu",
+      "format": "st9",
+      "run_id": "fec7c52a-9887-474f-b743-2d2f745d1085",
+      "seconds": 1200,
+      "slack": 16,
+      "walks": 2048,
+      "waves": 4.0,
+      "seed": 2026122162,
+      "target": 165,
+      "ref_zt": 242,
+      "starts": [
+        "st9_r242_zt.scheme.txt",
+        "st9_r278_block45_proj_zt.scheme.txt"
+      ],
+      "outcome_best_rank": 239,
+      "promoted": "st9_r239_zt.scheme.txt",
+      "nnz": 1811
+    },
+    {
+      "step": 3,
+      "name": "step3-kk8-ktabu",
+      "format": "kk8",
+      "run_id": "ea3b7903-f99b-4677-b3cd-d0b307282d64",
+      "seconds": 600,
+      "slack": 8,
+      "walks": 2048,
+      "waves": 2.0,
+      "seed": 2026122163,
+      "target": 216,
+      "ref_zt": 227,
+      "starts": [
+        "kk8_r227_zt..kk8_r239_zt (6 files)"
+      ],
+      "outcome_best_rank": 227,
+      "promoted": null,
+      "nnz": 3071
+    },
+    {
+      "step": 4,
+      "name": "step4-sk6-ktabu",
+      "format": "sk6",
+      "run_id": "99894615-4ec6-4c79-90c1-714bf6fb66c0",
+      "seconds": 600,
+      "slack": 8,
+      "walks": 2048,
+      "waves": 2.0,
+      "seed": 2026122164,
+      "target": 85,
+      "ref_zt": 93,
+      "starts": [
+        "sk6_r93_zt..sk6_r101_zt (5 files)"
+      ],
+      "outcome_best_rank": 93,
+      "promoted": null,
+      "nnz": 1080
+    }
+  ]
+}
