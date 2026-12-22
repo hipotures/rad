@@ -1,0 +1,30 @@
+{
+  "session": "night9-f3-ktabu-theorems-60m",
+  "session_id": "0a72338c",
+  "queue": "gpu0",
+  "profile": "gpu-session",
+  "binary": "work/builds/cargo-v25/release/fmm",
+  "recompiled": false,
+  "ring": "f3",
+  "common_flags": {
+    "flags": 314941,
+    "plateau": 3000,
+    "harvest_every": 4,
+    "plus_denom": 0,
+    "pool_delta": 2,
+    "pool_every": 5,
+    "islands": 8,
+    "slack": 16,
+    "seconds": 600,
+    "save_best": true
+  },
+  "steps": [
+    {"step": "step1-sk10-f3", "a2_run_id": "4fe80cf6", "format": "sk10", "walks": 1024, "target": 260, "seed": 2026122211, "start": "runs/20261221-night9-f3-seeds/starts/sk10_seed_f3.scheme.txt", "start_rank": 375},
+    {"step": "step2-kk10-f3", "a2_run_id": "1773984c", "format": "kk10", "walks": 1024, "target": 350, "seed": 2026122212, "start": "runs/20261221-night9-f3-seeds/starts/kk10_seed_f3.scheme.txt", "start_rank": 464},
+    {"step": "step3-ww10-f3", "a2_run_id": "76ee4078", "format": "ww10", "walks": 1024, "target": 350, "seed": 2026122213, "start": "runs/20261221-night9-f3-seeds/starts/ww10_seed_f3.scheme.txt", "start_rank": 466},
+    {"step": "step4-ss10-f3", "a2_run_id": "c003f4e0", "format": "ss10", "walks": 1024, "target": 350, "seed": 2026122214, "start": "runs/20261221-night9-f3-seeds/starts/ss10_seed_f3.scheme.txt", "start_rank": 430},
+    {"step": "step5-kk9-f3",  "a2_run_id": "b8844676", "format": "kk9",  "walks": 1024, "target": 250, "seed": 2026122215, "start": "runs/20261221-night9-f3-seeds/starts/kk9_seed_f3.scheme.txt",  "start_rank": 347},
+    {"step": "step6-wt10-f3", "a2_run_id": "f5528cec", "format": "wt10", "walks": 4096, "target": 200, "seed": 2026122216, "start": "runs/20261221-night9-f3-seeds/starts/wt10_seed_f3.scheme.txt", "start_rank": 256}
+  ],
+  "visualis_spool": "/home/user/.local/share/visualis/spool"
+}
