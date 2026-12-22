@@ -17,10 +17,9 @@ Subblocks (all pure Z_T, {-1, 0, +1}):
         top-right 4x1 x 1x4 naive    -> 16
         bot-right 1x1 x 1x4 naive    ->  4   (subtotal 117)
   - U12*G2 (4x5 x 5x9):
-      cols 0..4 via 4x5x5_r76_zt     -> 76
-      cols 5..8 via 4x4x5_r61_zt     -> 61   (subtotal 137)
+      cols 0..8 via 4x5x9_r132_zt    -> 132  (subtotal 132)
 
-Total: 78 + 117 + 137 = 332 (pure Z_T, beats ug9/gt9 = 339 by -7 each = -14 total).
+Total: 78 + 117 + 132 = 327 (pure Z_T, beats ug9/gt9 = 332 by -5 each = -10 total).
 gt9 is obtained identically by swapping modes A <-> C (u <-> w).
 """
 
@@ -56,12 +55,8 @@ def build_ug9() -> Tuple[int, int, int, List[Term]]:
     fix = Path("runs/20261222-uk-ul9-rect-records/fixtures")
     ug4 = ub.load_zt_or_csv(res / "ug4_r34_rec12_zt.scheme.txt")
     ug5 = ub.load_zt_or_csv(res / "ug5_r63_zt.scheme.txt")
-    mm455 = ukh.load_rect_from_fmm(fix / "4x5x5_r76_zt.scheme.txt")
-    mm445 = ukh.load_rect_from_fmm(fix / "4x4x5_r61_zt.scheme.txt")
-    # Permute (4, 4, 5) -> (4, 5, 4) via dst_order=(1, 2, 0)
-    sh454, mm454 = ukh.permute_rect(mm445, (4, 4, 5), (1, 2, 0))
-    assert sh454 == (4, 5, 4) and ukh.verify_mm_terms(4, 5, 4, mm454) == 0
-    assert ukh.verify_mm_terms(4, 5, 5, mm455) == 0
+    mm459 = ukh.load_rect_from_fmm(fix / "4x5x9_r132_zt.scheme.txt")
+    assert ukh.verify_mm_terms(4, 5, 9, mm459) == 0
 
     def embed_ug_block(block_terms: List[Term], sc, r0: int, c0: int, m: int) -> None:
         for su, sv, sw in block_terms:
@@ -103,8 +98,8 @@ def build_ug9() -> Tuple[int, int, int, List[Term]]:
             w[r * n + c] = 1
             emit(u, v, w)
 
-    # 3. U12 * G2 (rows 0..3, k 4..8): cols 0..4 via 4x5x5 (76), cols 5..8 via 4x5x4 (61)
-    for su, sv, sw in mm455:
+    # 3. U12 * G2 (rows 0..3, k 4..8): cols 0..8 via 4x5x9 (132)
+    for su, sv, sw in mm459:
         u, v, w = [0] * du, [0] * dg, [0] * dc
         for idx, val in enumerate(su):
             if val:
@@ -112,28 +107,12 @@ def build_ug9() -> Tuple[int, int, int, List[Term]]:
                 u[sidx9[(ri, 4 + ki)]] += val
         for idx, val in enumerate(sv):
             if val:
-                ki, ci = idx // 5, idx % 5
+                ki, ci = idx // 9, idx % 9
                 v[(4 + ki) * n + ci] += val
         for idx, val in enumerate(sw):
             if val:
-                ri, ci = idx // 5, idx % 5
+                ri, ci = idx // 9, idx % 9
                 w[ri * n + ci] += val
-        emit(u, v, w)
-
-    for su, sv, sw in mm454:
-        u, v, w = [0] * du, [0] * dg, [0] * dc
-        for idx, val in enumerate(su):
-            if val:
-                ri, ki = idx // 5, idx % 5
-                u[sidx9[(ri, 4 + ki)]] += val
-        for idx, val in enumerate(sv):
-            if val:
-                ki, ci = idx // 4, idx % 4
-                v[(4 + ki) * n + (5 + ci)] += val
-        for idx, val in enumerate(sw):
-            if val:
-                ri, ci = idx // 4, idx % 4
-                w[ri * n + (5 + ci)] += val
         emit(u, v, w)
 
     return du, dg, dc, terms
