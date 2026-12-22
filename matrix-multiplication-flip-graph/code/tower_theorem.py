@@ -26,7 +26,7 @@ where s_a = s_b in {+1, -1}:
    Total exact upper bounds over Z[1/2]:
      ss(n) <= 2n^2 - n + 2*C(n,3)
      ww(n) <= 2n^2 - n + 2*C(n,3) + C(n-1,2)
-     kk(n) <= 2n^2 - n - 2 + 2*C(n,3) + C(n-1,2)    (k=0,j=0 and k=n-1,j=n-1 vanish)
+     kk(n) <= 2n^2 - n - 4 + 2*C(n,3) + C(n-1,2)    (n >= 4: 2 vanished + 2 exact (v,w)/(u,w) corner merges)
      wt(n) <= n^2 + C(n,3) + C(n-1,2)
      kt(n) <= n^2 - 2 + C(n,3) + C(n-1,2)
 
@@ -246,7 +246,67 @@ def build_tower_scheme(op: str, n: int) -> Tuple[int, int, int, List[Term]]:
         _add_e(v, kb, n, i, k, Fraction(1))
         emit(u, v, w)
 
+    if op == "kk":
+        terms = reduce_proportional_pairs(terms)
+
     return da, db, dc, terms
+
+
+def _prop_ratio(a: Vec, b: Vec) -> Optional[Fraction]:
+    ratio: Optional[Fraction] = None
+    for x, y in zip(a, b):
+        if y == 0:
+            if x != 0:
+                return None
+        else:
+            r = x / y
+            if r == 0:
+                return None
+            if ratio is None:
+                ratio = r
+            elif r != ratio:
+                return None
+    return ratio
+
+
+def reduce_proportional_pairs(terms: List[Term]) -> List[Term]:
+    """Merge any pair of terms that are proportional on two of the three modes (u, v, w)."""
+    work = [(list(u), list(v), list(w)) for u, v, w in terms]
+    changed = True
+    while changed:
+        changed = False
+        for i in range(len(work)):
+            ui, vi, wi = work[i]
+            if not any(ui) or not any(vi) or not any(wi):
+                continue
+            for j in range(i + 1, len(work)):
+                uj, vj, wj = work[j]
+                if not any(uj) or not any(vj) or not any(wj):
+                    continue
+                cu = _prop_ratio(ui, uj)
+                cv = _prop_ratio(vi, vj)
+                cw = _prop_ratio(wi, wj)
+                if cu is not None and cv is not None:
+                    k = cu * cv
+                    work[j][2][:] = [wj[t] + k * wi[t] for t in range(len(wi))]
+                    work[i][0][:] = [Fraction(0)] * len(ui)
+                    changed = True
+                    break
+                if cu is not None and cw is not None:
+                    k = cu * cw
+                    work[j][1][:] = [vj[t] + k * vi[t] for t in range(len(vi))]
+                    work[i][0][:] = [Fraction(0)] * len(ui)
+                    changed = True
+                    break
+                if cv is not None and cw is not None:
+                    k = cv * cw
+                    work[j][0][:] = [uj[t] + k * ui[t] for t in range(len(ui))]
+                    work[i][0][:] = [Fraction(0)] * len(ui)
+                    changed = True
+                    break
+            if changed:
+                break
+    return [t for t in work if any(t[0]) and any(t[1]) and any(t[2])]
 
 
 def verify_exact_random(op: str, n: int, terms: List[Term], trials: int = 3, seed: int = 20261221) -> int:
