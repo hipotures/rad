@@ -193,6 +193,38 @@ def permute_rect(terms, src_shape, dst_order):
         return permute_rect(tr_terms, (d2, d1, d0), cyc_map[dst_order])
 
 
+def _embed_ug(
+    ug_terms: List[Tuple[List[int], List[int], List[int]]],
+    rows: List[int],
+    cols: List[int],
+    used: Set[Tuple[int, int, int]],
+    emit,
+) -> None:
+    """Embed ug(q) covering {(rows[i], cols[k], rows[j]) : 0 <= i <= j < q, 0 <= k < q}."""
+    q = len(rows)
+    assert len(cols) == q and max(cols) < min(rows)
+    scq = srt._sym_coords(q)
+    for su, sv, sw in ug_terms:
+        u, v, w = {}, {}, {}
+        for idx, val in enumerate(su):
+            if val:
+                ri, mi = scq[idx]
+                u[(rows[ri], rows[mi])] = u.get((rows[ri], rows[mi]), 0) + val
+        for idx, val in enumerate(sv):
+            if val:
+                mi, ci = idx // q, idx % q
+                v[(cols[ci], rows[mi])] = v.get((cols[ci], rows[mi]), 0) - val
+        for idx, val in enumerate(sw):
+            if val:
+                ri, ci = idx // q, idx % q
+                w[(rows[ri], cols[ci])] = w.get((rows[ri], cols[ci]), 0) + val
+        emit(u, v, w)
+    for ri in range(q):
+        for mi in range(ri, q):
+            for ci in range(q):
+                used.add((rows[ri], cols[ci], rows[mi]))
+
+
 def build_uk_hybrid(n: int, p: int, q: int, ug_path: Path, mm345_path: Path | None = None, mm445_path: Path | None = None):
     assert p + q == n
     sc = srt._sym_coords(n)
@@ -218,41 +250,20 @@ def build_uk_hybrid(n: int, p: int, q: int, ug_path: Path, mm345_path: Path | No
         emit(u, v, w)
 
     used: Set[Tuple[int, int, int]] = set()
-
-    # 1. C_{21}: r in [p..n-1], c in [0..p-1], m in [r..n-1] via ug(q)
     ug_terms = ub.load_zt_or_csv(ug_path)
-    scq = srt._sym_coords(q)
-    for su, sv, sw in ug_terms:
-        u, v, w = {}, {}, {}
-        for idx, val in enumerate(su):
-            if val:
-                ri, mi = scq[idx]
-                u[(p + ri, p + mi)] = u.get((p + ri, p + mi), 0) + val
-        for idx, val in enumerate(sv):
-            if val:
-                mi, ci = idx // q, idx % q
-                v[(ci, p + mi)] = v.get((ci, p + mi), 0) - val
-        for idx, val in enumerate(sw):
-            if val:
-                ri, ci = idx // q, idx % q
-                w[(p + ri, ci)] = w.get((p + ri, ci), 0) + val
-        emit(u, v, w)
-    for ri in range(q):
-        for mi in range(ri, q):
-            for ci in range(q):
-                used.add((p + ri, ci, p + mi))
 
     s222 = strassen_222()
     assert verify_mm_terms(2, 2, 2, s222) == 0
 
     fix = Path("runs/20261222-uk-ul9-rect-records/fixtures")
-    t233 = load_rect_from_fmm(fix / "2x3x3_r15_zt.scheme.txt")
-    assert verify_mm_terms(2, 3, 3, t233) == 0
+    t234_raw = load_rect_from_fmm(fix / "2x3x4_r20_zt.scheme.txt")
+    assert verify_mm_terms(2, 3, 4, t234_raw) == 0
+    # In (m, k, n) = (r, m, c), permute (2,3,4) -> (3,4,2) via dst_order=(1,2,0)
+    sh342, t342 = permute_rect(t234_raw, (2, 3, 4), (1, 2, 0))
+    assert sh342 == (3, 4, 2) and verify_mm_terms(3, 4, 2, t342) == 0
     t235_raw = load_rect_from_fmm(fix / "2x3x5_r25_zt.scheme.txt")
     assert verify_mm_terms(2, 3, 5, t235_raw) == 0
-    # Permute (2, 3, 5) -> (2, 5, 3): A_new(2x5)=B_old^T? No, use trace(A B C^T):
-    # mode0=(r:2, c:3)->C_new, mode1=(c:3, m:5)->B_new^T, mode2=(m:5, r:2)->A_new^T.
-    # So dst_order = (2, 1, 0) gives shape (2, 5, 3) with exact rank 25 pure Z_T!
+    # dst_order = (2, 1, 0) gives shape (2, 5, 3) with exact rank 25 pure Z_T.
     sh253, t253 = permute_rect(t235_raw, (2, 3, 5), (2, 1, 0))
     assert sh253 == (2, 5, 3) and verify_mm_terms(2, 5, 3, t253) == 0
 
@@ -266,20 +277,29 @@ def build_uk_hybrid(n: int, p: int, q: int, ug_path: Path, mm345_path: Path | No
         return True
 
     if n == 10 and p == 5 and q == 5:
-        # C_{11_m}: r in {3,4}, c in {0,1,2}, m in {4,5,6} and {7,8,9} -> 2 * 2x3x3 (30 vs 36, -6)
-        embed_rect([3, 4], [0, 1, 2], [4, 5, 6], t233, 2, 3, 3, used, emit)
-        embed_rect([3, 4], [0, 1, 2], [7, 8, 9], t233, 2, 3, 3, used, emit)
-        # C_{22}: r in {8,9}, c in {5,6}, m in {8,9} -> Strassen 2x2x2 (7 vs 8, -1)
-        try_tile_222([8, 9], [5, 6], [8, 9])
-    elif n == 9 and p == 5 and q == 4:
-        # C_{11_m}: r in {3,4}, c in {0,1,2}, m in {4,5,6,7,8} -> 2x5x3 (25 vs 30, -5)
+        # C_{21}: ug5 on r=(5..9), c=(0..4) -> 63 vs 75 (-12)
+        _embed_ug(ug_terms, [5, 6, 7, 8, 9], [0, 1, 2, 3, 4], used, emit)
+        # 2x3x5 (r=2, c=3, m=5): r=(3,4), c=(0,1,2), m=(4,5,6,7,8) -> 25 vs 30 (-5)
         embed_rect([3, 4], [0, 1, 2], [4, 5, 6, 7, 8], t253, 2, 5, 3, used, emit)
-        # C_{22}: r in {7,8}, c in {5,6}, m in {7,8} -> Strassen 2x2x2 (7 vs 8, -1)
-        try_tile_222([7, 8], [5, 6], [7, 8])
+        # 2x2x2: r=(2,3), c=(0,1), m=(3,9) -> 7 vs 8 (-1)
+        assert try_tile_222([2, 3], [0, 1], [3, 9])
+        # 2x2x2: r=(7,8), c=(5,6), m=(8,9) -> 7 vs 8 (-1)
+        assert try_tile_222([7, 8], [5, 6], [8, 9])
+    elif n == 9 and p == 5 and q == 4:
+        # ug4 on r=(4,6,7,8), c=(0,1,2,3) -> 34 vs 40 (-6)
+        _embed_ug(ug_terms, [4, 6, 7, 8], [0, 1, 2, 3], used, emit)
+        # 3x2x4 (r=3, c=2, m=4): r=(2,3,5), c=(0,1), m=(5,6,7,8) -> 20 vs 24 (-4)
+        embed_rect([2, 3, 5], [0, 1], [5, 6, 7, 8], t342, 3, 4, 2, used, emit)
+        # 2x2x2: r=(2,3), c=(0,1), m=(3,4) -> 7 vs 8 (-1)
+        assert try_tile_222([2, 3], [0, 1], [3, 4])
+        # 2x2x2: r=(6,7), c=(4,5), m=(7,8) -> 7 vs 8 (-1)
+        assert try_tile_222([6, 7], [4, 5], [7, 8])
     elif n == 8 and p == 4 and q == 4:
+        # C_{21}: ug4 on r=(4..7), c=(0..3) -> 34 vs 40 (-6)
+        _embed_ug(ug_terms, [4, 5, 6, 7], [0, 1, 2, 3], used, emit)
         # C_{11_m}: r in {2,3}, c in {0,1}, m in {4,5} and {6,7} -> 2 * Strassen 2x2x2 (14 vs 16, -2)
         for m0 in (4, 6):
-            try_tile_222([2, 3], [0, 1], [m0, m0 + 1])
+            assert try_tile_222([2, 3], [0, 1], [m0, m0 + 1])
 
     # 3. Remaining naive triples
     for r in range(1, n):
