@@ -17,11 +17,13 @@ Let W(r, v) = eps_b * C_{r,v} + C_{v,r} for v < r.
        -> W(r, m) - (W(r, m+1) if m+1 < r else 0).
 
 3. Triple block (2 * C(n, 3) terms):
-   For 0 <= i < j < k < n, with a1 = b2 = +1, b1 = -eps_a*eps_b, a2 = -eps_a:
+   For 0 <= i < j < k < n, with a1 = b2 = (-1)^i, b1 = -eps_a*eps_b, a2 = -eps_a:
      c1 = a1*eps_b, c2 = -1, c3 = -a1*eps_b
      d1 = -eps_a,   d2 = b2*eps_b, d3 = -b2
      T1: (A_{jk} + a1 A_{ik})(B_{jk} + b1 B_{ij}) -> c1 C_{ij} + c2 C_{ki} + c3 C_{kj}
      T2: (A_{jk} + a2 A_{ij})(B_{jk} + b2 B_{ik}) -> d1 C_{ik} + d2 C_{ji} + d3 C_{jk}
+   Because sum_{i=0}^{j-1} (-1)^i in {0, 1}, the pair residual block below stays strictly
+   in {-1, 0, +1} for EVERY n >= 2 (pure ternary Z_T!).
 
 4. Single-entry row-sum blocks (2 * C(n, 2) terms):
    For 0 <= x < y < n:
@@ -33,9 +35,9 @@ Let W(r, v) = eps_b * C_{r,v} + C_{v,r} for v < r.
      A_{xy} * B_{xy} -> true(A_{xy}, B_{xy}) - accumulated(A_{xy}, B_{xy}).
 
 Total rank: n + C(n,2) + 2*C(n,3) + 2*C(n,2) + C(n,2) = 2*C(n+2, 3) - n.
-All coefficients are EXACT INTEGERS (denominators = [1])!
-For n=9:  rank 321 (beats sw9 349 by -28, ww9 346 by -25, ss9 350 Z_T by -29 and Z[1/2] in ring).
-For n=10: rank 430 (beats sw10 473 Q by -43 / 496 Z_T by -66, ww10 466 Z[1/2] by -36 / 492 Z_T by -62, ss10 496 Z_T by -66 and Z[1/2] in ring).
+All coefficients are in PURE TERNARY Z_T = {-1, 0, +1} (max_abs = 1, denominators = [1])!
+For n=9:  rank 321 Z_T (beats sw9 349 by -28, ww9 346 by -25, ss9 350 Z_T by -29 and Z[1/2] in ring).
+For n=10: rank 430 Z_T (beats sw10 473 Q by -43 / 496 Z_T by -66, ww10 466 Z[1/2] by -36 / 492 Z_T by -62, ss10 496 Z_T by -66 and Z[1/2] in ring).
 """
 
 from __future__ import annotations
@@ -70,12 +72,10 @@ def _true_prod(pa: Pair, pb: Pair, eps_a: int, eps_b: int) -> Counter:
     return out
 
 
-def build_scheme(op: str, n: int, a1: int = 1, b2: int = 1) -> Tuple[List[Term], int, int]:
+def build_scheme(op: str, n: int, alt_i: bool = True) -> Tuple[List[Term], int, int]:
     eps_a, eps_b = OP_EPS[op]
     b1 = -eps_a * eps_b
     a2 = -eps_a
-    c1, c2, c3 = a1 * eps_b, -1, -a1 * eps_b
-    d1, d2, d3 = -eps_a, b2 * eps_b, -b2
 
     def W(r: int, v: int) -> Dict[Pair, int]:
         return {(r, v): eps_b, (v, r): 1}
@@ -113,6 +113,10 @@ def build_scheme(op: str, n: int, a1: int = 1, b2: int = 1) -> Tuple[List[Term],
 
     # 3. Triple block (2 * C(n, 3))
     for i in range(n):
+        a1 = (-1) ** i if alt_i else 1
+        b2 = (-1) ** i if alt_i else 1
+        c1, c2, c3 = a1 * eps_b, -1, -a1 * eps_b
+        d1, d2, d3 = -eps_a, b2 * eps_b, -b2
         for j in range(i + 1, n):
             for k in range(j + 1, n):
                 emit(
@@ -205,28 +209,47 @@ def write_scheme(op: str, n: int, terms: List[Term], out: Path) -> None:
     rank = len(terms)
     max_abs = max(abs(v) for t in terms for d in t for v in d.values())
     nnz = sum(len(d) for t in terms for d in t)
-    lines = [
-        f"# name={op}{n}_r{rank}_z",
-        f"# rank={rank}",
-        "# field=Q",
-        "# ring=Z",
-        f"# source=code/sym_skew_z_tower.py (closed-form pure-Z 2*C(n+2,3)-n, max_abs={max_abs}, nnz={nnz})",
-        f"shape={op}{n}",
-    ]
-    for idx, (a, b, c) in enumerate(terms):
-        va = [0] * da
-        vb = [0] * db
-        vc = [0] * dc
-        for p, val in a.items():
-            va[sym_idx[p]] = val
-        for p, val in b.items():
-            vb[sym_idx[p]] = val
-        for (r, col), val in c.items():
-            vc[r * n + col] = val
-        sa = ",".join(str(x) for x in va)
-        sb = ",".join(str(x) for x in vb)
-        sc = ",".join(str(x) for x in vc)
-        lines.append(f"{idx}: {sa} | {sb} | {sc}")
+    if max_abs == 1:
+        def fmt_zt(vec: List[int]) -> str:
+            return "".join("+" if x == 1 else ("-" if x == -1 else "0") for x in vec)
+        lines = [
+            f"# name={op}{n}_r{rank}_zt",
+            f"# rank={rank}",
+            "# field=ZT",
+            f"# source=code/sym_skew_z_tower.py (closed-form pure-ZT 2*C(n+2,3)-n, nnz={nnz})",
+            f"shape={op}{n}",
+        ]
+        for idx, (a, b, c) in enumerate(terms):
+            va = [0] * da
+            vb = [0] * db
+            vc = [0] * dc
+            for p, val in a.items():
+                va[sym_idx[p]] = val
+            for p, val in b.items():
+                vb[sym_idx[p]] = val
+            for (r, col), val in c.items():
+                vc[r * n + col] = val
+            lines.append(f"{idx}: {fmt_zt(va)} {fmt_zt(vb)} {fmt_zt(vc)}")
+    else:
+        lines = [
+            f"# name={op}{n}_r{rank}_z",
+            f"# rank={rank}",
+            "# field=Q",
+            "# ring=Z",
+            f"# source=code/sym_skew_z_tower.py (closed-form pure-Z 2*C(n+2,3)-n, max_abs={max_abs}, nnz={nnz})",
+            f"shape={op}{n}",
+        ]
+        for idx, (a, b, c) in enumerate(terms):
+            va = [0] * da
+            vb = [0] * db
+            vc = [0] * dc
+            for p, val in a.items():
+                va[sym_idx[p]] = val
+            for p, val in b.items():
+                vb[sym_idx[p]] = val
+            for (r, col), val in c.items():
+                vc[r * n + col] = val
+            lines.append(f"{idx}: {','.join(map(str, va))} | {','.join(map(str, vb))} | {','.join(map(str, vc))}")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("\n".join(lines) + "\n")
 

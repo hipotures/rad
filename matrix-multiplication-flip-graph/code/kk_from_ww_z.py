@@ -81,25 +81,47 @@ def write_kk_scheme(n: int, terms: List[Term], out: Path) -> None:
     rank = len(terms)
     nnz = sum(len(d) for t in terms for d in t)
     max_abs = max(abs(v) for t in terms for d in t for v in d.values())
-    lines = [
-        f"# name=kk{n}_r{rank}_z",
-        f"# rank={rank}",
-        "# field=Q",
-        "# ring=Z",
-        f"# source=code/kk_from_ww_z.py (zero-diag restriction of pure-Z ww{n} 2*C(n+2,3)-n -> 2*C(n+2,3)-3n+1, max_abs={max_abs}, nnz={nnz})",
-        f"shape=kk{n}",
-    ]
-    for idx, (a, b, c) in enumerate(terms):
-        va = [0] * da
-        vb = [0] * db
-        vc = [0] * dc
-        for p, val in a.items():
-            va[skew_idx[p]] = val
-        for p, val in b.items():
-            vb[skew_idx[p]] = val
-        for (r, col), val in c.items():
-            vc[r * n + col] = val
-        lines.append(f"{idx}: {','.join(map(str, va))} | {','.join(map(str, vb))} | {','.join(map(str, vc))}")
+    if max_abs == 1:
+        def fmt_zt(vec: List[int]) -> str:
+            return "".join("+" if x == 1 else ("-" if x == -1 else "0") for x in vec)
+        lines = [
+            f"# name=kk{n}_r{rank}_zt",
+            f"# rank={rank}",
+            "# field=ZT",
+            f"# source=code/kk_from_ww_z.py (zero-diag restriction of pure-ZT ww{n} 2*C(n+2,3)-n -> 2*C(n+2,3)-3n+1, nnz={nnz})",
+            f"shape=kk{n}",
+        ]
+        for idx, (a, b, c) in enumerate(terms):
+            va = [0] * da
+            vb = [0] * db
+            vc = [0] * dc
+            for p, val in a.items():
+                va[skew_idx[p]] = val
+            for p, val in b.items():
+                vb[skew_idx[p]] = val
+            for (r, col), val in c.items():
+                vc[r * n + col] = val
+            lines.append(f"{idx}: {fmt_zt(va)} {fmt_zt(vb)} {fmt_zt(vc)}")
+    else:
+        lines = [
+            f"# name=kk{n}_r{rank}_z",
+            f"# rank={rank}",
+            "# field=Q",
+            "# ring=Z",
+            f"# source=code/kk_from_ww_z.py (zero-diag restriction of pure-Z ww{n} 2*C(n+2,3)-n -> 2*C(n+2,3)-3n+1, max_abs={max_abs}, nnz={nnz})",
+            f"shape=kk{n}",
+        ]
+        for idx, (a, b, c) in enumerate(terms):
+            va = [0] * da
+            vb = [0] * db
+            vc = [0] * dc
+            for p, val in a.items():
+                va[skew_idx[p]] = val
+            for p, val in b.items():
+                vb[skew_idx[p]] = val
+            for (r, col), val in c.items():
+                vc[r * n + col] = val
+            lines.append(f"{idx}: {','.join(map(str, va))} | {','.join(map(str, vb))} | {','.join(map(str, vc))}")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("\n".join(lines) + "\n")
 
