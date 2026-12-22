@@ -70,6 +70,7 @@ def build_ul9(
     ug4_path: Path,
     mm445_path: Path | None = None,
     mm455_path: Path | None = None,
+    ul4_path: Path | None = None,
 ) -> Tuple[int, int, int, List[Term]]:
     n, p, q = 9, 5, 4
     du = n * (n + 1) // 2  # 45
@@ -111,13 +112,17 @@ def build_ul9(
                 w[r * n + c] += val
         emit(u, v, w)
 
-    # 2. U22 * L22 (4x4 -> rows 5..8, cols 5..8) from restricting ul5 at index 4
-    ul4_text = subprocess.check_output(
-        ["python3", "code/restrict_index_xy.py", "ul", "5", "4", str(ul5_path)],
-        text=True,
-        stderr=subprocess.DEVNULL,
-    )
-    for su, sv, sw in load_zt_text(ul4_text):
+    # 2. U22 * L22 (4x4 -> rows 5..8, cols 5..8)
+    if ul4_path is not None:
+        ul4_terms = load_zt_or_csv(ul4_path)
+    else:
+        ul4_text = subprocess.check_output(
+            ["python3", "code/restrict_index_xy.py", "ul", "5", "4", str(ul5_path)],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        )
+        ul4_terms = load_zt_text(ul4_text)
+    for su, sv, sw in ul4_terms:
         u, v, w = [0] * du, [0] * du, [0] * dc
         for idx, val in enumerate(su):
             if val:
@@ -256,11 +261,12 @@ def main() -> None:
     ap.add_argument("--ul5", type=Path, default=Path("runs/20261129T1003Z-structured-formats-n6/results/ul5_r47_zt.scheme.txt"))
     ap.add_argument("--ug4", type=Path, default=Path("runs/20261129T1003Z-structured-formats-n6/results/ug4_r34_rec12_zt.scheme.txt"))
     ap.add_argument("--mm445", type=Path, default=Path("runs/20261128T0330Z-lift-gap/results/smoke-445/4x4x5_r62_804dc0eb8695f81f_zt.scheme.txt"))
-    ap.add_argument("--mm455", type=Path, default=None, help="Optional lifted pure-Z_T 4x5x5 scheme (rank 76 -> ul9 rank 240)")
+    ap.add_argument("--ul4", type=Path, default=None, help="Optional pure-Z_T ul4 scheme (rank 27 -> ul9 rank 238)")
+    ap.add_argument("--mm455", type=Path, default=None, help="Optional lifted pure-Z_T 4x5x5 scheme (rank 76 -> ul9 rank 240/238)")
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
 
-    da, db, dc, terms = build_ul9(args.ul5, args.ug4, args.mm445, args.mm455)
+    da, db, dc, terms = build_ul9(args.ul5, args.ug4, args.mm445, args.mm455, args.ul4)
     write_zt("ul", 9, da, db, dc, terms, args.out)
     nnz = sum(sum(x != 0 for x in vec) for t in terms for vec in t)
     print(f"wrote {args.out}: op=ul n=9 rank={len(terms)} nnz={nnz}")
