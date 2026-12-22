@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""Exact (6, 3) pure-Z_T block builder for ul9 (U_9 * L_9), rank 237 (-1 vs ul9_r238_zt).
+"""Exact (6, 3) pure-Z_T block builder for ul9 (U_9 * L_9), rank 236 (-2 vs ul9_r238_zt).
 
 Partition 9 = 6 + 3:
   [U11 U12] [L11  0 ] = [U11*L11 + U12*L21,  U12*L22]
   [ 0  U22] [L21 L22]   [U22*L21,            U22*L22]
 
 Subblocks (all pure Z_T, {-1, 0, +1}):
-  - U11*L11 (6x6): ul6_r76_zt                                  ->  76
-  - U22*L22 (3x3): 6 naive + Strassen(2,2,2)                   ->  13
-  - U12*L21 (6x3x6): cyclic permutation of 3x6x6_r82_zt        ->  82
-  - U12*L22 (6x3x3 lower): (lg(3,6) = ug(3,6)^T) = 12 + 3*7    ->  33
-  - U22*L21 (3x3 upper x 3x6): ug(3,6) = 12 + 3*7              ->  33
+  - U11*L11 (6x6): ul6_r76_zt                                   ->  76
+  - U22*L22 (3x3): 6 naive + Strassen(2,2,2)                    ->  13
+  - U12*[L21, L22[:,0:2]] (6x3x8): cyclic 3x6x8_r108_zt         -> 108
+  - U12*L22[:,2] (6x1x1): naive U12[r,8]*L22[8,8]               ->   6
+  - U22*L21 (3x3 upper x 3x6): ug(3,6) = 12 + 3*7               ->  33
 
-Total: 76 + 13 + 82 + 33 + 33 = 237 (pure Z_T, beats ul9_r238_zt by -1).
+Total: 76 + 13 + 108 + 6 + 33 = 236 (pure Z_T, beats ul9_r238_zt by -2).
 """
 
 from __future__ import annotations
@@ -109,11 +109,11 @@ def build_ul9_r237() -> Tuple[int, int, int, List[Term]]:
                     w[(p + r) * n + (p + k)] += sc[r][k]
         emit(u, v, w)
 
-    # 3. U12 * L21 (6x3 * 3x6 -> rows 0..5, cols 0..5): 3x6x6_r82_zt (82)
-    #   su (3x6: m, r) -> U12[r, p+m], sw (3x6: m, c) -> L21[p+m, c], sv (6x6: r, c) -> C[r, c]
-    mm366 = ukh.load_rect_from_fmm(Path("runs/20261222-uk-ul9-rect-records/fixtures/3x6x6_r82_zt.scheme.txt"))
-    assert ukh.verify_mm_terms(3, 6, 6, mm366) == 0
-    for su, sv, sw in mm366:
+    # 3+4. U12 * [L21, L22[:,0:2]] (6x3 * 3x8 -> rows 0..5, cols 0..7): 3x6x8_r108_zt (108)
+    #   su (3x6: m, r) -> U12[r, p+m], sw (3x8: m, c) -> L[p+m, c] (zero if p+m < c), sv (6x8: r, c) -> C[r, c]
+    mm368 = ukh.load_rect_from_fmm(Path("runs/20261222-uk-ul9-rect-records/fixtures/3x6x8_r108_zt.scheme.txt"))
+    assert ukh.verify_mm_terms(3, 6, 8, mm368) == 0
+    for su, sv, sw in mm368:
         u, v, w = [0] * du, [0] * du, [0] * dc
         for idx, val in enumerate(su):
             if val:
@@ -121,39 +121,22 @@ def build_ul9_r237() -> Tuple[int, int, int, List[Term]]:
                 u[u_pos(r, p + m)] += val
         for idx, val in enumerate(sw):
             if val:
-                m, c = idx // p, idx % p
-                v[l_pos(p + m, c)] += val
+                m, c = idx // 8, idx % 8
+                if p + m >= c:
+                    v[l_pos(p + m, c)] += val
         for idx, val in enumerate(sv):
             if val:
-                r, c = idx // p, idx % p
+                r, c = idx // 8, idx % 8
                 w[r * n + c] += val
         emit(u, v, w)
 
-    # 4. U12 * L22 (6x3 * 3x3_lower -> rows 0..5, cols 6..8): lg(3,6) = ug(3,6)^T (12 + 21 = 33)
-    #   (U12 * L22)[r, p+c] = sum_{k=c..2} U12[r, p+k] * L22[p+k, p+c]
-    #   For each r in 0..5: (k=0,c=0) naive + (k=2,c=2) naive; then 3x Strassen on (c in {0,1}, k in {1,2})
+    # 4b. U12 * L22[:,2] (rows 0..5, col 8): 6 naive terms U12[r, 8] * L[8, 8] -> C[r, 8]
     for r in range(p):
-        for c, k in [(0, 0), (2, 2)]:
-            u, v, w = [0] * du, [0] * du, [0] * dc
-            u[u_pos(r, p + k)] = 1
-            v[l_pos(p + k, p + c)] = 1
-            w[r * n + (p + c)] = 1
-            emit(u, v, w)
-    for rb in range(0, p, 2):
-        for sa, sb, sc in str7:
-            u, v, w = [0] * du, [0] * du, [0] * dc
-            for rr in range(2):
-                for cc in range(2):
-                    if sa[rr][cc]:
-                        # A[rr][cc] = L22^T[rr, 1+cc] = L22[p+1+cc, p+rr] (with 1+cc >= rr always!)
-                        v[l_pos(p + 1 + cc, p + rr)] += sa[rr][cc]
-                    if sb[rr][cc]:
-                        # B[rr][cc] = U12^T[1+rr, rb+cc] = U12[rb+cc, p+1+rr]
-                        u[u_pos(rb + cc, p + 1 + rr)] += sb[rr][cc]
-                    if sc[rr][cc]:
-                        # C'[rr][cc] = C[rb+cc, p+rr]
-                        w[(rb + cc) * n + (p + rr)] += sc[rr][cc]
-            emit(u, v, w)
+        u, v, w = [0] * du, [0] * du, [0] * dc
+        u[u_pos(r, 8)] = 1
+        v[l_pos(8, 8)] = 1
+        w[r * n + 8] = 1
+        emit(u, v, w)
 
     # 5. U22 * L21 (3x3_upper * 3x6 -> rows 6..8, cols 0..5): ug(3,6) (12 + 21 = 33)
     for c in range(p):
@@ -191,7 +174,7 @@ def main() -> None:
         f"# name=ul9_r{len(terms)}_zt",
         "# field=ZT",
         "# format=ul9",
-        "# source=code/ul9_block63_build.py (6+3 partition: ul6=76 + ul3=13 + 3x6x6=82 + 2*ug(3,6)=66)",
+        "# source=code/ul9_block63_build.py (6+3 partition: ul6=76 + ul3=13 + 3x6x8=108 + 6 + ug(3,6)=33)",
         f"shape={du}x{db}x{dc} rank={len(terms)}",
     ]
     for i, (u, v, w) in enumerate(terms):
