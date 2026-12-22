@@ -1,0 +1,140 @@
+{
+  "session": "night14-f2hensel-kk10-st9-st10-ss9-ss10-ww10-60m",
+  "date_utc": "2026-12-22",
+  "queue": "gpu0",
+  "profile": "gpu-session",
+  "host": "gpu (RTX 4090)",
+  "binary": "work/builds/cargo-v25/release/fmm",
+  "recompiled": false,
+  "telemetry": "visualis live spool (--mv-spool $VISUALIS_SPOOL)",
+  "shared_flags": {
+    "ring": "f2",
+    "walks": 4096,
+    "slack": 12,
+    "flags": 199791,
+    "plateau": 3000,
+    "plus_denom": 0,
+    "pool_delta": 2,
+    "pool_every": 5,
+    "islands": 8,
+    "harvest_every": 4,
+    "seconds": 600,
+    "save_best": true
+  },
+  "steps": [
+    {
+      "name": "step1-kk10-r410-f2",
+      "a2_id": "a5e0eb83",
+      "format": "kk10",
+      "start_rank": 410,
+      "harvest": 409,
+      "hensel_rank": 409,
+      "target": 320,
+      "seed": 2026122261,
+      "wake": false,
+      "start_source": "mod-2 of runs/20261129T1003Z-structured-formats-n6/results/kk10_r410_zt.scheme.txt"
+    },
+    {
+      "name": "step2-st9-r199-f2",
+      "a2_id": "03818477",
+      "format": "st9",
+      "start_rank": 199,
+      "harvest": 198,
+      "hensel_rank": 198,
+      "target": 150,
+      "seed": 2026122262,
+      "wake": false,
+      "start_source": "mod-2 of runs/20261129T1003Z-structured-formats-n6/results/st9_r199_zt.scheme.txt"
+    },
+    {
+      "name": "step3-st10-r263-f2",
+      "a2_id": "a3af49d2",
+      "format": "st10",
+      "start_rank": 263,
+      "harvest": 262,
+      "hensel_rank": 262,
+      "target": 200,
+      "seed": 2026122263,
+      "wake": false,
+      "start_source": "mod-2 of runs/20261129T1003Z-structured-formats-n6/results/st10_r263_zt.scheme.txt"
+    },
+    {
+      "name": "step4-ss9-r320-f2",
+      "a2_id": "b64b6d31",
+      "format": "ss9",
+      "start_rank": 320,
+      "harvest": 319,
+      "hensel_rank": 319,
+      "target": 260,
+      "seed": 2026122264,
+      "wake": false,
+      "start_source": "mod-2 of runs/20261129T1003Z-structured-formats-n6/results/ss9_r320_zt.scheme.txt"
+    },
+    {
+      "name": "step5-ss10-r430-f2",
+      "a2_id": "787fb755",
+      "format": "ss10",
+      "start_rank": 430,
+      "harvest": 429,
+      "hensel_rank": 429,
+      "target": 350,
+      "seed": 2026122265,
+      "wake": false,
+      "start_source": "runs/20261222-night12-seeds/starts/ss10_r430_seed_f2.scheme.txt"
+    },
+    {
+      "name": "step6-ww10-r430-f2",
+      "a2_id": "febfc58b",
+      "format": "ww10",
+      "start_rank": 430,
+      "harvest": 429,
+      "hensel_rank": 429,
+      "target": 350,
+      "seed": 2026122266,
+      "wake": true,
+      "start_source": "runs/20261222-night12-seeds/starts/ww10_r430_seed_f2.scheme.txt"
+    }
+  ],
+  "promoted": [
+    {
+      "format": "kk10",
+      "prior_record": "410 Z_T",
+      "new_record": "409 Z_T",
+      "file": "runs/20261129T1003Z-structured-formats-n6/results/kk10_r409_zt.scheme.txt",
+      "nnz": 5307,
+      "mismatches": 0
+    },
+    {
+      "format": "st9",
+      "prior_record": "199 Z_T (165 Q overall)",
+      "new_record": "195 Z_T",
+      "file": "runs/20261129T1003Z-structured-formats-n6/results/st9_r195_zt.scheme.txt",
+      "nnz": 1902,
+      "mismatches": 0
+    },
+    {
+      "format": "ss9",
+      "prior_record": "320 Z_T / 319 Q",
+      "new_record": "319 Z_T (ties 319 overall)",
+      "file": "runs/20261129T1003Z-structured-formats-n6/results/ss9_r319_zt.scheme.txt",
+      "nnz": 4290,
+      "mismatches": 0
+    },
+    {
+      "format": "ss10",
+      "prior_record": "430 Z_T",
+      "new_record": "428 Z_T",
+      "file": "runs/20261129T1003Z-structured-formats-n6/results/ss10_r428_zt.scheme.txt",
+      "nnz": 5583,
+      "mismatches": 0
+    },
+    {
+      "format": "ww10",
+      "prior_record": "430 Z_T / 429 Z[1/2]",
+      "new_record": "428 Z_T (new overall record)",
+      "file": "runs/20261129T1003Z-structured-formats-n6/results/ww10_r428_zt.scheme.txt",
+      "nnz": 5939,
+      "mismatches": 0
+    }
+  ]
+}
