@@ -1,0 +1,14 @@
+# promoted_verify.txt — night11-f2hensel-uk-uw-and-sw10-f3-60m
+# Strict new char-0 rank records promoted: 0
+
+## Verified F2 rank improvement (not yet lifted to char 0)
+OK   work/a2-sessions/night11-f2hensel-uk-uw-and-sw10-f3-60m/step2-uk9-f2-r2/out/uk9_r263_204b999cc95ac298_best.scheme.txt: rank 263 uk9 over F2
+# Retry Hensel on all 3 mod4-passing uk9 r263 schemes (all deterministic stuck_step_2):
+#   c79510ae75dabc6a (--attempts 16): general_mod4=true hensel=stuck_step_2 obs=19 seconds=0.168
+#   204b999cc95ac298 (--attempts 8):  general_mod4=true hensel=stuck_step_2 obs=74 seconds=0.167
+#   c4552478b00d73cd (--attempts 8):  general_mod4=true hensel=stuck_step_2 obs=164 seconds=0.179
+
+## Cleaner same-rank char-0 (Q) witness found (not promoted since rank=185 already in catalog)
+uk8_r185_5125f2921d1fe4dc_q.txt: op=uk n=8 rank=185 nnz=2486 denominators=[1, 3] mismatches=0 naive=252 maxden=3 lcmden=3
+# Prior catalog uk8_r185_q.scheme.txt: rank=185 nnz=2503 maxden=75 lcmden=675
+# Improvement at same rank: 25x smaller maxden, 225x smaller lcmden, -17 nnz.
