@@ -283,6 +283,7 @@ def load_git_added_history() -> dict[str, dict]:
         [
             "git",
             "log",
+            "--no-renames",
             "--diff-filter=A",
             "--reverse",
             "--name-only",
