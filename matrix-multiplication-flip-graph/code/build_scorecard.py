@@ -503,6 +503,15 @@ def main() -> int:
     # Octonion catalog section
     oct_specs = [
         {
+            "label": "Explicit Exact Rational (`Z[1/6]`, Lean 4 Verified)",
+            "rank": 24,
+            "ring": "Z[1/6] (D=24)",
+            "nnz": 338,
+            "path": "runs/20261216-octonion-r24-m89-deep-campaign/results/octonion_r24_d8_Z1_6_D24.txt",
+            "report": "runs/20261216-octonion-r24-m89-deep-campaign/report.md",
+            "note": "Explicit exact rank-24 bilinear scheme over Z[1/6] (D=24, max|U,V|=3, max|DW|=8, nnz=338, 512/512 exact), formally verified in core Lean 4 (`OctR24Exact.lean`, Category A).",
+        },
+        {
             "label": "Certified Real Upper Bound (Banach/Krawczyk `checked_i128`)",
             "rank": 24,
             "ring": "R (certified)",

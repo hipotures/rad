@@ -7,7 +7,13 @@ Run in a Herdr pane with Bash and Rust on Linux.
 bash code/run.sh one-shot 54
 ```
 
-The foreground process searches until a qualifying circuit costs at most the target. Repeating the command resumes from the atomic checkpoint and bounded deduplication table. Use a fresh seed for a separate search. See the [initial pilot](runs/20261220T1742Z-pilot/report.md) and the [v2 pilot](runs/20261220T1830Z-v2-pilot/report.md) for measured metrics. The known baselines remain 55 one-shot and 51 core. No record improvement was found in bounded pilots.
+The foreground process searches until a qualifying circuit costs at most the target. Repeating the command resumes from the atomic checkpoint and bounded deduplication table. Use a fresh seed for a separate search. See the [initial pilot](runs/20261220T1742Z-pilot/report.md) and the [v2 pilot](runs/20261220T1830Z-v2-pilot/report.md) for measured metrics.
+
+## Completed milestones & census results
+
+* **New `ring51` one-shot record (Lean 4.37.1 verified):** In [20261220T2328Z-ring51-sandwich-56](runs/20261220T2328Z-ring51-sandwich-56/report.md) (commit `1cba7a318`), sandwich-basis search reduced conversion overhead on `ring51` from `12` to `5` (`−7`), yielding two Lean 4.37.1 formally verified arbitrary-ring witnesses (`Ring51Core51Conv5OneShot56Idx17.lean` and `Idx7814.lean`, axioms `[propext, Classical.choice, Quot.sound]`) with **51 core + 5 conversions = 56 one-shot additions** and **0 unary negations** (previous `ring51` one-shot was 63; overall one-shot baseline remains 55 via `ring52` with 52 core + 3 conversions).
+* **Large-scale `F_2` flip-graph census (`175,532` components):** Combining [20261220T2316Z-pure48k-15m-16c](runs/20261220T2316Z-pure48k-15m-16c/report.md) (`157,566` distinct components from `401,076` walks) with prior sweeps yields **`175,532` independent rank-23 `F_2` components** from trivial rank 27: `0` hits at `rank <= 22`, `0` components with `min_d_f2 <= 59` or `min_std_fl_f2 <= 51`, complete saturation at `52` component sizes, and all `d_F2 = 60` components (`26,619` in the closing sweep) restricted to sizes `{4096, 10560, 13248}`.
+* **Direct `Z` closing sweep (`11,901` verified hits):** In [20261221T0000Z-z27-direct-15m](runs/20261221T0000Z-z27-direct-15m/report.md), a 15-minute 16-core direct `Z` (`{-1,0,1}` + bounded `[-2,2]`) sweep verified **`11,901` rank-23 integer schemes** (including `8` at `d_Z = 60` and `22` non-binary `[-2, 2]` hits) with `0` `rank <= 22` hits, `0` mod-2 collapses, and `0` escapes from the 52-size ceiling (`{4096, 10560, 13248}` at `d_F2 = 60`).
 
 ## Search scope (v3)
 
