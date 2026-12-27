@@ -13,12 +13,27 @@ gpu = []
 
 [dependencies]
 
+[profile.dev]
+debug = 0
+strip = "debuginfo"
+split-debuginfo = "off"
+incremental = false
+
+[profile.test]
+debug = 0
+strip = "debuginfo"
+split-debuginfo = "off"
+incremental = false
+
 [profile.release]
 opt-level = 3
 lto = "fat"
 codegen-units = 1
 panic = "abort"
-debug = "line-tables-only"
+debug = 0
+strip = "debuginfo"
+split-debuginfo = "off"
+incremental = false
 
 # Sources live in rs/ rather than src/: the repository ignores **/src/ (legacy source clones).
 [lib]
