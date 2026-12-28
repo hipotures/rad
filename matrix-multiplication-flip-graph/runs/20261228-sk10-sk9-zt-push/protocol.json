@@ -1,0 +1,94 @@
+{
+  "session": "sk10-sk9-zt-push-20261228",
+  "session_id": "f84892f4-8073-48df-a3be-9e2e3d895bae",
+  "date_utc": "2026-12-28",
+  "host": "gpu",
+  "gpu": "NVIDIA GeForce RTX 4090",
+  "queue": "gpu0",
+  "profile": "gpu-session",
+  "binary": "work/builds/cargo-v25/release/fmm",
+  "targets": [
+    "sk10 < 420 (Z_T)",
+    "sk9 < 312 (Z_T)"
+  ],
+  "steps": [
+    {
+      "step": 1,
+      "name": "step1-sk10-r420-f2",
+      "a2_run_id": "e1030cc4-7069-4661-b88a-72e2a9603600",
+      "format": "sk10",
+      "ring": "F2",
+      "seed_source": "runs/20261129T1003Z-structured-formats-n6/results/sk10_r420_zt.scheme.txt",
+      "flags": 199791,
+      "walks": 4096,
+      "slack": 12,
+      "harvest": 419,
+      "hensel_rank": 419,
+      "lift_threads": 4,
+      "seconds": 1200,
+      "seed": 2026122821
+    },
+    {
+      "step": 2,
+      "name": "step2-sk9-r312-f2",
+      "a2_run_id": "03832532-316b-4216-8260-a2fb4d024513",
+      "format": "sk9",
+      "ring": "F2",
+      "seed_source": "runs/20261129T1003Z-structured-formats-n6/results/sk9_r312_zt.scheme.txt",
+      "flags": 199791,
+      "walks": 4096,
+      "slack": 12,
+      "harvest": 311,
+      "hensel_rank": 311,
+      "lift_threads": 4,
+      "seconds": 1200,
+      "seed": 2026122822
+    },
+    {
+      "step": 3,
+      "name": "step3-sk10-r420-zt",
+      "a2_run_id": "226cf410-2bfd-4166-a483-aa5c8e2cd6bf",
+      "format": "sk10",
+      "ring": "ZT",
+      "seed_source": "runs/20261129T1003Z-structured-formats-n6/results/sk10_r420_zt.scheme.txt",
+      "flags": 314941,
+      "walks": 1024,
+      "slack": 16,
+      "seconds": 1200,
+      "seed": 2026122823
+    },
+    {
+      "step": 4,
+      "name": "step4-sk9-r312-zt",
+      "a2_run_id": "c5fbfcb9-9e8d-4343-8a66-5d1f81f582d2",
+      "format": "sk9",
+      "ring": "ZT",
+      "seed_source": "runs/20261129T1003Z-structured-formats-n6/results/sk9_r312_zt.scheme.txt",
+      "flags": 314941,
+      "walks": 1024,
+      "slack": 16,
+      "seconds": 1200,
+      "seed": 2026122824
+    }
+  ],
+  "promoted": [
+    {
+      "format": "sk10",
+      "rank": 418,
+      "ring": "Z_T",
+      "nnz": 5413,
+      "prior_zt": 420,
+      "path": "runs/20261129T1003Z-structured-formats-n6/results/sk10_r418_zt.scheme.txt",
+      "source_candidate": "step1-sk10-r420-f2/out/lifted/sk10_r418_f1536f2f25c06ed4_zt.scheme.txt"
+    },
+    {
+      "format": "sk9",
+      "rank": 310,
+      "ring": "Z_T",
+      "nnz": 3854,
+      "prior_zt": 312,
+      "path": "runs/20261129T1003Z-structured-formats-n6/results/sk9_r310_zt.scheme.txt",
+      "source_candidate": "step2-sk9-r312-f2/out/lifted/sk9_r310_cfce683a97d84a6e_zt.scheme.txt"
+    }
+  ]
+}
