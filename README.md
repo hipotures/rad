@@ -4,6 +4,11 @@ RaD preserves research code, evidence and conclusions. This repository is the
 durable record; large execution payloads remain in the local working storage.
 The connected repository is [hipotures/rad](https://github.com/hipotures/rad).
 
+The **[live rank catalog](https://hipotures.github.io/machina-visualis/bilinear/live-catalog.html) has moved to Machina Visualis**.
+RaD preserves the [experiments](matrix-multiplication-flip-graph/README.md).
+Use the [migration guide](matrix-multiplication-flip-graph/catalog/README.md#live-catalog-migration)
+to read the catalog or publish new witnesses.
+
 The [benchmark archive](benchmarks/README.md) preserves earlier Qwen phases,
 Strata comparisons, hardware characterization, scripts, configurations,
 patches and compact results from `/srv/ai/benchmarks`. These investigations and

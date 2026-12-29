@@ -17,7 +17,7 @@
 ## Why `D010` & `v24` Flag Rules (CRITICAL)
 - **Record Refresh (Zero Rebuild):** Architect Waves 17-28 + Operator C168 shattered `ug7/gt7 164 -> 159 Z_T (-5)`, `ug6/gt6 104 -> 103 Z_T -> 102 Z[1/3] (-2)`, `ss7 150 -> 149 Q`, `wt6 67 -> 66 Z[1/2] (d=2)`, `sw5/ww7 -> d=2`, `ss6 -> d=8`. D010 updates all stale ranks, adds brand-new `ug6/gt6 103 Z_T` to Track 2, unlocks `ug6 102 Z[1/3]` & `kk8 216 Z` in `v24` F5, and opens `sw8/ww8 232 Z_T` (`d2=+17/+18`) in `v24` F3!
 - **CRITICAL FLAG RULE under `FMM_ZT_FAST`:** For F3 & F5 use **`135019`** (`3947 | 131072`, **NO bit 7 `128`** — `4075` activates density heating at `rank==best` under `FMM_ZT_FAST`!). For F2 Track 1 use **`199791`** (`68719 | 131072`, `slack=8`); for F2 Track 2 `at-r` use **`134255`** (`3183 | 131072`, `slack=6`).
-- **Track 1 (Rank Catalog, 4/6 cycles):** `results/`, `SCORECARD.md`, `rank-catalog.json`, `cycle_ops.py promote` are **strictly rank/ring/den-record only** (no `--allow-nnz`). Always pass latest record rank from `results/` and `--fmm work/builds/cargo-v24/release/fmm`.
+- **Track 1 (Rank Catalog, 4/6 cycles):** `results/` and `cycle_ops.py promote` are **strictly rank/ring/den-record only** (no `--allow-nnz`). Check [Machina Visualis](../catalog/README.md#live-catalog-migration) and `results/` for the latest rank. Always pass the record rank and `--fmm work/builds/cargo-v24/release/fmm`.
 - **Track 2 (BLAS & CSE Pareto, 2/6 cycles):** Strictly under `pareto/` (`pareto_select.py`). Never promote into `results/` unless it also strictly beats a Track 1 rank/ring record.
 
 ## Standing Queue (`OPERATOR` cycles `Q0 -> Q5 -> Q0` continuously; NEVER waits for Architect)

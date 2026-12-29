@@ -1,0 +1,77 @@
+name: Verify structured MM research schemes
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "matrix-multiplication-flip-graph/**"
+      - ".github/workflows/*scorecard*"
+      - ".github/workflows/verify-structured-schemes.yml"
+  pull_request:
+    paths:
+      - "matrix-multiplication-flip-graph/**"
+      - ".github/workflows/*scorecard*"
+      - ".github/workflows/verify-structured-schemes.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check catalog reader and retired publication paths
+        run: python3 matrix-multiplication-flip-graph/code/test_live_catalog.py
+
+      - name: Verify new or modified structured characteristic-zero schemes
+        env:
+          BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          python3 - "$BEFORE" "$GITHUB_SHA" <<'PY'
+          import re, subprocess, sys
+          from pathlib import Path
+
+          sys.path.insert(0, "matrix-multiplication-flip-graph/catalog")
+          import verify
+
+          before, after = sys.argv[1:]
+          if before == "0" * 40:
+              sys.exit(0)
+          changed = subprocess.check_output(
+              ["git", "diff", "--name-only", "--no-renames", "--diff-filter=AM", before, after,
+               "--", "matrix-multiplication-flip-graph/runs/"],
+              text=True,
+          ).splitlines()
+          if any(p.startswith("matrix-multiplication-flip-graph/runs/ats-catalog-imports/results/") for p in changed):
+              sys.exit("The RaD ATS archive is retired. Publish new witnesses in hipotures/machina-visualis.")
+          pat = re.compile(r"^([a-z]{2})(\d+)_r(\d+)_[a-z0-9_]+\.scheme\.txt$")
+          checked = 0
+          for rel in changed:
+              if not rel.startswith("matrix-multiplication-flip-graph/runs/") or not rel.endswith(".scheme.txt"):
+                  continue
+              p = Path(rel)
+              m = pat.match(p.name)
+              if not m:
+                  continue
+              op, n_str, _ = m.groups()
+              if op not in verify.STRUCT_OPS:
+                  continue
+              text = p.read_text(encoding="utf-8")
+              if any(l.strip() in ("# field=F2", "# field=F3") for l in text.splitlines()):
+                  continue
+              res = verify.verify_scheme(op, int(n_str), p)
+              print(f"CHECK   {op}{n_str} rank={res['rank']} ring={res['ring']} nnz={res['nnz']} mismatches={res['mismatches']} {p.name}")
+              if res["mismatches"] != 0:
+                  sys.exit(1)
+              checked += 1
+          print(f"Verified {checked} newly added/modified structured char-0 schemes.")
+          PY

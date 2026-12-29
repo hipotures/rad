@@ -1,3 +1,12 @@
-# Adaptive Tensor Search catalog imports
+# Adaptive Tensor Search catalog imports moved to Machina Visualis
 
-This directory receives compact verified characteristic-zero witnesses from [Adaptive Tensor Search](https://github.com/hipotures/adaptive-tensor-search). Only new archived ternary rank bounds are eligible; equal-rank rediscoveries and non-record trials remain in ATS. A first ternary witness is not necessarily a literature record. Each result includes a JSON provenance file with ATS revision, campaign, policy, seed, rank, digest and source configuration. Isomorphic twins are independently verified. The standard RaD verification and scorecard workflow owns the generated catalog; publishers do not edit it. No execution logs, model weights or binary artifacts belong here.
+**This directory is closed for submissions.** Publish new verified witnesses in
+[Machina Visualis](https://github.com/hipotures/machina-visualis/tree/main/data/live-catalog)
+following the [migration guide](../../catalog/README.md#live-catalog-migration).
+RaD CI rejects new files under the retired `results/` path.
+
+The 23 original [schemes](https://github.com/hipotures/machina-visualis/tree/main/data/live-catalog/schemes)
+and [provenance records](https://github.com/hipotures/machina-visualis/tree/main/data/live-catalog/ats)
+moved unchanged. Their filenames share the same stem. The
+[last RaD snapshot](https://github.com/hipotures/rad/tree/3457ae09eda2b441170cf40e8d65b0b365592fab/matrix-multiplication-flip-graph/runs/ats-catalog-imports/results)
+preserves historical paths for reproducing earlier work.

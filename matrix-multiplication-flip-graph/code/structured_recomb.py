@@ -34,6 +34,7 @@ sys.path.insert(0, str(TOPIC_ROOT / "catalog"))
 sys.path.insert(0, str(TOPIC_ROOT / "code"))
 import verify as V  # noqa: E402
 import uneven_recomb as UR  # noqa: E402
+from live_catalog import load_formats  # noqa: E402
 
 INF = 10**9
 FORMATS: Tuple[str, ...] = (
@@ -91,6 +92,7 @@ class RankOracle:
 
     def __init__(self, ring: str = "Q", allow_size_le: int = 10):
         self.ring = ring  # "Q" or "Z" or "ZT"
+        formats = load_formats()
         self.mm_table = UR.load_perminov_rank_table(TOPIC_ROOT / "work/downloads/uneven_recomb/perminov_ranks.md")
         # Also merge catalog/general_mm_ranks.json (which includes Lille Q improvements)
         gm = json.loads((TOPIC_ROOT / "catalog/general_mm_ranks.json").read_text(encoding="utf-8"))
@@ -116,15 +118,16 @@ class RankOracle:
             if cands:
                 self.sq[(f, n)] = min(cands)
 
-        # Load OUR latest verified rank-catalog.json
-        rc = json.loads((TOPIC_ROOT / "rank-catalog.json").read_text(encoding="utf-8"))
         self.ours_records: Dict[Tuple[str, int], Dict[str, Any]] = {}
-        for f, ndict in rc["formats"].items():
+        for f, ndict in formats.items():
             for ns, info in ndict.items():
                 n = int(ns)
                 bo = info.get("best_overall")
                 bzt = info.get("best_zt")
                 bi = info.get("best_int")
+                # The live feed may give an integer winner only in best_overall.
+                if not bi and bo and bo["ring"] in ("Z", "Z_T"):
+                    bi = bo
                 self.ours_records[(f, n)] = {
                     "Q": int(bo["rank"]) if bo else None,
                     "Q_ring": bo["ring"] if bo else None,

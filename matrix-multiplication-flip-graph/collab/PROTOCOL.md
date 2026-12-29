@@ -16,7 +16,7 @@ This workspace runs a two-role research pipeline synchronized exclusively throug
    - `OPERATOR` **NEVER stops waiting for the Architect**. When `directive_id` is unchanged, `OPERATOR` advances `queue_cursor` through `standing_queue` in `collab/DIRECTIVE.md` (wrapping around with fresh seeds).
    - `ARCHITECT` examines compact status at actionable events or during active R&D. A deterministic local Git watcher may fetch assignments at its configured interval. When there is not enough new evidence, leave `DIRECTIVE.md` untouched and continue authorized local work or end the turn.
 3. **Dual-Track Isolation (Track 1 vs Track 2).**
-   - **Track 1 (Rank Catalog):** `results/`, `SCORECARD.md`, `rank-catalog.json`, and `cycle_ops.py promote` accept ONLY strict rank drops, ring upgrades (`Z_T > Z > Z[1/2] > Z[1/3] > Q`), or denominator drops at the record rank.
+   - **Track 1 (Rank Catalog):** `results/` and `cycle_ops.py promote` accept ONLY strict rank drops, ring upgrades (`Z_T > Z > Z[1/2] > Z[1/3] > Q`), or denominator drops at the record rank. [Publish live records in Machina Visualis](../catalog/README.md#live-catalog-migration) separately.
    - **Track 2 (Practical BLAS & CSE Pareto):** Isolated exclusively under `pareto/` (`pareto/schemes/`, `pareto/front.md`). Never mixed into `results/` unless a scheme also strictly beats a Track 1 record.
 4. **Token Hygiene.**
    - Never edit `README.md` or `runs/.../report.md` during routine cycles, never read `.scheme.txt` files directly, and never read full `agent-*.md` journals (archived historical logs). Use `code/cycle_ops.py {summary,promote,launch}` and `code/pareto_select.py`.

@@ -8,7 +8,7 @@ Subcommands:
   promote <run_dir> --cycle N [--allow-nnz] [--fmm PATH] [--dry-run]
       Verify winning schemes with `fmm verify-struct`, copy strictly better
       schemes into results/ without printing matrix rows, and append 1 line
-      to collab/cycles.jsonl.
+      to collab/cycles.jsonl. Publishing to Machina Visualis is a separate step.
   launch --cycle N --version V --flags F --slack S --secs T --seed SEED
          --targets fmt:n:r,... [--name TAG] [--fmm PATH] [--dry-run]
       Generate code/cycles-4090/v<V>.sh from template and print the background
@@ -31,8 +31,9 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
+from live_catalog import data_root, load_formats, witness_path
+
 ROOT = Path(__file__).resolve().parent.parent
-CATALOG_PATH = ROOT / "rank-catalog.json"
 RESULTS_DIR = ROOT / "runs/20261129T1003Z-structured-formats-n6/results"
 CYCLES_JSONL = ROOT / "collab/cycles.jsonl"
 DEFAULT_FMM = ROOT / "work/builds/cargo-v22/release/fmm"
@@ -53,11 +54,8 @@ def parse_fmt(fmt: str) -> tuple[str, int]:
 
 def load_current_best() -> dict[str, dict]:
     """Return {fmt: {best_rank, best_ring, best_nnz, zt_rank, zt_nnz}}."""
-    if not CATALOG_PATH.exists():
-        return {}
-    cat = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
     best: dict[str, dict] = {}
-    for op, sizes in cat.get("formats", {}).items():
+    for op, sizes in load_formats().items():
         if not isinstance(sizes, dict):
             continue
         for n_str, entry in sizes.items():
@@ -366,8 +364,7 @@ def cmd_promote(args: argparse.Namespace) -> int:
             print(f"REJECT: {fmt} r={cand['rank']} failed verify-struct: {vout}", file=sys.stderr)
             continue
         dst = RESULTS_DIR / target_filename(fmt, cand["rank"], cand["ring"])
-        # rank-catalog.json is refreshed by CI only after a push, so it can lag behind results/ (v102: a
-        # 126 nnz=1479 candidate looked like a RANK_DROP over the stale 127 while results/ already held 126 nnz=1415).
+        # RaD research results may precede separate publication in Machina Visualis.
         # Never overwrite an existing file unless the candidate is strictly better (maxden, then nnz).
         if dst.exists():
             dok, dout = verify_scheme(fmm, op, n, dst)
@@ -481,16 +478,11 @@ def _auto_walks(r: int, slack: int) -> int:
 
 
 def _zt_record(fmt: str, fallback: int) -> int:
-    """Best Z_T rank of fmt: the minimum of rank-catalog.json and the results/ filenames (CI refreshes the
-    catalog only after a push, so just-promoted Z_T records exist only in results/; v122 relays got
-    win=169/109 instead of 166/106). Fallback: best overall, then the given rank."""
-    cat = None
-    try:
-        op, n = parse_fmt(fmt)
-        e = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))["formats"][op][str(n)]
-        cat = int((e.get("best_zt") or e.get("best_overall") or {}).get("rank", fallback))
-    except Exception:  # noqa: BLE001
-        pass
+    """Compare live records with local results awaiting separate publication."""
+    op, n = parse_fmt(fmt)
+    entry = load_formats().get(op, {}).get(str(n), {})
+    record = entry.get("best_zt")
+    cat = int(record["rank"]) if record else None
     res = [int(m.group(1)) for p in RESULTS_DIR.glob(f"{fmt}_r*zt.scheme.txt")
            if (m := re.match(rf"^{re.escape(fmt)}_r(\d+)(?:_[a-zA-Z0-9]+)?_zt\.scheme\.txt$", p.name))]
     cands = [x for x in [cat, min(res) if res else None] if x is not None]
@@ -498,7 +490,7 @@ def _zt_record(fmt: str, fallback: int) -> int:
 
 
 def _resolve_result_src(fmt: str, rank: int, zt_only: bool = False) -> str:
-    """Resolve record scheme path under $RES, supporting suffixed records (e.g. _rec12_zt, _isotwin_zt)."""
+    """Prefer a local result, then look for the requested seed in the live catalog."""
     sufs = ("zt",) if zt_only else ("zt", "z", "q")
     for suf in sufs:
         exact = RESULTS_DIR / f"{fmt}_r{rank}_{suf}.scheme.txt"
@@ -508,7 +500,18 @@ def _resolve_result_src(fmt: str, rank: int, zt_only: bool = False) -> str:
         matches = sorted(RESULTS_DIR.glob(f"{fmt}_r{rank}_*_{suf}.scheme.txt"))
         if matches:
             return f"$RES/{matches[0].name}"
-    return f"$RES/{fmt}_r{rank}_zt.scheme.txt"
+    op, n = parse_fmt(fmt)
+    entry = load_formats().get(op, {}).get(str(n), {})
+    slots = ("best_zt",) if zt_only else ("best_zt", "best_int", "best_overall")
+    for slot in slots:
+        record = entry.get(slot)
+        if record and record["rank"] == rank:
+            rel = witness_path(record).relative_to(data_root()).as_posix()
+            # This path is embedded in a double-quoted Bash string in the generated script.
+            if not re.fullmatch(r"[a-zA-Z0-9._/-]+", rel):
+                raise ValueError(f"Unsupported catalog seed filename: {rel}")
+            return f"$MV_DATA/{rel}"
+    raise FileNotFoundError(f"Missing seed for {fmt} rank {rank}. Update Machina Visualis or specify :@<file>.")
 
 
 def cmd_launch(args: argparse.Namespace) -> int:
@@ -643,6 +646,8 @@ def cmd_launch(args: argparse.Namespace) -> int:
 # Auto-generated by code/cycle_ops.py launch — Cycle {args.cycle} (v{args.version})
 set -euo pipefail
 ROOT="$(cd "$(dirname "${{BASH_SOURCE[0]}}")/../.." && pwd)"
+MV_DATA="${{MACHINA_VISUALIS_ROOT:-$ROOT/../../machina-visualis}}/data"
+[[ "$MV_DATA" = /* ]] || MV_DATA="$PWD/$MV_DATA"
 cd "$ROOT"
 FMM="{args.fmm}"
 RES="$ROOT/runs/20261129T1003Z-structured-formats-n6/results"

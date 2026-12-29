@@ -17,6 +17,9 @@ import time
 import uuid
 
 TOPIC = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(TOPIC / "code"))
+from live_catalog import load_formats, zt_path  # noqa: E402
+
 ROOT = TOPIC.parent
 RUN = TOPIC / "runs/20261216-issac19-n9-n10-cpu"
 STORE = TOPIC / "runs/20261129T1003Z-structured-formats-n6/results"
@@ -340,8 +343,8 @@ def exact_check(fmm, op, n, file, deadline=None, *, receipt=None):
 
 
 def seed_paths():
-    catalog = json.loads((TOPIC / "rank-catalog.json").read_text())["formats"]
-    return {op: TOPIC / catalog[op]["8"]["best_zt"]["path"] for op in FAMILIES}
+    catalog = load_formats()
+    return {op: zt_path(catalog, op, 8) for op in FAMILIES}
 
 
 def preflight(fmm, work):

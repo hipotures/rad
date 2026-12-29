@@ -29,10 +29,11 @@
 
 from __future__ import annotations
 
-import json
 import re
 from pathlib import Path
 from typing import List, Optional, Tuple
+
+from live_catalog import load_formats, zt_path
 
 TOPIC_ROOT = Path(__file__).resolve().parent.parent
 IntVec = List[int]
@@ -368,8 +369,7 @@ def parse_zt_or_q_as_zt(path: Path) -> List[IntTerm]:
 
 
 def load_catalog_zt_path(op: str, n: int) -> Path:
-    rc = json.loads((TOPIC_ROOT / "rank-catalog.json").read_text(encoding="utf-8"))
-    return TOPIC_ROOT / rc["formats"][op][str(n)]["best_zt"]["path"]
+    return zt_path(load_formats(), op, n)
 
 
 def embed_square_zt(

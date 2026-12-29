@@ -128,11 +128,13 @@ After each approved campaign wave the runner checks clean tracked state and
 rebases on `origin/main`, then stores verified improvements under
 `runs/20261129T1003Z-structured-formats-n6/results/`. It stages only those
 schemes and `collab/STATUS_ISSAC_4090.md`, audits, commits and pushes. The
-existing [serialized scorecard action](../../../.github/workflows/update-scorecard.yml)
-verifies committed schemes and owns `rank-catalog.json` and `SCORECARD.md`.
+[historical scorecard action](https://github.com/hipotures/rad/blob/3457ae09eda2b441170cf40e8d65b0b365592fab/.github/workflows/update-scorecard.yml)
+verified committed schemes and owned `rank-catalog.json` and `SCORECARD.md`.
 The generator embeds current time and HEAD, so concurrent local regeneration
 would introduce conflicts and non-identical output. Preparation writes no
 schemes to the canonical store.
+
+**Migration note.** The above describes the original run. Live publication now happens in [Machina Visualis](../../catalog/README.md#live-catalog-migration).
 
 After the width gate and **explicit approval**, the launch command from the
 topic directory is:

@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Deterministic frozen-snapshot exporter for the structured MM scheme catalog.
 
-For the live index updated after every GPU cycle, see `../SCORECARD.md`,
-`../rank-catalog.json`, and `code/build_scorecard.py`.
+For the separate live catalog maintained in Machina Visualis, see `catalog/README.md`.
 
 This tool scans tracked result directories for exact characteristic-0 structured
 matrix multiplication schemes across the 19 ISSAC '26 (`khoruzhii/flip-cpd`)
@@ -50,8 +49,8 @@ DEFAULT_RESULT_DIRS = [
 
 DEFAULT_FMM_BIN = "work/builds/fmm-dev/release/fmm"
 DEFAULT_TITLE = "Structured Matrix Multiplication Schemes Catalog (n = 4..10)"
-LIVE_SCORECARD_URL = "https://github.com/hipotures/rad/blob/main/matrix-multiplication-flip-graph/SCORECARD.md"
-LIVE_JSON_URL = "https://raw.githubusercontent.com/hipotures/rad/main/matrix-multiplication-flip-graph/rank-catalog.json"
+LIVE_SCORECARD_URL = "https://github.com/hipotures/machina-visualis/blob/main/data/live-catalog/SCORECARD.md"
+LIVE_JSON_URL = "https://hipotures.github.io/machina-visualis/data/live-catalog/rank-catalog.json"
 LIVE_VIZ_URL = "https://hipotures.github.io/machina-visualis/bilinear/live-catalog.html"
 
 # Exact definitions verified against code/fmm/rs/structcheck.rs and khoruzhii/flip-cpd
@@ -468,14 +467,9 @@ def render_scorecard(
             "## 5. Verification & Snapshot Export",
             "",
             "```bash",
-            "# Rebuild manifest.json and SCORECARD.md from tracked results/",
-            "python3 code/build_catalog.py",
-            "",
-            "# Independently verify every winning scheme in pure Python (exact Q arithmetic + SHA-256)",
-            "python3 catalog/verify.py --manifest catalog/manifest.json",
-            "",
-            "# Export a frozen ISSAC '26-style release snapshot (e.g. for Zenodo v1.0.0)",
+            "# Export and independently verify a frozen snapshot of RaD results",
             "python3 code/build_catalog.py --export-dir work/tmp/catalog-v1.0.0 --version v1.0.0 --export-format both",
+            "python3 catalog/verify.py --manifest work/tmp/catalog-v1.0.0/manifest.json",
             "```",
             "",
         ])

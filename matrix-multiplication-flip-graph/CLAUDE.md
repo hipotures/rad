@@ -20,7 +20,8 @@ Roles are **NOT** hardcoded by model name in the repository. At session start an
 ## 2. Hard Token-Hygiene Rules (Mandatory for ALL Roles)
 
 1. **NEVER edit `README.md` or `runs/.../report.md` during routine screening cycles.**
-   - `SCORECARD.md` and `rank-catalog.json` are refreshed automatically by GitHub Actions.
+   - RaD only records research results. For catalog comparisons, keep a sibling `machina-visualis` checkout current or set `MACHINA_VISUALIS_ROOT` to its absolute path.
+   - Follow the [migration guide](catalog/README.md#live-catalog-migration) to publish verified records in `hipotures/machina-visualis`. Never regenerate the live scorecard or feed in RaD or write to `runs/ats-catalog-imports/`.
    - Log routine cycles ONLY by appending 1 line to `collab/cycles.jsonl` (via `code/cycle_ops.py promote`) and updating `collab/STATUS.md` in place (`<= 35` lines).
 2. **NEVER call `Read`, `Edit`, or `Write` on any `.scheme.txt` file**, and **NEVER run a full `git diff` on `runs/.../results/`**.
    - Always promote Track 1 winners via `python3 code/cycle_ops.py promote ...`, Track 2 fronts via `python3 code/pareto_select.py ...`, and inspect staged changes with `git diff --cached --stat`.

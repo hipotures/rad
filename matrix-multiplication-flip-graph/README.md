@@ -3,12 +3,11 @@
 Exact bilinear (tensor) rank of small matrix multiplication formats `<m,n,p>`, and of related
 structured bilinear maps, searched with flip graphs over F2, F3 or `{-1,0,1}`, followed by lifting to Z or Q.
 
-> **Live Rank Catalog & Per-Type Scorecard:** Browse the interactive live dashboard at
-> [**`hipotures.github.io/machina-visualis/bilinear/live-catalog.html`**](https://hipotures.github.io/machina-visualis/bilinear/live-catalog.html)
-> or view [**`SCORECARD.md`**](SCORECARD.md) directly on GitHub for the complete per-type rank table
-> across all **19** structured matrix families (`n = 4..10`), octonion `T_O`, full chronological
-> rank-progression histories, and direct links to every verified `.scheme.txt` file
-> (machine-readable feed: [`rank-catalog.json`](rank-catalog.json), auto-verified and refreshed by GitHub Actions).
+> **The [live rank catalog](https://hipotures.github.io/machina-visualis/bilinear/live-catalog.html) moved to [Machina Visualis](https://github.com/hipotures/machina-visualis/tree/main/data/live-catalog).**
+> Read the [scorecard](https://github.com/hipotures/machina-visualis/blob/main/data/live-catalog/SCORECARD.md) or the [JSON feed](https://hipotures.github.io/machina-visualis/data/live-catalog/rank-catalog.json) there.
+> RaD keeps the research runs, original witnesses and frozen release tools.
+> Pushing results here no longer updates the catalog. Follow the
+> [migration guide](catalog/README.md#live-catalog-migration) for local access and publication.
 >
 > **Release catalog `structured-mm-catalog` v1.0.0 (prepared, not yet published):** SOTA audit, literature-only
 > block/peeling baselines over Q and Z, and double verification of the frozen snapshot in

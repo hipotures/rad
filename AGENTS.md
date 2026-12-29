@@ -55,6 +55,13 @@ Do not force-push or rewrite shared history unless explicitly instructed.
 
 Use `gh` as the primary interface for GitHub repositories, issues, pull requests, commits and releases. Read issue bodies with `gh api repos/<owner>/<repo>/issues/<number>`; fetch comments separately when needed. Do not use a browser or web search for content which `gh` can retrieve. Ordinary Git fetch/commit/push operations remain appropriate for synchronization.
 
+## Structured matrix multiplication catalog
+
+Publish new live rank records only in `hipotures/machina-visualis`. Follow the
+[migration guide](matrix-multiplication-flip-graph/catalog/README.md#live-catalog-migration).
+RaD retains experimental evidence and frozen release tools. Do not recreate the
+retired live scorecard, JSON feed or publisher here, or append ATS imports.
+
 ## Research Initialization
 
 Classify the task before creating new structure.
